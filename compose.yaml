@@ -1,0 +1,86 @@
+name: shadow-ai-studio
+
+x-common: &common
+  image: shadow-ai-studio:runtime
+  build:
+    context: .
+    dockerfile: docker/Dockerfile
+    target: runtime
+  environment: &env
+    SHADOW_PROFILE: ${SHADOW_PROFILE:-lite}
+    SHADOW_API_TOKEN: ${SHADOW_API_TOKEN:-}
+    HF_TOKEN: ${HF_TOKEN:-}
+    # Set to 1 after models are downloaded to forbid any Hugging Face network access.
+    HF_HUB_OFFLINE: ${SHADOW_OFFLINE:-0}
+  volumes:
+    - ${SHADOW_DATA_DIR:-./data}:/data
+    - db:/data/db
+  restart: unless-stopped
+  security_opt: ["no-new-privileges:true"]
+  cap_drop: [ALL]
+
+services:
+  api:
+    <<: *common
+    ports: ["127.0.0.1:${SHADOW_PORT:-8600}:8600"]
+    mem_limit: 1g
+    healthcheck:
+      test: ["CMD", "python", "-c", "import urllib.request;urllib.request.urlopen('http://127.0.0.1:8600/health',timeout=5)"]
+      interval: 15s
+      timeout: 10s
+      retries: 5
+    profiles: [cpu, gpu]
+
+  worker:
+    <<: *common
+    image: shadow-ai-studio:training
+    build: {context: ., dockerfile: docker/Dockerfile, target: training, args: {APT_MIRROR: "${APT_MIRROR:-}"}}
+    command: ["python", "-m", "shadow.jobs"]
+    mem_limit: ${SHADOW_WORKER_MEMORY:-5g}
+    profiles: [cpu]
+
+  worker-gpu:
+    <<: *common
+    image: shadow-ai-studio:gpu
+    build:
+      context: .
+      dockerfile: docker/Dockerfile
+      target: training
+      args: {TORCH_INDEX: "https://download.pytorch.org/whl/cu126", APT_MIRROR: "${APT_MIRROR:-}"}
+    command: ["python", "-m", "shadow.jobs"]
+    deploy:
+      resources:
+        reservations:
+          devices: [{driver: nvidia, count: all, capabilities: [gpu]}]
+    profiles: [gpu]
+
+  test:
+    image: shadow-ai-studio:test
+    build: {context: ., dockerfile: docker/Dockerfile, target: test, args: {APT_MIRROR: "${APT_MIRROR:-}"}}
+    volumes: [".:/app"]
+    environment: {SHADOW_DATA: /tmp/shadow-test, QT_QPA_PLATFORM: offscreen}
+    network_mode: none
+    profiles: [test]
+
+  dev:
+    <<: *common
+    image: shadow-ai-studio:test
+    build: {context: ., dockerfile: docker/Dockerfile, target: test, args: {APT_MIRROR: "${APT_MIRROR:-}"}}
+    command: ["python", "-m", "uvicorn", "shadow.api:app", "--host", "0.0.0.0", "--port", "8600", "--reload"]
+    volumes:
+      - .:/app
+      - ${SHADOW_DATA_DIR:-./data}:/data
+      - db:/data/db
+    ports: ["127.0.0.1:${SHADOW_PORT:-8600}:8600"]
+    restart: "no"
+    profiles: [dev]
+
+  tensorboard:
+    image: shadow-ai-studio:training
+    command: ["tensorboard", "--logdir", "/data/checkpoints", "--host", "0.0.0.0"]
+    volumes: ["${SHADOW_DATA_DIR:-./data}:/data:ro"]
+    ports: ["127.0.0.1:6006:6006"]
+    profiles: [monitoring]
+
+volumes:
+  db:

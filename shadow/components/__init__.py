@@ -1,0 +1,29 @@
+"""Adapter factory. The catalog's `adapter` field decides which class runs a model."""
+from __future__ import annotations
+
+import importlib
+
+from shadow import registry
+from shadow.components.base import Component
+
+ADAPTERS = {
+    "faster-whisper": ("shadow.components.asr", "WhisperASR"),
+    "ct2-translation": ("shadow.components.translate", "CT2Translator"),
+    "hf-translation": ("shadow.components.translate", "TransformersTranslator"),
+    "llama-translation": ("shadow.components.llm_translate", "LlamaTranslator"),
+    "vits":("shadow.components.voice", "VitsVoice"),
+    "sherpa-diarization": ("shadow.components.speaker", "SherpaDiarizer"),
+    "sherpa-separation": ("shadow.components.audio", "SherpaSeparator"),
+}
+
+
+def adapter_name(model_id: str) -> str:
+    return registry.get(model_id)["meta"]["adapter"]
+
+
+def create(model_id: str, **options) -> Component:
+    name = adapter_name(model_id)
+    if name not in ADAPTERS:
+        raise ValueError(f"Model {model_id} needs unknown adapter {name!r}")
+    module, class_name = ADAPTERS[name]
+    return getattr(importlib.import_module(module), class_name)(model_id, **options)

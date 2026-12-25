@@ -1,0 +1,178 @@
+# Model catalog. Revisions are pinned commits; licenses as published by each repository (checked 2026-12-25).
+# `commercial_use: false` means the weights may only be used for research.
+models:
+  asr-whisper-base:
+    component: asr
+    adapter: faster-whisper
+    source: huggingface
+    repo: Systran/faster-whisper-base
+    revision: ebe41f70d5b6dfa9166e2c581c45c9c0cfc57b66
+    license: MIT
+    commercial_use: true
+    languages: [zh]
+    parameters: 74000000
+    format: CTranslate2
+  asr-whisper-small:
+    component: asr
+    adapter: faster-whisper
+    source: huggingface
+    repo: Systran/faster-whisper-small
+    revision: 536b0662742c02347bc0e980a01041f333bce120
+    license: MIT
+    commercial_use: true
+    languages: [zh]
+    parameters: 244000000
+    format: CTranslate2
+  asr-whisper-medium:
+    component: asr
+    adapter: faster-whisper
+    source: huggingface
+    repo: Systran/faster-whisper-medium
+    revision: 08e178d48790749d25932bbc082711ddcfdfbc4f
+    license: MIT
+    commercial_use: true
+    languages: [zh]
+    parameters: 769000000
+    format: CTranslate2
+  asr-whisper-large-v3:
+    component: asr
+    adapter: faster-whisper
+    source: huggingface
+    repo: Systran/faster-whisper-large-v3
+    revision: edaa852ec7e145841d8ffdb056a99866b5f0a478
+    license: MIT
+    commercial_use: true
+    languages: [zh]
+    parameters: 1550000000
+    format: CTranslate2
+  asr-whisper-large-v3-turbo:
+    component: asr
+    adapter: faster-whisper
+    source: huggingface
+    repo: deepdml/faster-whisper-large-v3-turbo-ct2
+    revision: 4df90f75321148c3a29a9e2351b7ddf8f5b115a8
+    license: MIT
+    commercial_use: true
+    languages: [zh]
+    parameters: 809000000
+    format: CTranslate2
+
+  mt-m2m100-418m:
+    component: translate
+    adapter: ct2-translation
+    family: m2m100
+    source: huggingface
+    repo: michaelfeil/ct2fast-m2m100_418M
+    revision: 06bd83294674f3737eb929e501aa5beafaa229d8
+    license: MIT
+    commercial_use: true
+    languages: [zh, km]
+    parameters: 418000000
+    format: CTranslate2
+  mt-nllb-600m:
+    component: translate
+    adapter: ct2-translation
+    family: nllb
+    source: huggingface
+    repo: JustFrederik/nllb-200-distilled-600M-ct2-int8
+    revision: 302d78f00e6fdb50a1064059df7c392b735e9d05
+    license: CC-BY-NC-4.0
+    commercial_use: false
+    languages: [zh, km]
+    parameters: 600000000
+    format: CTranslate2 INT8
+  mt-m2m100-418m-base:
+    component: translate
+    adapter: hf-translation
+    family: m2m100
+    source: huggingface
+    repo: facebook/m2m100_418M
+    revision: 55c2e61bbf05dfb8d7abccdc3fae6fc8512fd636
+    files: ["*.json", "pytorch_model.bin", "sentencepiece.bpe.model"]
+    license: MIT
+    commercial_use: true
+    languages: [zh, km]
+    parameters: 418000000
+    format: PyTorch
+    license_note: Base checkpoint for fine-tuning and distillation.
+  mt-nllb-600m-base:
+    component: translate
+    adapter: hf-translation
+    family: nllb
+    source: huggingface
+    repo: facebook/nllb-200-distilled-600M
+    revision: f8d333a098d19b4fd9a8b18f94170487ad3f821d
+    files: ["*.json", "pytorch_model.bin", "sentencepiece.bpe.model"]
+    license: CC-BY-NC-4.0
+    commercial_use: false
+    languages: [zh, km]
+    parameters: 600000000
+    format: PyTorch
+    license_note: Non-commercial. Models trained from it inherit the restriction.
+  mt-hymt2-1.8b-gguf:
+    component: translate
+    adapter: llama-translation
+    family: hy-mt
+    source: huggingface
+    repo: tencent/Hy-MT2-1.8B-GGUF
+    revision: 6c541cd9ceb0f6ae60efb2c29fb597a498203db1
+    files: ["Hy-MT2-1.8B-Q4_K_M.gguf", "LICENSE.txt", "README.md"]
+    model_files: {gguf: Hy-MT2-1.8B-Q4_K_M.gguf}
+    license: Apache-2.0
+    commercial_use: true
+    languages: [zh, km]
+    parameters: 2038515712
+    format: GGUF Q4_K_M
+    license_note: >-
+      Candidate with scene-context support. Needs an image built with INSTALL_LLM=1; not yet verified here.
+
+  tts-mms-khm:
+    component: voice
+    adapter: vits
+    source: huggingface
+    repo: facebook/mms-tts-khm
+    revision: d10bc04c97208d31fa61cf46074c02f12f887534
+    files: ["*.json", "model.safetensors", "README.md"]
+    license: CC-BY-NC-4.0
+    commercial_use: false
+    languages: [km]
+    parameters: 36291504
+    speakers: 1
+    format: PyTorch
+
+  spk-diarization:
+    component: speaker
+    adapter: sherpa-diarization
+    source: url
+    revision: pyannote3-campplus
+    files:
+      - name: segmentation.onnx
+        url: https://huggingface.co/csukuangfj/sherpa-onnx-pyannote-segmentation-3-0/resolve/9403a6902bb58e3d5ae8c7e77c3422de279db2e0/model.onnx
+        sha256: 220ad67ca923bef2fa91f2390c786097bf305bceb5e261d4af67b38e938e1079
+      - name: embedding.onnx
+        url: https://huggingface.co/csukuangfj/speaker-embedding-models/resolve/7829dca2f727a909e19d85983779c16db91a8f98/3dspeaker_speech_campplus_sv_zh-cn_16k-common.onnx
+        sha256: e6af4d4c444f3dab01d991bb9b7d5af98eb979e329f6c8880a19d5553561ed25
+    model_files: {segmentation: segmentation.onnx, embedding: embedding.onnx}
+    license: MIT (segmentation), Apache-2.0 (embedding)
+    commercial_use: true
+    languages: [zh]
+    homepage: https://github.com/k2-fsa/sherpa-onnx
+    format: ONNX
+
+  sep-spleeter:
+    component: audio
+    adapter: sherpa-separation
+    source: url
+    revision: spleeter-int8
+    files:
+      - name: vocals.int8.onnx
+        url: https://huggingface.co/csukuangfj/sherpa-onnx-spleeter-2stems-int8/resolve/f315b4e699f7eab644977c7e69988733d877f6ee/vocals.int8.onnx
+        sha256: 6e9721864c0c1a6d86eaae92de71637b2daeb3df769c9c536053b46be8dd10aa
+      - name: accompaniment.int8.onnx
+        url: https://huggingface.co/csukuangfj/sherpa-onnx-spleeter-2stems-int8/resolve/f315b4e699f7eab644977c7e69988733d877f6ee/accompaniment.int8.onnx
+        sha256: 53a96a0d1520b45b8f3cc53262e3725defb686fc3a17490932f050721f4583f1
+    model_files: {vocals: vocals.int8.onnx, accompaniment: accompaniment.int8.onnx}
+    license: MIT (Spleeter)
+    commercial_use: true
+    homepage: https://github.com/deezer/spleeter
+    format: ONNX INT8

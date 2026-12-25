@@ -1,0 +1,8 @@
+#!/bin/sh
+# pip install with retries: flaky links produce truncated files that fail hash checks.
+for attempt in 1 2 3 4 5; do
+    pip install --retries 10 --timeout 120 "$@" && exit 0
+    echo "pip-retry: attempt $attempt failed" >&2
+    sleep 5
+done
+exit 1

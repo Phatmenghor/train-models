@@ -1,0 +1,111 @@
+# External data sources. checked: 2026-12-25.
+# license_verified: the license statement was read on the publisher's page or package. It is not legal advice.
+# verified: the download URL answered. sha256 is pinned only where the whole file was fetched and hashed.
+sources:
+  ntrex128-zh-km:
+    name: NTREX-128 news test set, Chinese and Khmer references
+    component: translate
+    url: https://github.com/MicrosoftTranslator/NTREX
+    license: CC-BY-SA-4.0
+    license_verified: true
+    verified: true
+    size_note: 1997 aligned lines
+    notes: News domain, both sides translated from English. Good for evaluation, too small to train on. Import the zh file with km_path set to the khm file.
+    files:
+      - name: ntrex128.zho-CN.txt
+        url: https://raw.githubusercontent.com/MicrosoftTranslator/NTREX/468c6b69c7f6a75d31d4743d9daba2af566cc18d/NTREX-128/newstest2019-ref.zho-CN.txt
+        sha256: 8bcd6f0868d33f26c8da12f55a82f66088a7b60a5f7b0b1a99dcec51daa8054a
+      - name: ntrex128.khm.txt
+        url: https://raw.githubusercontent.com/MicrosoftTranslator/NTREX/468c6b69c7f6a75d31d4743d9daba2af566cc18d/NTREX-128/newstest2019-ref.khm.txt
+        sha256: 00df54f9091c99d405de6a6babdec97525daecaa1be72099cbe8bb95d33b39da
+  opus-qed-km-zh:
+    name: OPUS QED v2.0a, Khmer-Chinese educational subtitles
+    component: translate
+    url: https://opus.nlpl.eu/QED-v2.0a.php
+    license: research-only (LICENSE in package)
+    license_verified: true
+    verified: true
+    size_note: 29 aligned lines
+    notes: Tiny. Research use only; do not use for a model that will be distributed commercially.
+    files:
+      - name: qed-km-zh.zip
+        url: https://object.pouta.csc.fi/OPUS-QED/v2.0a/moses/km-zh.txt.zip
+        sha256: 2fb5838dda1a508c733e12bc7605da6100341d7213544adde5aaaadd42575761
+  opus-opensubtitles-km-zh:
+    name: OPUS OpenSubtitles v2024, Khmer-Chinese (Simplified) movie subtitles
+    component: translate
+    url: https://opus.nlpl.eu/OpenSubtitles/corpus/version/OpenSubtitles
+    license: unspecified (subtitles from opensubtitles.org; film rights belong to third parties)
+    license_verified: false
+    verified: true
+    size_note: 4.6 MB download, 159639 lines
+    notes: Closest domain to the task, but crowd-sourced, noisy and of unclear rights. Review samples before training.
+    files:
+      - name: opensubtitles-km-zh_CN.zip
+        url: https://object.pouta.csc.fi/OPUS-OpenSubtitles/v2024/moses/km-zh_CN.txt.zip
+        sha256: e261c5eb87f3ac34a34ce4b061d8e0f733ab6f43e5e33c6cade9c75079dd16ae
+  alt-parallel:
+    name: NICT Asian Language Treebank parallel corpus (includes Khmer and Chinese)
+    component: translate
+    url: https://www2.nict.go.jp/astrec-att/member/mutiyama/ALT/
+    license: CC-BY-4.0
+    license_verified: true
+    verified: true
+    size_note: about 20000 sentences, 21 MB download
+    notes: Per-language files keyed by sentence id; join km and zh on the id before importing (not automated).
+    files:
+      - name: ALT-Parallel-Corpus-20191206.zip
+        url: https://www2.nict.go.jp/astrec-att/member/mutiyama/ALT/ALT-Parallel-Corpus-20191206.zip
+  flores-plus:
+    name: FLORES+ evaluation set (khm_Khmr, cmn_Hans)
+    component: translate
+    url: https://huggingface.co/datasets/openlanguagedata/flores_plus
+    license: CC-BY-SA-4.0
+    license_verified: true
+    verified: false
+    notes: Gated on Hugging Face; accept the terms yourself, export to JSONL and import. Keep it for evaluation only.
+  tico19:
+    name: TICO-19 COVID-19 translation memories (en-km and en-zh, no direct zh-km file)
+    component: translate
+    url: https://tico-19.github.io/
+    license: CC0-1.0
+    license_verified: true
+    verified: true
+    notes: A zh-km set would need pivoting through the English side; not automated.
+  openslr42-khmer-tts:
+    name: OpenSLR 42, Google Khmer male multi-speaker TTS recordings
+    component: voice
+    url: https://openslr.org/42/
+    license: CC-BY-SA-4.0
+    license_verified: true
+    verified: true
+    size_note: 826 MB (866086951 bytes)
+    notes: Unzip, then import line_index.tsv as a voice dataset with columns and speaker_pattern (see docs/DATASETS.md).
+    files:
+      - name: km_kh_male.zip
+        url: https://openslr.org/resources/42/km_kh_male.zip
+  fleurs:
+    name: Google FLEURS speech (km_kh, cmn_hans_cn)
+    component: asr
+    url: https://huggingface.co/datasets/google/fleurs
+    license: CC-BY-4.0
+    license_verified: true
+    verified: false
+    notes: Fetch with the Hugging Face tooling; per-language files were not inspected here.
+  aishell1:
+    name: AISHELL-1 Mandarin read speech
+    component: asr
+    url: https://openslr.org/33/
+    license: Apache-2.0
+    license_verified: true
+    verified: true
+    size_note: 14.5 GB
+    notes: Studio read speech, not film dialogue. Download manually; too large to fetch by default.
+  common-voice-km:
+    name: Mozilla Common Voice (Khmer)
+    component: asr
+    url: https://mozilladatacollective.com/datasets
+    license: CC0-1.0 (assumed, not checked)
+    license_verified: false
+    verified: false
+    notes: Availability and size of a Khmer release were not confirmed.

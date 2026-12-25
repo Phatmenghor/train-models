@@ -1,0 +1,57 @@
+# syntax=docker/dockerfile:1
+# Targets: runtime (API + worker), training, test. Models are never baked into the image.
+# GPU build: --build-arg TORCH_INDEX=https://download.pytorch.org/whl/cu126
+ARG TORCH_INDEX=https://download.pytorch.org/whl/cpu
+
+FROM python:3.12-slim-bookworm AS base
+ARG TORCH_INDEX
+ENV PYTHONDONTWRITEBYTECODE=1 PYTHONUNBUFFERED=1 PIP_NO_CACHE_DIR=0 PIP_DISABLE_PIP_VERSION_CHECK=1 \
+    SHADOW_DATA=/data HF_HOME=/data/cache/huggingface HF_HUB_DISABLE_TELEMETRY=1 \
+    MALLOC_TRIM_THRESHOLD_=100000
+# APT_MIRROR: optional faster Debian mirror (packages are still signature-checked by apt).
+ARG APT_MIRROR=
+RUN if [ -n "$APT_MIRROR" ]; then sed -i "s#http://deb.debian.org#$APT_MIRROR#g" /etc/apt/sources.list.d/debian.sources; fi \
+    && apt-get update && apt-get install -y --no-install-recommends ffmpeg fonts-khmeros libgomp1 \
+    && rm -rf /var/lib/apt/lists/*
+WORKDIR /app
+COPY docker/pip-retry /usr/local/bin/pip-retry
+RUN sed -i 's/\r$//' /usr/local/bin/pip-retry && chmod 755 /usr/local/bin/pip-retry
+RUN --mount=type=cache,target=/root/.cache/pip pip-retry --index-url ${TORCH_INDEX} torch
+COPY requirements/base.txt requirements/constraints.tx[t] /app/requirements/
+RUN --mount=type=cache,target=/root/.cache/pip \
+    pip-retry -r requirements/base.txt $(test -f requirements/constraints.txt && echo "-c requirements/constraints.txt")
+# Optional llama.cpp runtime for GGUF translation models.
+ARG INSTALL_LLM=0
+COPY requirements/llm.txt /app/requirements/
+RUN --mount=type=cache,target=/root/.cache/pip \
+    if [ "$INSTALL_LLM" = "1" ]; then pip-retry --prefer-binary \
+    --extra-index-url https://abetlen.github.io/llama-cpp-python/whl/cpu -r requirements/llm.txt; fi
+RUN useradd --create-home --uid 10001 studio && mkdir -p /data/db && chown -R studio:studio /data
+
+FROM base AS runtime
+COPY --chown=studio:studio shadow /app/shadow
+COPY --chown=studio:studio config /app/config
+USER studio
+CMD ["python", "-m", "uvicorn", "shadow.api:app", "--host", "0.0.0.0", "--port", "8600"]
+
+FROM base AS training-deps
+COPY requirements/train.txt /app/requirements/
+RUN --mount=type=cache,target=/root/.cache/pip \
+    pip-retry -r requirements/train.txt $(test -f requirements/constraints.txt && echo "-c requirements/constraints.txt")
+
+FROM training-deps AS training
+COPY --chown=studio:studio shadow /app/shadow
+COPY --chown=studio:studio config /app/config
+USER studio
+CMD ["python", "-m", "shadow.jobs"]
+
+FROM training-deps AS test
+RUN apt-get update && apt-get install -y --no-install-recommends libegl1 libgl1 libxkbcommon0 libglib2.0-0 \
+    libfontconfig1 libdbus-1-3 fonts-noto-cjk && rm -rf /var/lib/apt/lists/*
+COPY requirements/test.txt /app/requirements/
+RUN --mount=type=cache,target=/root/.cache/pip \
+    pip-retry -r requirements/test.txt $(test -f requirements/constraints.txt && echo "-c requirements/constraints.txt")
+ENV QT_QPA_PLATFORM=offscreen
+COPY --chown=studio:studio . /app
+USER studio
+CMD ["python", "-m", "pytest", "-q"]

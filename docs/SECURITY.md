@@ -18,8 +18,9 @@ Single-user, local tool. It is not designed to be exposed to a network.
 - M2M100/NLLB base checkpoints are PyTorch pickle files (`pytorch_model.bin`); they come from
   pinned revisions of the publishers' repositories. Import packages only from sources you trust.
 - Reviewer names on approvals are not authenticated.
-- Python dependencies are version ranges, not a hash-locked file, and have not been run through a
-  vulnerability scanner.
+- `requirements/constraints.txt` pins versions (torch and llama.cpp excluded) without hashes. A
+  pip-audit of 92 packages on 2026-12-25 led to requiring setuptools >= 84.1; one Pillow advisory had
+  no fixed version (Pillow is only in the training and test images, through TensorBoard).
 
 ## Voices and media
 Use only authorised films, datasets and consenting speakers. There is no voice cloning.

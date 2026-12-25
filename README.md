@@ -37,6 +37,7 @@ Results appear in `data/outputs/<name>-<job id>/`.
 | Architecture | docs/ARCHITECTURE.md |
 | Models and licenses | docs/MODELS.md |
 | Measured performance | docs/BENCHMARKS.md |
+| Continue on another computer | docs/HANDOFF.md |
 | Desktop app | docs/DESKTOP.md |
 | Datasets / evaluation | docs/DATASETS.md, docs/EVALUATION.md |
 | Training, distillation / compression | docs/TRAINING.md, docs/OPTIMIZATION.md |

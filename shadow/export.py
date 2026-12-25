@@ -74,6 +74,8 @@ with create("{model_id}") as component:
 
 License: **{license}**. Commercial use: {commercial}. Read `LICENSE.txt` before shipping.
 Approval status at export: **{approval}**.
+
+On Linux set MALLOC_TRIM_THRESHOLD_=100000; without it the voice model used about 5 GB instead of 0.6 GB.
 """
 
 CALLS = {

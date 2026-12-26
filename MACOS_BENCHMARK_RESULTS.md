@@ -46,8 +46,9 @@ Measured via `python -m scripts.benchmark_apple` in isolated offline processes (
 | **30 s** | **Native Apple Silicon** (`standard` + Spleeter + dual VITS) | **12.78 s** | **0.43** | — | 0 / 0 / 0 | Peak RSS 1,938.5 MiB · **2.68× faster than Docker ARM64 CPU**, **6.0× faster than Windows (76.79 s)** |
 | **30 s** | Docker ARM64 CPU (`standard` + Spleeter + dual VITS) | 34.31 s | 1.14 | 0 | 0 / 0 / 0 | 2.24× faster than Windows |
 | **2 m (120 s)** | Docker ARM64 CPU (`standard` + Spleeter + dual VITS) | 99.09 s | 0.83 | 1 → **0** (regen 16.68 s) | 0 / 0 / 0 | 2.33× faster than Windows (230.92 s); 6/6 playback tracks passed |
-| **5 m (300 s)** | Docker ARM64 CPU (`standard` + Spleeter + dual VITS) | 329.26 s | 1.10 | 15 → **12** (max 5.17 s → **3.24 s**) | 0 / 0 / 0 | Algorithmic reduction via Codex cascading-delay patch (no text edits) |
-| **15 m (900 s)** | Docker ARM64 CPU (`lite` + dual VITS, 175 lines) | 822.32 s | 0.91 | 63 → **43** | 2/1 → **0 / 0 / 0** | Fixed Latin `'Lee Yan!'` (lines 123, 127) & NLLB news hallucination (line 174); originals preserved |
+| **5 m (300 s)** | **Native Apple Silicon** (`standard` + Spleeter + dual VITS) | **93.71 s** | **0.31** | — | 0 / 0 / 0 | Peak RSS **1,641.9 MiB** · **3.51× faster than Docker ARM64 CPU**, **2.87× faster than Windows (268.65 s)** |
+| **5 m (300 s)** | Docker ARM64 CPU (`standard` + Spleeter + dual VITS) | 329.26 s | 1.10 | 15 → **0** (max 5.17 s → **0.0 s**) | 0 / 0 / 0 | Overruns `10 → 0`, early `2 → 0`, flagged `0`; 6/6 tracks passed full-duration unmuted `automated_media_check` |
+| **15 m (900 s)** | Docker ARM64 CPU (`lite` + dual VITS, 175 lines) | 822.32 s | 0.91 | 63 → **27** (max 5.57 s → **1.44 s**) | 2/1 → **0 / 0 / 0** | Overruns `40 → 19` via Duration-Aware Hy-MT2 Metal (50 rewrites); 5/5 tracks passed full-duration unmuted `automated_media_check` |
 
 ## 4. Paired NTREX-128 Evaluation (`ntrex128-zh-km/v1`, First 30 Test Rows, Native M1 Pro)
 

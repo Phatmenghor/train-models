@@ -210,13 +210,11 @@ def _discover_movie_outputs(outputs_root: Path | None = None) -> list[Path]:
             if not child.is_dir():
                 continue
             markers = (
-                child / "movie_khmer.mp4",
-                child / "movie_khmer.mkv",
                 child / "processing_report.json",
                 child / "quality_report.json",
                 child / "translation.json",
             )
-            if any(m.is_file() for m in markers):
+            if workflow.latest_movie_output(child) is not None or any(m.is_file() for m in markers):
                 found.append(child)
     except OSError:
         return []
@@ -599,25 +597,20 @@ class ResultReviewDialog(QDialog):
             return None
 
     def _load_run(self, run_dir: Path) -> None:
-        self.btn_play_movie.setEnabled(
-            workflow.latest_output(run_dir, "movie_khmer.mp4").is_file()
-            or workflow.latest_output(run_dir, "movie_khmer.mkv").is_file()
-        )
-        self.btn_play_audio.setEnabled(
-            (workflow.latest_output(run_dir, "movie_khmer_audio.wav")).is_file() or (workflow.latest_output(run_dir, "khmer_dialogue.wav")).is_file()
-        )
-        self.btn_open_subtitles.setEnabled(
-            (workflow.latest_output(run_dir, "movie_khmer.srt")).is_file() or (workflow.latest_output(run_dir, "movie_bilingual.srt")).is_file()
-        )
+        self._movie = workflow.latest_movie_output(run_dir) or run_dir / "movie_khmer.mp4"
+        artifact = self._attempt_artifact
+        self.btn_play_movie.setEnabled(self._movie.is_file())
+        self.btn_play_audio.setEnabled(any(artifact(name).is_file() for name in self._audio_files))
+        self.btn_open_subtitles.setEnabled(any(artifact(name).is_file() for name in self._subtitle_files))
         self.btn_open_folder.setEnabled(run_dir.is_dir())
 
         # Translations
-        trans_data = self._load_json(workflow.latest_output(run_dir, "translation.json"))
+        trans_data = self._load_json(artifact("translation.json"))
         self._translations = trans_data if isinstance(trans_data, list) else []
         self._filter_translations(self.trans_search.text())
 
         # Stage timings
-        proc = self._load_json(workflow.latest_output(run_dir, "processing_report.json"))
+        proc = self._load_json(artifact("processing_report.json"))
         self.stages_table.setRowCount(0)
         if isinstance(proc, dict):
             stages = proc.get("stages") if isinstance(proc.get("stages"), dict) else {}
@@ -650,7 +643,7 @@ class ResultReviewDialog(QDialog):
             self.stages_summary.setText(tr("empty"))
 
         # Quality report
-        qual = self._load_json(workflow.latest_output(run_dir, "quality_report.json"))
+        qual = self._load_json(artifact("quality_report.json"))
         if isinstance(qual, dict):
             problems = qual.get("problems") or []
             flagged = qual.get("flagged_translation") or {}
@@ -698,41 +691,30 @@ class ResultReviewDialog(QDialog):
                 flag_item.setForeground(QBrush(QColor(STATE_COLORS["warning"])))
             self.trans_table.setItem(r, 5, flag_item)
 
-    def _open_file(self, filename: str) -> None:
-        run_dir = self._current_run_dir()
-        if run_dir is None:
-            return
-        target = workflow.latest_output(run_dir, filename)
-        if target.exists():
-            QDesktopServices.openUrl(QUrl.fromLocalFile(str(target)))
+    _audio_files = ("movie_khmer_audio.wav", "khmer_dialogue.wav")
+    _subtitle_files = ("movie_khmer.srt", "movie_bilingual.srt", "movie_khmer.ass")
 
-    def _open_movie(self) -> None:
-        run_dir = self._current_dir()
-        if not run_dir:
+    def _attempt_artifact(self, filename: str) -> Path:
+        return workflow.movie_attempt_artifact(self._movie, filename)
+
+    def _open_artifact(self, filenames: tuple[str, ...]) -> None:
+        if self._current_run_dir() is None:
             return
-        for name in ("movie_khmer.mp4", "movie_khmer.mkv"):
-            candidate = workflow.latest_output(run_dir, name)
+        for filename in filenames:
+            candidate = self._attempt_artifact(filename)
             if candidate.is_file():
                 QDesktopServices.openUrl(QUrl.fromLocalFile(str(candidate)))
                 return
 
+    def _open_movie(self) -> None:
+        if self._current_run_dir() is not None and self._movie.is_file():
+            QDesktopServices.openUrl(QUrl.fromLocalFile(str(self._movie)))
+
     def _open_audio(self) -> None:
-        run_dir = self._current_run_dir()
-        if run_dir is None:
-            return
-        for name in ("movie_khmer_audio.wav", "khmer_dialogue.wav"):
-            if workflow.latest_output(run_dir, name).is_file():
-                self._open_file(name)
-                return
+        self._open_artifact(self._audio_files)
 
     def _open_subtitles(self) -> None:
-        run_dir = self._current_run_dir()
-        if run_dir is None:
-            return
-        for name in ("movie_khmer.srt", "movie_bilingual.srt", "movie_khmer.ass"):
-            if workflow.latest_output(run_dir, name).is_file():
-                self._open_file(name)
-                return
+        self._open_artifact(self._subtitle_files)
 
     def _open_folder(self) -> None:
         run_dir = self._current_run_dir()

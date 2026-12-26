@@ -501,6 +501,34 @@ def latest_output(folder: Path, filename: str) -> Path:
     return max(matches, default=(1, original))[1]
 
 
+def latest_movie_output(folder: Path) -> Path | None:
+    """Return the highest-attempt non-empty movie_khmer.{mp4,mkv} in folder, or None."""
+    best: tuple[int, int, Path] | None = None
+    pattern = re.compile(r"movie_khmer(?: \((\d+)\))?\.(mp4|mkv)$", re.IGNORECASE)
+    try:
+        for candidate in folder.iterdir():
+            if not candidate.is_file() or candidate.stat().st_size == 0:
+                continue
+            match = pattern.fullmatch(candidate.name)
+            if not match:
+                continue
+            attempt = int(match.group(1)) if match.group(1) else 1
+            ext_rank = 1 if match.group(2).lower() == "mp4" else 0
+            key = (attempt, ext_rank, candidate)
+            if best is None or key[:2] > best[:2]:
+                best = key
+    except OSError:
+        return None
+    return best[2] if best else None
+
+
+def movie_attempt_artifact(movie: Path, filename: str) -> Path:
+    """Resolve the companion report/translation/subtitle matching movie's exact attempt suffix."""
+    suffix = movie.stem.removeprefix("movie_khmer")
+    base = Path(filename)
+    return movie.parent / f"{base.stem}{suffix}{base.suffix}"
+
+
 def _scan_movie_artifacts(data: Path) -> tuple[dict[str, dict[str, Any]], dict[str, Path]]:
     """Scan data/outputs/ for completed movie reports and data/inputs/test_media/ for clips."""
     completed: dict[str, dict[str, Any]] = {}
@@ -511,7 +539,20 @@ def _scan_movie_artifacts(data: Path) -> tuple[dict[str, dict[str, Any]], dict[s
                 continue
             if child.name in ("packages", "verification", "component_tests"):
                 continue
-            report = _read_json(latest_output(child, "processing_report.json"))
+            video = latest_output(child, "movie_khmer.mp4")
+            if not video.is_file():
+                video = latest_output(child, "movie_khmer.mkv")
+            if not video.is_file() or video.stat().st_size == 0:
+                continue
+            # A retry can publish the report before the new movie is copied.
+            # Never let another version's report clear this movie's warnings.
+            suffix = video.stem.removeprefix("movie_khmer")
+            report = _read_json(child / f"processing_report{suffix}.json")
+            if report is None and suffix:
+                # Older retries sometimes only published the quality report.
+                original = _read_json(child / "processing_report.json") or {}
+                if original.get("media_seconds"):
+                    report = {"media_seconds": original["media_seconds"]}
             if not report or any(token in child.name.lower() for token in ("synthetic", "zh-four-speakers")):
                 continue
             media_s = _to_float(report.get("media_seconds"))
@@ -522,12 +563,23 @@ def _scan_movie_artifacts(data: Path) -> tuple[dict[str, dict[str, Any]], dict[s
             tier_id = _classify_movie_tier(child.name, media_s)
             if not tier_id:
                 continue
-            video = latest_output(child, "movie_khmer.mp4")
-            if not video.is_file():
-                video = latest_output(child, "movie_khmer.mkv")
-            if not video.is_file() or video.stat().st_size == 0:
-                continue
-            quality = _read_json(latest_output(child, "quality_report.json")) or {}
+            quality = _read_json(child / f"quality_report{suffix}.json") or {}
+            warnings = []
+            if not quality or quality.get("ok") is False:
+                warnings.append("Missing or failed quality report")
+            for field, label in (
+                ("delayed_lines", "delayed"), ("early_lines", "early"),
+                ("timing_overruns", "overruns"), ("accelerated_lines", "accelerated"),
+                ("flagged_translation", "translation flags"),
+                ("flagged_transcription", "transcription flags"),
+                ("missing_speech", "missing speech"), ("cut_off_lines", "cut off"),
+                ("voice_mismatches", "voice mismatches"), ("missing_translation", "missing translations"),
+            ):
+                rows = quality.get(field)
+                if rows:
+                    ids = list(rows) if isinstance(rows, (list, dict)) else []
+                    detail = ", ".join(f"#{key}" for key in ids[:5])
+                    warnings.append(f"{len(ids)} {label} ({detail})" if ids else label)
             problems = quality.get("problems") or (report.get("stages") or {}).get("validate", {}).get("problems") or []
             modified = video.stat().st_mtime_ns
             prev = completed.get(tier_id)
@@ -539,11 +591,8 @@ def _scan_movie_artifacts(data: Path) -> tuple[dict[str, dict[str, Any]], dict[s
                     "rtf": rtf,
                     "modified": modified,
                     "problems": problems,
-                    "missing": quality.get("missing_speech") or [],
-                    "cutoff": quality.get("cut_off_lines") or [],
-                    "flags": len(quality.get("flagged_translation") or {}),
-                    "late": len(quality.get("delayed_lines") or {}),
-                    "has_quality": (latest_output(child, "quality_report.json")).is_file(),
+                    "warnings": warnings,
+                    "has_quality": bool(quality),
                 }
 
     clips: dict[str, Path] = {}
@@ -1309,19 +1358,16 @@ def build_workflow_state(
             issues = done["problems"]
             if issues:
                 parts.append(str(issues[0]))
-                lines = done["missing"] or done["cutoff"]
-                if isinstance(lines, list) and lines:
-                    parts.append("Review " + ", ".join(f"#{line}" for line in lines[:5]))
-            if done["late"] or done["flags"]:
-                parts.append(f"{done['late']} delayed · {done['flags']} translation flags")
+            parts.extend(done["warnings"])
+            needs_review = bool(issues or done["warnings"])
             movie_steps.append(_make_item(
                 item_id=tid,
                 no=tier["no"],
                 title=tier["title"],
-                status="requires_review" if issues else "completed",
+                status="requires_review" if needs_review else "completed",
                 required=is_req,
-                progress=0 if issues else 100,
-                activity="Check output" if issues else "Rendered",
+                progress=0 if needs_review else 100,
+                activity="Check output" if needs_review else "Rendered",
                 result=" · ".join(parts) if parts else str(done["dir"]),
                 duration=dur,
                 action_key="review_movie:" + done["dir"],

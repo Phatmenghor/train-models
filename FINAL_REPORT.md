@@ -43,8 +43,8 @@
 
 | Suite | Environment | Result | Duration |
 | --- | --- | --- | --- |
-| Full Regression Suite (`pytest -q`) | Native macOS ARM64 (`.venv`) | **188 passed, 0 failed** | 84.90 s |
-| Full Regression Suite (`sh scripts/shadow.sh test`) | ARM64 Docker (`network_mode: none`) | **188 passed, 0 failed** | 114.77 s |
+| Full Regression Suite (`pytest -q`) | Native macOS ARM64 (`.venv`) | **191 passed, 0 failed** | 70.27 s |
+| Full Regression Suite (`sh scripts/shadow.sh test`) | ARM64 Docker (`network_mode: none`) | **191 passed, 0 failed** | 93.74 s |
 | Windows Baseline (`ad46f69`, historical) | Windows Docker x86_64 | 163 passed, 0 failed | 179.44 s |
 | Strict Zero-Network Inference (`--network none`) | ARM64 Docker `training` image | **Passed** (`mt-nllb-600m` + `tts-mms-khm`) | — |
 | Playback Verification (`verify_playback.py`) | Native macOS PySide6 Multimedia | **5/5 tracks passed** (0 errors) | — |
@@ -68,16 +68,19 @@
 - `tts-khm-female-vits`: ONNX CPU EP `0.515 s` warm (CoreML EP fails `MLModel` compilation error `-14`).
 - `spk-diarization` / `sep-spleeter`: `0.207 s` (RTF 0.0172) / `0.397 s` (RTF 0.0331) on `sherpa-onnx 2.0.4`.
 
-### 4. Dashboard Readiness Before vs After (Evidence-Based, Zero Fabrication)
+### 4. Strict Separated Acceptance Measurements (Never Conflated)
 
-| Metric | Before Audit | After Verified Evidence Sync |
-| --- | --- | --- |
-| Overall Required Progress | 31% (10 / 32) | **84% (27 / 32)** (matches Windows pre-shutdown 27/32) |
-| Groups at 100% Completed | 2 / 10 | **7 / 10** (Environment, Models, Tests, AI Eval, Real Movie Testing, Optimization, Export) |
-| Blocked (External Rights) | 4 | **4** (Commercial dialogue & voice datasets + training — unchanged, honest) |
-| Needs Review (Human) | 1 | **1** (Native Khmer human evaluation — unchanged, honest) |
-| Pending (Awaiting Transfer/Media) | 17 | **0** (All 5 pending items verified with real macOS evidence) |
-| Failed | 0 | **0** |
+| Dimension | Measured Status on M1 Pro |
+| --- | --- |
+| **Engineering & Regression Tests** | **191 / 191 passed** natively (70.27 s) · **191 / 191 passed** offline ARM64 Docker (93.74 s) · `0` pending, `0` failed |
+| **Movie Processing & Media Integrity** | All 4 tiers (`30s`, `2m`, `5m`, `15m`) rendered; full-duration unmuted `automated_media_check` passed on 5m (`6/6` tracks) & 15m (`5/5` tracks); exact attempt-suffix pairing enforced |
+| **Movie Timing & Warning Gating** | `2m`: `0` delayed, `0` overruns (1 accelerated) · `5m`: `15 → 0` delayed, `10 → 0` overruns (7 accelerated) · `15m`: `63 → 27` delayed, max `5.57s → 1.44s`, `40 → 19` overruns · All surfaced honestly as `requires_review` under `shadow-movie-review.patch` (**23/32 = 72% strict**) |
+| **Translation Quality (NTREX-30)** | `mt-hymt2-1.8b-gguf` Apple Metal: **chrF 38.44 · Char BLEU 43.67** vs `mt-nllb-600m`: chrF 36.82 · Char BLEU 41.48 |
+| **Voice Quality** | Dual Khmer VITS (`tts-khm-female-vits`, `tts-khm-male-vits`) + `tts-mms-khm` verified; `0` missing speech, `0` clipping, `0` voice mismatches; human listening sign-off pending |
+| **Runtime Performance (M1 Pro)** | Native Apple Silicon 30s movie: **12.78 s** (2.68× faster than Docker); Native 5m movie: **93.71 s** (RTF **0.31**, 3.51× faster than Docker `329.26 s`, peak RSS `1,641.9 MiB`) |
+| **Training Readiness** | Local 2-step LoRA smoke test verified (`288` tensors updated, interrupt/resume, loss `4.046 → 4.039`, reloaded in `69.18 s`); not promoted |
+| **Commercial Readiness** | **Blocked (4/32)** — requires licensed commercial zh→km dialogue & consented Khmer voice corpora |
+| **Human Approval** | **Requires Review (1/32 + 4 movie renders)** — automated checks never substitute for native Khmer human listening approval |
 
 ### 5. Remaining External Blockers
 1. **Windows Private Transfer**: Copy `SHA256SUMS`, `Shadow-state.zip`, and `Shadow-datasets.zip` from `C:/developer/Shadow-Migration-20261226/` to `~/Shadow-Migration-20261226/` (plus optional Windows `data/outputs/`, `data/jobs/`, and `data/inputs/test_media/` for jobs `9585bd89c66e` and `a1073f22e975`), then run `python3.12 scripts/restore_windows.py --check && python3.12 scripts/restore_windows.py`.

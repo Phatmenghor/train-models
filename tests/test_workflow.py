@@ -206,6 +206,7 @@ def test_workflow_state_10_groups_honest_progress_and_temp_artifacts(tmp_path: P
 
     out_120s = tmp_path / "data" / "outputs" / "spring_120s_offline"
     out_120s.mkdir(parents=True)
+    (out_120s / "quality_report.json").write_text('{"problems":[]}')
     (out_120s / "movie_khmer.mp4").write_bytes(b"mp4")
     (out_120s / "processing_report.json").write_text(
         json.dumps({"media_seconds": 120.0, "processing_seconds": 295.4, "real_time_factor": 2.46}),
@@ -365,3 +366,25 @@ def test_recovery_active_job_and_retry_movie(tmp_path):
     movie_steps = state["groups"][5]["steps"]
     assert [s["id"] for s in movie_steps if s["status"] == "running"] == ["06_movie_15m"]
     assert _latest_movie(jobs)["id"] == "b"
+
+
+def test_movie_review_matches_render_and_surfaces_warnings(tmp_path):
+    out = tmp_path / "data" / "outputs" / "spring-30s"
+    out.mkdir(parents=True)
+    (out / "processing_report.json").write_text('{"media_seconds":30}')
+    (out / "movie_khmer.mp4").write_bytes(b"fixture")
+
+    def step():
+        return build_workflow_state(project_root=tmp_path)["groups"][5]["steps"][0]
+
+    assert step()["status"] == "requires_review"
+    report = out / "quality_report.json"
+    for field in ("delayed_lines", "early_lines", "timing_overruns", "flagged_translation",
+                  "flagged_transcription", "missing_speech", "cut_off_lines", "voice_mismatches"):
+        report.write_text(json.dumps({"problems": [], field: {"175": 3.24}}))
+        assert step()["status"] == "requires_review"
+        assert "#175" in step()["result"]
+    (out / "quality_report (2).json").write_text('{"problems":[]}')
+    assert step()["status"] == "requires_review"
+    (out / "movie_khmer (2).mp4").write_bytes(b"new fixture")
+    assert step()["status"] == "completed"

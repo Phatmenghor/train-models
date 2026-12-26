@@ -21,8 +21,14 @@ _QUOTE_PAIRS = (('"', '"'), ("'", "'"), ("“", "”"), ("「", "」"), ("`", "`
 
 
 def build_prompt(text: str, glossary: dict[str, str] | None, context: list[str] | None,
-                 characters: str | None) -> str:
+                 characters: str | None, target_seconds: float | None = None) -> str:
     parts = ["Translate the following Chinese movie dialogue line into natural spoken Khmer."]
+    if target_seconds is not None and target_seconds > 0:
+        max_syllables = max(4, int(round(target_seconds * 4.5)))
+        parts.append(
+            f"Keep the spoken Khmer concise and natural so it can be spoken in about {target_seconds:.1f} seconds "
+            f"(roughly {max_syllables} Khmer syllables or fewer) without omitting the core meaning or numbers."
+        )
     used = {term: wanted for term, wanted in (glossary or {}).items() if term in text}
     if used:
         parts.append("Use these translations: " + "; ".join(f"{k} = {v}" for k, v in used.items()))
@@ -111,7 +117,7 @@ class LlamaTranslator(Component):
 
     def translate(self, texts: list[str], *, glossary: dict[str, str] | None = None, context: list[str] | None = None,
                   characters: str | None = None, repetition_penalty: float = 1.05, max_length: int | None = None,
-                  **_unused) -> list[str]:
+                  target_seconds: float | None = None, **_unused) -> list[str]:
         self.last_flags = []
         if max_length is not None and max_length <= 0:
             raise ValueError("max_length must be positive")
@@ -126,10 +132,11 @@ class LlamaTranslator(Component):
                 token_budget = min(1024, max_length or 1024)
             else:
                 token_budget = estimate_max_tokens(text, max_length or 200)
-            cache_key = (text, context_tuple, glossary_tuple, characters or "", repetition_penalty, token_budget)
+            cache_key = (text, context_tuple, glossary_tuple, characters or "", repetition_penalty, token_budget,
+                         round(target_seconds, 2) if target_seconds else None)
             cached = self._cache.get(cache_key)
             if cached is None:
-                prompt = build_prompt(text, glossary, nearby, characters)
+                prompt = build_prompt(text, glossary, nearby, characters, target_seconds=target_seconds)
                 if hymt:
                     # Reserve room for role markers and the chat template as well as the raw prompt.
                     available = self.model.n_ctx() - len(self.model.tokenize(prompt.encode("utf-8"))) - 32

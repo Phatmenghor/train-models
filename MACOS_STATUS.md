@@ -44,9 +44,9 @@ Total model storage on macOS preview: **~2.68 GiB**.
 
 | Check | Windows Handover (`ad46f69`) | macOS ARM64 (Measured) |
 | --- | --- | --- |
-| Automated regression suite (`pytest`) | 163 passed in 179.44 s (Docker x86_64) | **188 passed** in 114.77 s (Docker ARM64 offline) · **188 passed** in 84.90 s (native macOS `.venv`) |
-| Dashboard Readiness (macOS Preview) | 27/32 (84% Windows pre-shutdown) | **27/32 (84%, 0 pending, 0 failed)** — 7/10 groups 100%, 4 blocked (rights), 1 needs human review |
-| Real Movie Testing (30s / 2m / 5m / 15m) | 4/4 on Windows | **4/4 completed on M1 Pro** (*Spring in a Small Town* 1948, Public Domain; 0 missing speech, 0 cutoffs, 0 problems; 6/6 playback tracks verified on 2m) |
+| Automated regression suite (`pytest`) | 163 passed in 179.44 s (Docker x86_64) | **191 passed** in 93.74 s (Docker ARM64 offline) · **191 passed** in 70.27 s (native macOS `.venv`) |
+| Strict Dashboard Readiness (`shadow-movie-review.patch`) | 27/32 (pre-patch, warnings not gated) | **23/32 (72%, 0 pending, 0 failed)** · **5 requires_review** (4 movie renders with surfaced timing/acceleration warnings + 1 human review) · **4 blocked** (commercial rights) |
+| Real Movie Testing (30s / 2m / 5m / 15m) | 4/4 on Windows | **4/4 rendered & full-duration media-verified** (`automated_media_check` unmuted passed on 5m & 15m; 5m `0` delayed / `0` overruns; 15m `63→27` delayed, max `5.57s→1.44s`; all originals preserved) |
 | Local LoRA Training Smoke Test | 2 steps, 288 tensors updated | **Verified on M1 Pro** (`mt-m2m100-418m-base` + `smoke-zh-km/v1`, 2 steps, interrupt/resume at 1, 288 tensors updated, loss 4.046→4.039, export reloaded in 69.18 s) |
 | Exported Artifacts | 5 component ZIPs + lite bundle | **5/5 component ZIPs + `shadow-bundle-lite.zip` (1.23 GiB) + `tts-mms-khm-onnx/model.onnx` (114.3 MB)** |
 | Public Datasets | 8 Windows dataset versions | `ntrex128-zh-km/v1` (1,996 test, CC-BY-SA-4.0) + `smoke-zh-km/v1` (65 train / 12 val / 10 test, ALT CC-BY-4.0) |

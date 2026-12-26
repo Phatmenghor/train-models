@@ -1027,6 +1027,36 @@ def test_result_review_dialog_renders_movie_outputs(qtbot, window, tmp_path):
         dlg.close()
 
 
+@pytest.mark.parametrize("suffix", ["", " (2)"])
+def test_result_review_uses_movie_attempt_companions(qtbot, tmp_path, monkeypatch, suffix):
+    from desktop.dashboard_single import QDesktopServices, ResultReviewDialog
+
+    run_dir = tmp_path / "movie_run"
+    run_dir.mkdir()
+    movie = run_dir / f"movie_khmer{suffix}.mp4"
+    movie.write_bytes(b"movie")
+    (run_dir / f"translation{suffix}.json").write_text('[{"zh":"matched translation"}]')
+    (run_dir / f"processing_report{suffix}.json").write_text('{"mode":"matched processing"}')
+    (run_dir / f"quality_report{suffix}.json").write_text('{"segments":42}')
+    (run_dir / "translation (10).json").write_text('[{"zh":"other translation"}]')
+    (run_dir / "processing_report (10).json").write_text('{"mode":"other processing"}')
+    (run_dir / "quality_report (10).json").write_text('{"segments":100}')
+
+    dlg = ResultReviewDialog(outputs_root=tmp_path)
+    qtbot.addWidget(dlg)
+    opened = []
+    monkeypatch.setattr(QDesktopServices, "openUrl", lambda url: opened.append(Path(url.toLocalFile())))
+    assert dlg.trans_table.item(0, 3).text() == "matched translation"
+    assert "matched processing" in dlg.stages_summary.text()
+    assert "Segments: 42" in dlg.quality_summary.text()
+    dlg.btn_play_movie.click()
+    assert opened == [movie]
+
+    (run_dir / f"quality_report{suffix}.json").unlink()
+    dlg._load_run(run_dir)
+    assert "Segments:" not in dlg.quality_summary.text()
+
+
 def test_tools_menu_and_open_tool_dialog(qtbot, window):
     from desktop.pages import ModelsPage
 

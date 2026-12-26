@@ -267,6 +267,8 @@ def test_workflow_state_10_groups_honest_progress_and_temp_artifacts(tmp_path: P
     assert state["testing_ready"] is True
     assert state["training_ready"] is False
     assert state["export_ready"] is True
+    commercial = next(d for d in state["readiness_dimensions"] if d["id"] == "commercial")
+    assert commercial["status"] == "blocked"
     assert state["readiness"]["training_ready"] is False
 
     # Real movie testing accuracy (30s & 2m completed with RTF, 5m clip pending, full movie blocked)
@@ -388,3 +390,90 @@ def test_movie_review_matches_render_and_surfaces_warnings(tmp_path):
     assert step()["status"] == "requires_review"
     (out / "movie_khmer (2).mp4").write_bytes(b"new fixture")
     assert step()["status"] == "completed"
+
+
+def test_readiness_snapshot_separates_processing_and_quality(tmp_path):
+    from desktop.workflow import build_workflow_snapshot
+
+    data = tmp_path / "data"
+    qualities = {
+        30: {"delayed_lines": {"1": 0.4, "2": 0.5}, "early_lines": {"3": -0.8}, "timing_overruns": [4]},
+        120: {"delayed_lines": {"1": 0.7}, "accelerated_lines": [1, 2], "flagged_translation": {"5": ["flag"]}},
+        300: {"flagged_translation": {"1": ["a", "b"]}, "flagged_transcription": {"2": ["a"], "3": ["b"]}},
+        900: {},
+        1800: {"delayed_lines": dict.fromkeys(range(20), 0.7)},
+    }
+    for seconds, quality in qualities.items():
+        folder = data / "outputs" / f"spring-{seconds}s"
+        folder.mkdir(parents=True)
+        (folder / "movie_khmer.mp4").write_bytes(b"fixture")
+        (folder / "processing_report.json").write_text(json.dumps({"media_seconds": seconds}))
+        (folder / "quality_report.json").write_text(json.dumps({"problems": [], **quality}))
+
+    reports = data / "reports"
+    reports.mkdir()
+    (reports / "pytest.json").write_text('{"ok": true, "passed": 42, "failed": 0}')
+    (reports / "training_smoke.json").write_text('{"verified": true}')
+    (reports / "human_review.json").write_text('{"approved": "true", "reviewer": "Reviewer"}')
+
+    def snapshot():
+        return build_workflow_snapshot(
+            project_root=tmp_path, health={"status": "ok", "offline_inference": True, "worker_alive": True},
+        )
+
+    state = snapshot()
+    assert state["movie_summary"] == {
+        "processing_completed": 4, "processing_total": 4,
+        "quality_clean": 1, "quality_requires_review": 3, "quality_pending": 0,
+        "total_delayed": 3, "total_early": 1, "total_overruns": 1, "total_accelerated": 2,
+        "total_flagged_translation": 2, "total_flagged_transcription": 2, "human_approval": "pending",
+    }
+    assert [step["status"] for step in state["groups"][5]["steps"][:4]] == [
+        "requires_review", "requires_review", "requires_review", "completed",
+    ]
+    dimensions = {d["id"]: d for d in state["readiness_dimensions"]}
+    assert list(dimensions) == [
+        "engineering", "runtime", "processing", "automated_quality", "human_quality", "training", "commercial",
+    ]
+    assert all(set(d) == {"id", "title", "title_km", "status", "summary", "detail", "action_key"}
+               for d in dimensions.values())
+    assert {key: d["status"] for key, d in dimensions.items()} == {
+        "engineering": "completed", "runtime": "completed", "processing": "completed",
+        "automated_quality": "requires_review", "human_quality": "pending",
+        "training": "blocked", "commercial": "blocked",
+    }
+    assert dimensions["processing"]["summary"] == "4/4 completed"
+    assert dimensions["automated_quality"]["summary"] == "3 requires review"
+    assert "3 delayed · 1 early · 1 overruns" in dimensions["automated_quality"]["detail"]
+    assert "Offline inference" in dimensions["runtime"]["detail"]
+    assert dimensions["training"]["summary"] == "Framework smoke verified"
+    (reports / "human_review.json").write_text('{"approved": true, "reviewer": "Reviewer"}')
+    approved = snapshot()
+    assert approved["movie_summary"]["human_approval"] == "approved"
+    assert approved["readiness_dimensions"][4]["status"] == "approved"
+
+
+def test_movie_summary_uses_latest_render_and_matching_processing_report(tmp_path):
+    out = tmp_path / "data" / "outputs" / "spring-30s"
+    out.mkdir(parents=True)
+    (out / "movie_khmer.mp4").write_bytes(b"first fixture")
+    (out / "processing_report.json").write_text('{"media_seconds":30}')
+    (out / "quality_report.json").write_text('{"delayed_lines":{"1":0.5}}')
+    (out / "movie_khmer (2).mp4").write_bytes(b"retry fixture")
+    (out / "quality_report (2).json").write_text('{"problems":[],"early_lines":{"1":-0.5}}')
+
+    def summary():
+        return build_workflow_state(project_root=tmp_path)["movie_summary"]
+
+    pending = summary()
+    assert pending["processing_completed"] == 0
+    assert pending["quality_requires_review"] == 1
+    assert pending["quality_pending"] == 3
+    assert pending["total_delayed"] == 0
+    assert pending["total_early"] == 1
+
+    (out / "processing_report (2).json").write_text('{"media_seconds":30}')
+    assert summary()["processing_completed"] == 1
+    (out / "movie_khmer (2).mp4").rename(out / "movie_khmer (2).mkv")
+    assert summary()["processing_completed"] == 0
+    assert summary()["total_early"] == 1

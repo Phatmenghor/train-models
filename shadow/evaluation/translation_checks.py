@@ -31,6 +31,8 @@ def check(source: str, target: str, duration: float | None = None) -> list[str]:
     flags = []
     if chinese.cjk_count(target):
         flags.append("untranslated_chinese")
+    if re.search(r"[\u0E00-\u0E7F]", target):
+        flags.append("foreign_script")
     if khmer.khmer_ratio(target) < 0.6:
         flags.append("not_khmer")
     units = khmer.clusters(target.replace(" ", ""))

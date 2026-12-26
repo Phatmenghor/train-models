@@ -1,18 +1,22 @@
 # Next Agent Handover
 
-Shadow AI Studio · 2026-12-26 · macOS Apple Silicon M1 Pro handover
+**Updated**: 2026-12-26  
+**Workspace**: `/Users/shadow/Freelance/train-models` (branch `main`, macOS ARM64 M1 Pro, 16 GiB RAM)  
+**Isolated Preview Environment**: `COMPOSE_PROJECT_NAME=shadow-ai-studio-macos-preview`, `SHADOW_DATA_DIR=./data/macos-preview` (`shadow-ai-studio_db` untouched).
 
-## Current macOS State
+## Verified Current State
+- **Regression Tests**: **205/205** passing natively on macOS (`73.80 s`) and **205/205** passing offline in ARM64 Docker (`100.39 s`, `--network none`).
+- **Real Movies (`Spring in a Small Town`, 1948, Public Domain)**:
+  - `30s` (`2da41026259a`, `movie_khmer (2).mp4`): **0 warnings / 0 problems** (clean).
+  - `2m` (`1b0936623968`, `movie_khmer (2).mp4`): **0 delayed, 0 early, 0 overruns**, 1 accelerated.
+  - `5m` (`9c4634ab28cf`, `movie_khmer (5).mp4`): **0 delayed, 0 early, 0 overruns**, 7 accelerated, 0 script/hallucination leaks.
+  - `15m` (`eb083cd4c802`, `movie_khmer (7).mp4`): **2 delayed (`#24` +0.287s, `#170` +0.466s), 0 early, 2 overruns (`#23`, `#169`), 0 translation flags, 0 script/hallucination leaks, 25 accelerated, 0 problems** (down from 63 delayed / 5 early / 40 overruns / 48 accelerated). Unmuted full-duration playback verified (`5/5` tracks).
+- **Dashboard Readiness**: `75%` strict overall (`24/32` required completed, `0` pending, `0` failed, `4` blocked, `4` requires review). Separated **Movie Processing: 4/4 completed** vs **Movie Quality: 3 requires review** + 7 independent readiness dimensions.
+- **Native Apple Silicon 15m Parity**: `263.60 s` wall (`RTF 0.293`, `1,906.0 MiB` peak RSS) — **3.12× faster** than Docker ARM64 CPU (`822.32 s`).
+- **Datasets**: `ntrex128-zh-km/v1` (1,996 test, CC-BY-SA-4.0), `smoke-zh-km/v1` (65/12/10, CC-BY-4.0), and `alt-zh-km/v1` (18,093 train / 1,000 val / 1,000 test, CC-BY-4.0).
 
-- **Active preview services**: `shadow-ai-studio-macos-preview` (`api` on `127.0.0.1:8600`, 1 ARM64 CPU `worker` with `5g` memory limit, `SHADOW_PROFILE=lite`, `worker_alive: true`, `offline_inference: true`). No active/queued jobs.
-- **Desktop app**: `~/Applications/Shadow AI Studio.app` is installed and running silently against the preview stack (5 s refresh, Apple M1 Pro 14-core GPU and unified memory telemetry active).
-- **Verified models on macOS** (`data/macos-preview/models/`, ~2.68 GiB, all 8 SHA-256 verified): `asr-whisper-small`, `mt-nllb-600m`, `tts-mms-khm`, `spk-diarization`, `sep-spleeter`, `tts-khm-female-vits`, `tts-khm-male-vits`, `mt-hymt2-1.8b-gguf`.
-- **Tests**: 184/184 passed offline in ARM64 Docker (`sh scripts/shadow.sh test`, 93.64 s) and 184/184 passed natively in `.venv` (66.05 s). Strict `--network none` offline inference, 5-track playback (`scripts/verify_playback.py`), dual-voice UI workflow (`scripts/verify_movie_ui.py`), pause/resume/cancel, and selective line regeneration are all verified on macOS.
-- **Apple Silicon acceleration**: Benchmarked in [MACOS_BENCHMARK_RESULTS.md](MACOS_BENCHMARK_RESULTS.md). `mt-hymt2-1.8b-gguf` achieves **5.01 s median (4.79 s warm)** on Apple Metal (33/33 layers, `llama-cpp-python 0.3.38` in `.venv`) — faster than Windows GTX 1660 SUPER CUDA (5.29 s). Use `sh scripts/shadow.sh native-worker` (after stopping the Docker worker) whenever native macOS speed or Apple Metal / MPS offload is needed. Never run two queue consumers concurrently.
-
-## Immediate Next Steps
-
-1. **Restore Windows state when private archives arrive**: Check `~/Shadow-Migration-20261226/` for `SHA256SUMS`, `Shadow-state.zip`, and `Shadow-datasets.zip`. Quit `Shadow AI Studio.app`, stop `shadow-ai-studio-macos-preview`, switch `.env` to `COMPOSE_PROJECT_NAME=shadow-ai-studio` and `SHADOW_DATA_DIR=./data`, and run `python3.12 scripts/restore_windows.py --check && python3.12 scripts/restore_windows.py`. Verify 39 completed, 4 cancelled, 2 failed, 0 active jobs, and 83 Khmer editorial drafts.
-2. **Continue movie quality work**: Once Windows `data/outputs/` and `data/jobs/` are copied, audit `9585bd89c66e` (lines 22, 26, 72, 165, 201) and `a1073f22e975` (lines 1, 8, 9, 56) with a Khmer speaker. Regenerate only affected lines and preserve original and edited versions separately.
-3. **See detailed reports**: [MACOS_STATUS.md](MACOS_STATUS.md), [MACOS_BENCHMARK_RESULTS.md](MACOS_BENCHMARK_RESULTS.md), [MACOS_MIGRATION_REPORT.md](MACOS_MIGRATION_REPORT.md), [KNOWN_ISSUES.md](KNOWN_ISSUES.md), and [REMAINING_TASKS.md](REMAINING_TASKS.md).
-4. **Safety reminders**: Keep private datasets, model weights, SQLite databases, `.env`, movie files, and private editorial drafts outside Git. Avoid `scripts/recovery_report.py` until its Windows paths are updated. Do not start full-scale training without license and speaker consent evidence.
+## Genuine Remaining External Blockers
+1. **Native Khmer Human Listening Approval**: `human_review.json` remains honestly `pending` until a native Khmer speaker reviews the dubbed movies.
+2. **Commercial Training Corpus Rights & Speaker Consent**: `alt-zh-km/v1` is CC-BY-4.0 news (not movie dialogue); `OpenSLR 42` is CC-BY-SA-4.0 (ShareAlike); commercial movie-dialogue zh→km corpus and consented Khmer voice recordings are required before commercial training.
+3. **Private Windows Migration Archive**: `~/Shadow-Migration-20261226/` is not present on this Mac. When provided, verify `SHA256SUMS` and restore with `scripts/restore_windows.py` into the untouched `shadow-ai-studio_db` volume.
+4. **Full-Scale Training**: Requires explicit user authorization and licensed data.

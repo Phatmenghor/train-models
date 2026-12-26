@@ -10,6 +10,37 @@ from fastapi.testclient import TestClient
 
 from shadow import config, jobs, media, pipeline as p
 from shadow.api import app
+from shadow.evaluation import translation_checks
+
+
+def test_trim_wav_edges_keeps_pads_and_applies_fades(tmp_path):
+    rate = 16000
+    lead, speech, tail = 1600, 3200, 2400
+    samples = np.full((lead + speech + tail, 2), 0.003, dtype=np.float32)
+    samples[lead:lead + speech, 1] = 0.1
+    clip = tmp_path / "edges.wav"
+    sf.write(clip, samples, rate, subtype="FLOAT")
+
+    assert p._trim_trailing_silence(clip)
+    trimmed, _ = sf.read(clip)
+    lead_pad, tail_pad, fade = 240, 320, 80
+    assert sf.info(clip).subtype == "FLOAT"
+    assert len(trimmed) == lead_pad + speech + tail_pad
+    np.testing.assert_allclose(trimmed[lead_pad:lead_pad + speech, 1], 0.1)
+    np.testing.assert_allclose(trimmed[:fade, 0], np.linspace(0, 0.003, fade), atol=1e-9)
+    np.testing.assert_allclose(trimmed[-fade:, 0], np.linspace(0.003, 0, fade), atol=1e-9)
+    assert not p._trim_trailing_silence(clip)
+
+    # At the exact thresholds both edges are preserved.
+    short_edges = np.concatenate([np.zeros(640), np.full(speech, 0.1), np.zeros(1280)])
+    sf.write(clip, short_edges, rate)
+    assert not p._trim_trailing_silence(clip)
+
+
+def test_translation_flags_thai_word_inside_khmer():
+    target = "ខ្ញុំចង់ទៅផ្សារ ไป ជាមួយអ្នក"
+    assert translation_checks.check("我想和你一起去市场", target) == ["foreign_script"]
+    assert translation_checks.check("我想和你一起去市场", "ខ្ញុំចង់ទៅផ្សារជាមួយអ្នក") == []
 
 
 def test_real_boundary_window_and_impossible_window(tmp_path):
@@ -17,7 +48,9 @@ def test_real_boundary_window_and_impossible_window(tmp_path):
              {"start": 28.19, "end": 29.99, "audio": {"seconds": 2.812, "file": "end.wav", "speed": 1.45}}]
     start = p.fit_boundary_clips(clips, tmp_path, 30.03)[1][0]
     assert 28.19 - p.MAX_GAP_ADVANCE <= start <= 30.03 - 2.812
-    clips[0]["audio"]["seconds"] = 18.4
+    # With the previous cue already against the start of the film, there is no pause to borrow.
+    clips[0]["start"] = 0.0
+    clips[0]["audio"]["seconds"] = 28.14
     start = p.fit_boundary_clips(clips, tmp_path, 30.03)[1][0]
     assert start >= 28.14 and start + 2.812 > 30.03
 
@@ -38,11 +71,92 @@ def test_consecutive_clip_overruns_do_not_cascade(tmp_path):
     assert len(clips) == len(segments)
     assert clips[0][0] < segments[0]["start"]
     delays = [segment["audio"]["delay_seconds"] for segment in segments]
-    assert min(delays) >= -p.MAX_BOUNDARY_SHIFT
-    assert max(delays) <= 0.025
+    assert min(delays) >= -p.SAFE_EARLY_SHIFT
+    assert max(delays) <= 0.25
     assert 1.30 < max(segment["audio"]["speed"] for segment in segments) <= p.MAX_BOUNDARY_SPEEDUP
     for (start, path), (following, _) in zip(clips, clips[1:]):
         assert start + sf.info(path).duration <= following + 0.001
+
+
+def test_pause_redistribution_moves_an_earlier_cue_to_make_room(tmp_path):
+    segments = [
+        {"start": start, "end": end, "audio": {"file": f"{index}.wav", "seconds": length,
+                                               "speed": p.MAX_SPEEDUP}}
+        for index, (start, end, length) in enumerate([
+            (1, 1.6, 0.95), (2, 2.7, 1.50), (3.1, 3.8, 0.92), (4.04, 4.5, 0.45),
+        ])
+    ]
+    assert p.schedule(segments)[-1][0] - segments[-1]["start"] > 0.25
+    clips = p.fit_boundary_clips(segments, tmp_path, 5)
+    assert [start for start, _ in clips] == pytest.approx([0.81, 1.76, 3.26, 4.18])
+    delays = [segment["audio"]["delay_seconds"] for segment in segments]
+    assert min(delays) == -0.24
+    assert max(delays) <= 0.25
+
+
+def test_boundary_fit_trims_both_edges_before_advancing(tmp_path):
+    rate = 16000
+    first = tmp_path / "first.wav"
+    speech = np.sin(np.arange(int(0.85 * rate)) / 30) * 0.1
+    sf.write(first, np.concatenate([np.zeros(3200), speech, np.zeros(3200)]), rate)
+    segments = [
+        {"start": 1, "end": 1.8, "audio": {"file": first.name, "seconds": 1.25, "speed": 1.0,
+                                           "overrun_seconds": 0.25}},
+        {"start": 2, "end": 2.8, "audio": {"file": "next.wav", "seconds": 0.8}},
+    ]
+
+    p.fit_boundary_clips(segments, tmp_path, 3)
+
+    first_audio = segments[0]["audio"]
+    assert first_audio["seconds"] == pytest.approx(0.885, abs=0.001)
+    assert first_audio["delay_seconds"] == first_audio["overrun_seconds"] == 0
+    assert first_audio["speed"] == 1.0
+
+
+def test_safe_advance_avoids_early_warning_and_extra_tempo(tmp_path):
+    rate = 16000
+    first = tmp_path / "first.wav"
+    sf.write(first, np.sin(np.arange(int(1.30 * rate)) / 30) * 0.1, rate)
+    segments = [
+        {"start": 1.0, "end": 1.75, "audio": {"file": first.name, "seconds": 1.30, "speed": 1.35}},
+        {"start": 2.0, "end": 2.75, "audio": {"file": "next.wav", "seconds": 0.75}},
+    ]
+    p.fit_boundary_clips(segments, tmp_path, 4)
+    first_audio, next_audio = [segment["audio"] for segment in segments]
+    assert first_audio["delay_seconds"] == -0.24
+    assert first_audio["speed"] == 1.35
+    assert next_audio["delay_seconds"] == 0.06
+
+
+def test_boundary_tempo_tier_resolves_late_cue_after_normal_headroom_is_spent(tmp_path):
+    rate = 16000
+    first = tmp_path / "first.wav"
+    sf.write(first, np.sin(np.arange(int(1.6 * rate)) / 30) * 0.1, rate)
+    segments = [
+        {"start": 0, "end": 1.3, "audio": {"file": first.name, "seconds": 1.6, "speed": 1.35}},
+        {"start": 1.3, "end": 2, "audio": {"file": "next.wav", "seconds": 0.7}},
+    ]
+
+    p.fit_boundary_clips(segments, tmp_path, 3)
+
+    assert segments[0]["audio"]["speed"] == 1.45
+    assert 0 < segments[1]["audio"]["delay_seconds"] <= 0.25
+
+
+def test_translate_skips_model_for_saved_and_manual_lines(tmp_path):
+    run = p.Run(SimpleNamespace(directory=tmp_path), {"input": "inputs/film.mp4", "segment_ids": [2]})
+
+    def unexpected_component(kind):
+        pytest.fail(f"Loaded {kind} despite having no pending translations")
+
+    run.component = unexpected_component
+    run.save_segments([
+        {"id": 1, "start": 0, "end": 1, "zh": "谢谢", "km": "អរគុណ"},
+        {"id": 2, "start": 1, "end": 2, "zh": "再见", "km": "អរគុណ", "km_manual": True},
+    ])
+
+    assert p.translate(run) == {"translated": 0, "flagged": 1}
+    assert run.segments()[1]["translation_flags"] == ["duplicate"]
 
 
 def test_context_translation_is_per_line_and_scene_bounded(tmp_path):
@@ -52,8 +166,8 @@ def test_context_translation_is_per_line_and_scene_bounded(tmp_path):
     class Translator:
         supports_context = True
 
-        def translate(self, texts, *, glossary, context, characters, repetition_penalty=1.05):
-            calls.append((texts, context, characters, repetition_penalty))
+        def translate(self, texts, *, glossary, context, characters, target_seconds, repetition_penalty=1.05):
+            calls.append((texts, context, characters, target_seconds, repetition_penalty))
             assert glossary == {"名字": "ឈ្មោះ"}
             assert len(texts) == 1
             text = texts[0]
@@ -73,11 +187,52 @@ def test_context_translation_is_per_line_and_scene_bounded(tmp_path):
 
     assert p.translate(run) == {"translated": 3, "flagged": 0}
     assert calls == [
-        (["谢谢"], ["S1: 你好 -> សួស្តី"], "Speakers: S1", 1.05),
-        (["再见"], [], "Speakers: S2", 1.05),
-        (["再见"], [], "Speakers: S2", 1.3),
-        (["进来"], ["S2: 再见 -> លាហើយ"], "Speakers: S2", 1.05),
+        (["谢谢"], ["S1: 你好 -> សួស្តី"], "Speakers: S1", 1.95, 1.05),
+        (["再见"], [], "Speakers: S2", 1.95, 1.05),
+        (["再见"], [], "Speakers: S2", 1.95, 1.3),
+        (["进来"], ["S2: 再见 -> លាហើយ"], "Speakers: S2", 1.0, 1.05),
     ]
+
+
+@pytest.mark.parametrize(("next_start", "targets"), [(1.2, [1.15, 0.92]), (0.2, [0.2, 0.16])])
+def test_translate_retries_timing_with_tighter_target_and_prefers_shorter_tie(tmp_path, next_start, targets):
+    source = "我想和你一起去市场"
+    original = "ខ្ញុំចង់ទៅផ្សារជាមួយអ្នកនៅព្រឹកស្អែក"
+    shorter = "ខ្ញុំចង់ទៅផ្សារជាមួយអ្នក"
+    calls = []
+
+    class Translator:
+        supports_context = True
+
+        def translate(self, texts, *, target_seconds, **options):
+            assert texts == [source]
+            calls.append(target_seconds)
+            return [original if len(calls) == 1 else shorter]
+
+    context = SimpleNamespace(directory=tmp_path, check=lambda: None, progress=lambda *args: None)
+    run = p.Run(context, {"input": "inputs/film.mp4"})
+    run.component = lambda kind: nullcontext(Translator())
+    run.save_segments([
+        {"id": 1, "start": 0, "end": 0.2, "zh": source},
+        {"id": 2, "start": next_start, "end": 2, "zh": "再见", "km": "លាហើយ"},
+    ])
+    assert translation_checks.check(source, original, 0.2) == ["too_long_for_timing"]
+    assert translation_checks.check(source, shorter, 0.2) == ["too_long_for_timing"]
+    assert p.translate(run) == {"translated": 1, "flagged": 1}
+    assert calls == targets
+    assert run.segments()[0]["km"] == shorter
+
+
+def test_pause_redistribution_respects_scene_cut_boundaries(tmp_path):
+    for name in ("a.wav", "b.wav", "c.wav"):
+        sf.write(tmp_path / name, np.sin(np.arange(16000) / 30) * 0.15, 16000)
+    segments = [
+        {"id": 1, "scene": 1, "start": 0.5, "end": 1.2, "audio": {"file": "a.wav", "seconds": 0.7, "speed": 1.0}},
+        {"id": 2, "scene": 2, "start": 2.0, "end": 2.7, "audio": {"file": "b.wav", "seconds": 0.9, "speed": 1.35}},
+        {"id": 3, "scene": 2, "start": 2.7, "end": 3.7, "audio": {"file": "c.wav", "seconds": 0.8, "speed": 1.0}},
+    ]
+    clips = p.fit_boundary_clips(segments, tmp_path, 5.0)
+    assert clips[1][0] >= 2.0  # Never pull scene 2 line #2 into scene 1 before 2.0s!
 
 
 def test_extraction_preserves_first_audio_packet_time(tmp_path):
@@ -120,7 +275,8 @@ def test_dual_cast_stable_and_only_changed_model_regenerated(tmp_path, monkeypat
 
         def synthesize(self, text, raw, **kwargs):
             calls.append((text, self.model_id))
-            sf.write(raw, np.sin(np.arange(3000) / 30) * 0.1, 16000)
+            speech = np.sin(np.arange(3000) / 30) * 0.1
+            sf.write(raw, np.concatenate([np.zeros(2000), speech, np.zeros(2000)]), 16000)
 
     monkeypatch.setattr(p, "create", Voice)
     monkeypatch.setattr(p, "_model_revision", lambda model: "v1")
@@ -131,6 +287,7 @@ def test_dual_cast_stable_and_only_changed_model_regenerated(tmp_path, monkeypat
     p.synthesize(run)
     female, male = p.DUAL_VOICES
     assert [s["audio"]["model"] for s in run.segments()] == [male, female, male]
+    assert all(0.1 <= s["audio"]["seconds"] < 0.25 for s in run.segments())
     assert p.read_json(run.path("speakers.json"))["S2"]["model_id"] == male
     calls.clear()
     before = p.fingerprint(run, "synthesize")

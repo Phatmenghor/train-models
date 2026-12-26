@@ -529,71 +529,105 @@ def movie_attempt_artifact(movie: Path, filename: str) -> Path:
     return movie.parent / f"{base.stem}{suffix}{base.suffix}"
 
 
-def _scan_movie_artifacts(data: Path) -> tuple[dict[str, dict[str, Any]], dict[str, Path]]:
-    """Scan data/outputs/ for completed movie reports and data/inputs/test_media/ for clips."""
+_MOVIE_WARNING_LABELS = {
+    "delayed_lines": "delayed",
+    "early_lines": "early",
+    "timing_overruns": "overruns",
+    "accelerated_lines": "accelerated",
+    "flagged_translation": "translation flags",
+    "flagged_transcription": "transcription flags",
+    "missing_speech": "missing speech",
+    "cut_off_lines": "cut off",
+    "voice_mismatches": "voice mismatches",
+    "missing_translation": "missing translations",
+}
+
+
+def _movie_artifact_record(video: Path) -> dict[str, Any]:
+    report = _read_json(movie_attempt_artifact(video, "processing_report.json")) or {}
+    media_s = _to_float(report.get("media_seconds"))
+    proc_s = _to_float(report.get("processing_seconds"))
+    rtf = _to_float(report.get("real_time_factor"))
+    if rtf is None and media_s and proc_s and media_s > 0:
+        rtf = proc_s / media_s
+
+    # Older retries sometimes only published the quality report. Use the original
+    # duration for tier classification, but never borrow its processing or quality evidence.
+    legacy_media_s = None
+    if not report and video.stem != "movie_khmer":
+        original = _read_json(video.parent / "processing_report.json") or {}
+        legacy_media_s = _to_float(original.get("media_seconds"))
+
+    quality = _read_json(movie_attempt_artifact(video, "quality_report.json")) or {}
+    stages = report.get("stages")
+    validation = stages.get("validate") if isinstance(stages, dict) else None
+    validation = validation if isinstance(validation, dict) else {}
+    review_counts = [source["review_counts"] for source in (quality, validation)
+                     if isinstance(source.get("review_counts"), dict)]
+    warnings = []
+    if not quality or quality.get("ok") is False:
+        warnings.append("Missing or failed quality report")
+    for source in (quality, validation):
+        declared = source.get("warnings") or []
+        warnings.extend(map(str, declared) if isinstance(declared, list) else [str(declared)])
+
+    warning_counts = {}
+    for field, label in _MOVIE_WARNING_LABELS.items():
+        rows = quality.get(field)
+        ids = list(rows) if isinstance(rows, (list, dict)) else []
+        count = len(ids) if isinstance(rows, (list, dict)) else max(0, _to_int(rows) or 0)
+        for counts in review_counts:
+            count = max(count, _to_int(counts.get(field)) or 0)
+        warning_counts[field] = count
+        if count or rows:
+            detail = ", ".join(f"#{key}" for key in ids[:5])
+            warning = f"{count} {label}" if count else label
+            warnings.append(f"{warning} ({detail})" if detail else warning)
+
+    return {
+        "dir": video.parent.name,
+        "media_seconds": media_s if report else legacy_media_s,
+        "processing_seconds": proc_s,
+        "rtf": rtf,
+        "modified": video.stat().st_mtime_ns,
+        "problems": quality.get("problems") or validation.get("problems") or [],
+        "warnings": warnings,
+        "warning_counts": warning_counts,
+        "has_quality": bool(quality),
+        "legacy_report": bool(report or legacy_media_s),
+        "processing_completed": bool(video.suffix.lower() == ".mp4" and media_s and 0 < media_s < float("inf")),
+    }
+
+
+def _scan_movie_artifacts(
+    data: Path,
+) -> tuple[dict[str, dict[str, Any]], dict[str, Path], dict[str, dict[str, Any]]]:
+    """Read legacy movie evidence and the latest render per tier for readiness."""
     completed: dict[str, dict[str, Any]] = {}
+    rendered: dict[str, dict[str, Any]] = {}
     outputs_dir = data / "outputs"
     if outputs_dir.is_dir():
         for child in sorted(outputs_dir.iterdir()):
-            if not child.is_dir():
+            if not child.is_dir() or child.name in ("packages", "verification", "component_tests"):
                 continue
-            if child.name in ("packages", "verification", "component_tests"):
+            if any(token in child.name.lower() for token in ("synthetic", "zh-four-speakers")):
                 continue
             video = latest_output(child, "movie_khmer.mp4")
             if not video.is_file():
                 video = latest_output(child, "movie_khmer.mkv")
-            if not video.is_file() or video.stat().st_size == 0:
-                continue
-            # A retry can publish the report before the new movie is copied.
-            # Never let another version's report clear this movie's warnings.
-            suffix = video.stem.removeprefix("movie_khmer")
-            report = _read_json(child / f"processing_report{suffix}.json")
-            if report is None and suffix:
-                # Older retries sometimes only published the quality report.
-                original = _read_json(child / "processing_report.json") or {}
-                if original.get("media_seconds"):
-                    report = {"media_seconds": original["media_seconds"]}
-            if not report or any(token in child.name.lower() for token in ("synthetic", "zh-four-speakers")):
-                continue
-            media_s = _to_float(report.get("media_seconds"))
-            proc_s = _to_float(report.get("processing_seconds"))
-            rtf = _to_float(report.get("real_time_factor"))
-            if rtf is None and media_s and proc_s and media_s > 0:
-                rtf = proc_s / media_s
-            tier_id = _classify_movie_tier(child.name, media_s)
-            if not tier_id:
-                continue
-            quality = _read_json(child / f"quality_report{suffix}.json") or {}
-            warnings = []
-            if not quality or quality.get("ok") is False:
-                warnings.append("Missing or failed quality report")
-            for field, label in (
-                ("delayed_lines", "delayed"), ("early_lines", "early"),
-                ("timing_overruns", "overruns"), ("accelerated_lines", "accelerated"),
-                ("flagged_translation", "translation flags"),
-                ("flagged_transcription", "transcription flags"),
-                ("missing_speech", "missing speech"), ("cut_off_lines", "cut off"),
-                ("voice_mismatches", "voice mismatches"), ("missing_translation", "missing translations"),
-            ):
-                rows = quality.get(field)
-                if rows:
-                    ids = list(rows) if isinstance(rows, (list, dict)) else []
-                    detail = ", ".join(f"#{key}" for key in ids[:5])
-                    warnings.append(f"{len(ids)} {label} ({detail})" if ids else label)
-            problems = quality.get("problems") or (report.get("stages") or {}).get("validate", {}).get("problems") or []
-            modified = video.stat().st_mtime_ns
-            prev = completed.get(tier_id)
-            if prev is None or modified > prev["modified"]:
-                completed[tier_id] = {
-                    "dir": child.name,
-                    "media_seconds": media_s,
-                    "processing_seconds": proc_s,
-                    "rtf": rtf,
-                    "modified": modified,
-                    "problems": problems,
-                    "warnings": warnings,
-                    "has_quality": bool(quality),
-                }
+            latest_render = latest_movie_output(child)
+            records = {}
+            for candidate, target in ((video, completed), (latest_render, rendered)):
+                if candidate is None or not candidate.is_file() or candidate.stat().st_size == 0:
+                    continue
+                if candidate not in records:
+                    records[candidate] = _movie_artifact_record(candidate)
+                record = records[candidate]
+                if target is completed and not record["legacy_report"]:
+                    continue
+                tier_id = _classify_movie_tier(child.name, record["media_seconds"])
+                if tier_id and (tier_id not in target or record["modified"] > target[tier_id]["modified"]):
+                    target[tier_id] = record
 
     clips: dict[str, Path] = {}
     clips_dir = data / "inputs" / "test_media" / "clips"
@@ -618,10 +652,36 @@ def _scan_movie_artifacts(data: Path) -> tuple[dict[str, dict[str, Any]], dict[s
             if tier_id and tier_id not in clips:
                 clips[tier_id] = f
 
-    return completed, clips
+    return completed, clips, rendered
 
 
-def build_workflow_state(
+_MOVIE_WARNING_TOTALS = {
+    "total_delayed": "delayed_lines",
+    "total_early": "early_lines",
+    "total_overruns": "timing_overruns",
+    "total_accelerated": "accelerated_lines",
+    "total_flagged_translation": "flagged_translation",
+    "total_flagged_transcription": "flagged_transcription",
+}
+
+
+def _summarize_movies(rendered: dict[str, dict[str, Any]], human_approved: bool) -> dict[str, Any]:
+    required_ids = [tier["id"] for tier in _MOVIE_TIERS if tier["required"]]
+    movies = [rendered[tier_id] for tier_id in required_ids if tier_id in rendered]
+    needs_review = sum(bool(movie["warnings"] or movie["problems"]) for movie in movies)
+    return {
+        "processing_completed": sum(movie["processing_completed"] for movie in movies),
+        "processing_total": len(required_ids),
+        "quality_clean": len(movies) - needs_review,
+        "quality_requires_review": needs_review,
+        "quality_pending": len(required_ids) - len(movies),
+        **{total: sum(movie["warning_counts"][field] for movie in movies)
+           for total, field in _MOVIE_WARNING_TOTALS.items()},
+        "human_approval": "approved" if human_approved else "pending",
+    }
+
+
+def build_workflow_snapshot(
     health: dict[str, Any] | None = None,
     hardware: dict[str, Any] | None = None,
     usage: dict[str, Any] | None = None,
@@ -1314,7 +1374,7 @@ def build_workflow_state(
     # ------------------------------------------------------------------
     # 06. Real Movie Testing
     # ------------------------------------------------------------------
-    movie_completed, movie_clips = _scan_movie_artifacts(data)
+    movie_completed, movie_clips, movie_rendered = _scan_movie_artifacts(data)
     movie_jobs = _match_jobs(job_list, ("movie",))
     active_movie = _active_job(movie_jobs)
 
@@ -1747,7 +1807,8 @@ def build_workflow_state(
         ))
 
     human_review = _read_json(data / "reports" / "human_review.json")
-    if human_review and human_review.get("approved") is True:
+    human_approved = bool(human_review and human_review.get("approved") is True)
+    if human_approved:
         reviewer = str(human_review.get("reviewer") or "Native Khmer reviewer")
         qual_steps.append(_make_item(
             item_id="09_human_review",
@@ -2064,8 +2125,94 @@ def build_workflow_state(
             "detail": "Inspect baseline package contents and licensing before use.",
         }
 
+    movie_summary = _summarize_movies(movie_rendered, human_approved)
+    processing_done = movie_summary["processing_completed"]
+    processing_total = movie_summary["processing_total"]
+    processing_status = "completed" if processing_done == processing_total else "pending"
+    movie_review_count = movie_summary["quality_requires_review"]
+    warning_detail = " · ".join(
+        f"{movie_summary[total]} {_MOVIE_WARNING_LABELS[field]}"
+        for total, field in _MOVIE_WARNING_TOTALS.items()
+    )
+    component_review = [
+        label for component, label in _CORE_COMPONENTS
+        if (record := eval_by_comp.get(component))
+        and (record.get("warnings") or record.get("problems") or record.get("ok") is False)
+    ]
+    if movie_review_count or component_review:
+        automated_quality_status = "requires_review"
+    elif movie_summary["quality_pending"]:
+        automated_quality_status = "pending"
+    else:
+        automated_quality_status = group_05["status"]
+    component_detail = f"{len(eval_by_comp)}/{len(_CORE_COMPONENTS)} component evaluation reports"
+    if component_review:
+        component_detail += f" · requires review: {', '.join(component_review)}"
+    quality_detail = [
+        f"{movie_summary['quality_clean']} clean · {movie_summary['quality_pending']} pending",
+        warning_detail,
+        component_detail,
+    ]
+    for tier in _MOVIE_TIERS:
+        movie = movie_rendered.get(tier["id"])
+        if tier["required"] and movie and (movie["warnings"] or movie["problems"]):
+            problems = movie["problems"]
+            if not isinstance(problems, list):
+                problems = [problems] if problems else []
+            issues = ", ".join([*map(str, problems), *movie["warnings"]])
+            quality_detail.append(f"{tier['title']}: {issues}")
+
+    runtime_steps = [s for s in env_steps if s["id"] in ("01_api_health", "01_worker_heartbeat")]
+    runtime_status = "completed" if api_ok and worker_alive else ("failed" if health_dict else "pending")
+    runtime_detail = " · ".join(s["result"] for s in runtime_steps)
+    if worker_alive:
+        runtime_detail += f" · {gpu['detail']}"
+
+    rights_verified = comm_mt is not None and comm_voice is not None
+    if not rights_verified:
+        commercial_status = "blocked"
+    elif export_ready:
+        commercial_status = "completed"
+    else:
+        commercial_status = group_10["status"] if group_10["status"] != "completed" else "pending"
+    training_status = (
+        "blocked" if not rights_verified
+        else group_07["status"] if group_07["status"] in ("completed", "failed", "running")
+        else ("not_started" if smoke_ok and training_ready else "pending")
+    )
+    readiness_dimensions = [
+        {
+            "id": dimension_id, "title": title, "title_km": title_km, "status": status,
+            "summary": summary, "detail": detail, "action_key": action,
+        }
+        for dimension_id, title, title_km, status, summary, detail, action in (
+            ("engineering", "Engineering", "វិស្វកម្ម", group_04["status"],
+             test_steps[0]["activity"], test_steps[0]["result"], "run_tests"),
+            ("runtime", "Runtime", "ប្រព័ន្ធដំណើរការ", runtime_status,
+             "API and worker active" if runtime_status == "completed" else "Check API and worker",
+             runtime_detail, "setup"),
+            ("processing", "Movie Processing", "ដំណើរការភាពយន្ត", processing_status,
+             f"{processing_done}/{processing_total} completed",
+             "Required tiers with a rendered MP4 and matching processing report", "test_movie"),
+            ("automated_quality", "Automated Movie & Component Quality", "គុណភាពស្វ័យប្រវត្តិនៃភាពយន្ត និងសមាសភាគ",
+             automated_quality_status, f"{movie_review_count} requires review",
+             " · ".join(quality_detail), "review_results"),
+            ("human_quality", "Khmer Listening Review", "ការស្តាប់ពិនិត្យដោយអ្នកនិយាយភាសាខ្មែរ",
+             movie_summary["human_approval"], movie_summary["human_approval"], qual_steps[1]["result"], "review_results"),
+            ("training", "Training", "ការបណ្តុះបណ្តាល", training_status,
+             "Framework smoke verified" if smoke_ok else "Framework smoke pending",
+             f"Full training readiness: {training_status} · {train_steps[0]['result']}", "open_training"),
+            ("commercial", "Commercial Readiness", "ភាពរួចរាល់សម្រាប់ពាណិជ្ជកម្ម", commercial_status,
+             "Corpus rights verified" if rights_verified else "Corpus rights evidence missing",
+             f"zh→km dialogue: {ds_steps[1]['result']} · Khmer voice: {ds_steps[2]['result']} · "
+             f"Baseline export: {group_10['result']}", "open_export" if rights_verified else "open_datasets"),
+        )
+    ]
+
     return {
         "groups": groups,
+        "movie_summary": movie_summary,
+        "readiness_dimensions": readiness_dimensions,
         "gpu": gpu,
         "overall_progress": overall_progress,
         "counts": counts,
@@ -2080,3 +2227,7 @@ def build_workflow_state(
         "blocked_items": blocked_items,
         "next_action": next_action,
     }
+
+
+# Existing callers use the workflow state entry point.
+build_workflow_state = build_workflow_snapshot

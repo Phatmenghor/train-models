@@ -72,6 +72,7 @@ _STATUS_COLORS_EXTRA = {
     "not_started": "#8b93a5",
     "in_progress": "#a78bfa",
     "passed": "#4cc38a",
+    "approved": "#4cc38a",
     "partial": "#e5a33d",
 }
 
@@ -346,6 +347,9 @@ def _normalize_workflow_state(raw: Any) -> dict[str, Any] | None:
     return {
         "groups": groups,
         "readiness": readiness,
+        "movie_summary": plain["movie_summary"] if isinstance(plain.get("movie_summary"), dict) else {},
+        "readiness_dimensions": [d for d in plain["readiness_dimensions"] if isinstance(d, dict)]
+        if isinstance(plain.get("readiness_dimensions"), list) else [],
         "counts": counts,
         "overall_percent": max(0, min(100, int(round(float(overall_pct or 0))))),
         "headline": _localized_detail(str(plain.get("headline_status") or plain.get("headline") or "")),
@@ -822,6 +826,35 @@ class SinglePageDashboard(QWidget):
         r_layout = QVBoxLayout(self.readiness_box)
         r_layout.setContentsMargins(12, 8, 12, 8)
         r_layout.setSpacing(6)
+
+        self.readiness_strip = QWidget()
+        self.readiness_strip.setObjectName("readiness_strip")
+        strip_layout = QVBoxLayout(self.readiness_strip)
+        strip_layout.setContentsMargins(0, 0, 0, 0)
+        strip_layout.setSpacing(5)
+        self.dimension_pills: dict[str, QLabel] = {}
+        for row_ids in (
+            ("processing", "automated_quality"),
+            ("engineering", "runtime", "human_quality", "training", "commercial"),
+        ):
+            row = QHBoxLayout()
+            row.setSpacing(6)
+            for key in row_ids:
+                pill = QLabel()
+                pill.setObjectName(f"readiness_{key}")
+                pill.setTextFormat(Qt.PlainText)
+                pill.setWordWrap(True)
+                self.dimension_pills[key] = pill
+                row.addWidget(pill, 1)
+            strip_layout.addLayout(row)
+            if "automated_quality" in row_ids:
+                self.movie_warning_counts = QLabel()
+                self.movie_warning_counts.setObjectName("movie_warning_counts")
+                self.movie_warning_counts.setTextFormat(Qt.PlainText)
+                self.movie_warning_counts.setProperty("muted", True)
+                self.movie_warning_counts.setWordWrap(True)
+                strip_layout.addWidget(self.movie_warning_counts)
+        r_layout.addWidget(self.readiness_strip)
 
         pills_row = QHBoxLayout()
         pills_row.setSpacing(8)
@@ -1435,6 +1468,45 @@ class SinglePageDashboard(QWidget):
         else:
             self.app.open_tool("jobs")
 
+    def _apply_readiness_strip(self, state: dict[str, Any]) -> None:
+        dimensions = {item.get("id"): item for item in state.get("readiness_dimensions", [])}
+        movie = state.get("movie_summary") or {}
+        km = language() == "km"
+        self.readiness_strip.setVisible(bool(dimensions))
+        for key, pill in self.dimension_pills.items():
+            item = dimensions.get(key)
+            pill.setVisible(item is not None)
+            if item is None:
+                continue
+            status = item["status"]
+            title = item["title_km"] if km else item["title"]
+            value = tr(status)
+            if movie and key == "processing":
+                completed = tr("completed") if km else "completed"
+                value = f"{movie['processing_completed']}/{movie['processing_total']} {completed}"
+            elif movie and key == "automated_quality":
+                title = "គុណភាពភាពយន្ត" if km else "Movie Quality"
+                review = tr("requires_review") if km else "requires review"
+                value = f"{movie['quality_requires_review']} {review}"
+                if status != "completed" and not movie["quality_requires_review"]:
+                    value += f" · {tr(status)}"
+            pill.setText(f"{title}: {value}")
+            pill.setToolTip(f"{item['title_km'] if km else item['title']} · {item['summary']}\n{item['detail']}")
+            self._style_pill(pill, status)
+
+        self.movie_warning_counts.setVisible(bool(movie))
+        self.movie_warning_counts.setText(" · ".join(
+            f"{movie.get(key, 0)} {label_km if km else label}"
+            for key, label, label_km in (
+                ("total_delayed", "delayed", "ឃ្លាយឺត"),
+                ("total_early", "early", "ឃ្លាមុនពេល"),
+                ("total_overruns", "overruns", "ឃ្លាលើសពេល"),
+                ("total_accelerated", "accelerated", "ឃ្លាបង្កើនល្បឿន"),
+                ("total_flagged_translation", "translation flags", "សញ្ញាពិនិត្យការបកប្រែ"),
+                ("total_flagged_transcription", "transcription flags", "សញ្ញាពិនិត្យការចម្លងសំឡេង"),
+            )
+        ))
+
     def apply_workflow_state(self, state: dict[str, Any]) -> None:
         """Render workflow state into readiness bar and workflow tree, preserving UI state."""
         if state == self._workflow_state:
@@ -1443,8 +1515,10 @@ class SinglePageDashboard(QWidget):
         self._workflow_state = state
 
         # Update Section C readiness bar
+        self._apply_readiness_strip(state)
         readiness = state.get("readiness") or {}
         for key, pill in self.readiness_pills.items():
+            pill.setVisible(not state.get("readiness_dimensions"))
             info = readiness.get(key) if isinstance(readiness.get(key), dict) else {}
             st = str(info.get("status") or "pending")
             self._style_pill(pill, st)

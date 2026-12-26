@@ -1070,3 +1070,48 @@ def test_tools_menu_and_open_tool_dialog(qtbot, window):
     assert isinstance(dlg.page, ModelsPage)
     assert dlg.isVisible()
     dlg.close()
+
+
+@pytest.mark.parametrize("lang", ["en", "km"])
+def test_readiness_strip_renders_independent_movie_statuses(qtbot, tmp_path, lang, request):
+    from desktop.dashboard_single import SinglePageDashboard, _normalize_workflow_state
+    from desktop.i18n import language
+    from desktop.workflow import build_workflow_snapshot
+
+    previous_language = language()
+    request.addfinalizer(lambda: set_language(previous_language))
+    set_language(lang)
+    for seconds in (30, 120, 300, 900):
+        folder = tmp_path / "data" / "outputs" / f"movie-{seconds}s"
+        folder.mkdir(parents=True)
+        (folder / "movie_khmer.mp4").write_bytes(b"fixture")
+        (folder / "processing_report.json").write_text(json.dumps({"media_seconds": seconds}))
+        quality = {"delayed_lines": {"1": 0.5, "2": 0.6}, "timing_overruns": [3]} if seconds == 120 else {"ok": True}
+        (folder / "quality_report.json").write_text(json.dumps(quality))
+
+    raw = build_workflow_snapshot(project_root=tmp_path)
+    state = _normalize_workflow_state(raw)
+    assert state["movie_summary"] == raw["movie_summary"]
+    assert state["readiness_dimensions"] == raw["readiness_dimensions"]
+    dashboard = SinglePageDashboard(app=None)
+    qtbot.addWidget(dashboard)
+    dashboard.resize(1280, 860)
+    dashboard.show()
+    dashboard.apply_workflow_state(state)
+    for dimension in raw["readiness_dimensions"]:
+        assert dashboard.findChild(QLabel, f"readiness_{dimension['id']}").isVisible()
+    processing = dashboard.findChild(QLabel, "readiness_processing")
+    quality = dashboard.findChild(QLabel, "readiness_automated_quality")
+    warnings = dashboard.findChild(QLabel, "movie_warning_counts")
+    assert warnings.isVisible()
+    if lang == "en":
+        assert processing.text() == "Movie Processing: 4/4 completed"
+        assert quality.text() == "Movie Quality: 1 requires review"
+        assert warnings.text() == (
+            "2 delayed · 0 early · 1 overruns · 0 accelerated · 0 translation flags · 0 transcription flags"
+        )
+    else:
+        assert processing.text().startswith("ដំណើរការភាពយន្ត: 4/4 ")
+        assert quality.text().startswith("គុណភាពភាពយន្ត: 1 ")
+        assert "2 ឃ្លាយឺត" in warnings.text()
+    assert "#e5a33d" in quality.styleSheet()

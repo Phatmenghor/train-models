@@ -195,7 +195,7 @@ def fingerprint(run: "Run", stage: str) -> str:
                               profile.context_lines, params.get("glossary"), params.get("characters")],
         "synthesize": lambda: [{m: _model_revision(m) for m in _voice_models(run)},
                                params.get("dual_voice"), params.get("speaker_models"), params.get("pronunciations")],
-        "mix": lambda: ["gap-fit-v2"],
+        "mix": lambda: ["dialogue-fit-v3"],
         "validate": lambda: ["drift-v2"],
         "render": lambda: [params.get("container", "mp4")],
     }
@@ -327,23 +327,21 @@ def speakers(run: Run) -> dict:
     return {"speakers": len(names), "turns": len(turns)}
 
 
-def _batch_context(segments: list[dict], first_index: int, limit: int) -> list[str]:
-    if limit <= 0 or first_index <= 0:
-        return []
-    scene = segments[first_index].get("scene")
+def _line_context(segments: list[dict], index: int, limit: int) -> list[str]:
+    scene = segments[index].get("scene")
     lines = []
-    for prev in segments[max(0, first_index - limit):first_index]:
-        if scene is not None and prev.get("scene") != scene:
-            continue
+    for prev in reversed(segments[max(0, index - limit):index]):
+        if prev.get("scene") != scene:
+            break
         speaker = f"{prev['speaker']}: " if prev.get("speaker") else ""
         lines.append(f"{speaker}{prev['zh']} -> {prev['km']}" if prev.get("km") else f"{speaker}{prev['zh']}")
-    return lines
+    return lines[::-1]
 
 
-def _batch_characters(batch: list[dict], profiles: dict[str, dict], notes: str | None = None) -> str | None:
+def _character_context(segments: list[dict], profiles: dict[str, dict], notes: str | None = None) -> str | None:
     parts = [str(notes).strip()] if notes else []
     seen: list[str] = []
-    for segment in batch:
+    for segment in segments:
         speaker = segment.get("speaker")
         if speaker and speaker not in seen:
             seen.append(speaker)
@@ -370,42 +368,49 @@ def translate(run: Run) -> dict:
     positions = {segment["id"]: index for index, segment in enumerate(segments)}
     with run.component("translate") as translator:
         supports_context = bool(getattr(translator, "supports_context", False))
+        scene_characters: dict[int, str | None] = {}
+        if supports_context:
+            scene_segments: dict[int, list[dict]] = {}
+            for segment in segments:
+                scene_segments.setdefault(segment["scene"], []).append(segment)
+            scene_characters = {scene: _character_context(lines, speaker_profiles, character_notes)
+                                for scene, lines in scene_segments.items()}
+        # Context adapters share one prompt context across their input list.
+        retry_settings = ({"repetition_penalty": 1.3},) if supports_context else RETRY_SETTINGS
         for offset in range(0, len(pending), 8):
-            run.context.check()
             batch = pending[offset:offset + 8]
-            extra: dict = {}
-            if supports_context:
-                if run.profile.context_lines > 0:
-                    extra["context"] = _batch_context(segments, positions[batch[0]["id"]], run.profile.context_lines)
-                characters = _batch_characters(batch, speaker_profiles, character_notes)
-                if characters:
-                    extra["characters"] = characters
-            outputs = translator.translate([s["zh"] for s in batch], glossary=glossary,
-                                           num_beams=run.profile.beam_size, **extra)
-            if len(outputs) != len(batch):
-                raise RuntimeError(f"Translation returned {len(outputs)} results for {len(batch)} lines")
-            batch_flags = list(getattr(translator, "last_flags", []) or [[] for _ in outputs])
-            for segment, output, generation_flags in zip(batch, outputs, batch_flags, strict=True):
-                duration = segment["end"] - segment["start"]
-                flags = checks.check(segment["zh"], output, duration) + generation_flags
-                for settings in RETRY_SETTINGS:
-                    if not flags:
-                        break
-                    retry_extra: dict = {}
-                    if supports_context:
-                        if run.profile.context_lines > 0:
-                            retry_extra["context"] = _batch_context(segments, positions[segment["id"]],
-                                                                    run.profile.context_lines)
-                        retry_chars = _batch_characters([segment], speaker_profiles, character_notes)
-                        if retry_chars:
-                            retry_extra["characters"] = retry_chars
-                    candidate = translator.translate([segment["zh"]], glossary=glossary, **retry_extra, **settings)[0]
-                    candidate_flags = checks.check(segment["zh"], candidate, duration)
-                    candidate_flags += (getattr(translator, "last_flags", None) or [[]])[0]
-                    if len(candidate_flags) < len(flags):
-                        output, flags = candidate, candidate_flags
-                segment["km"], segment["translation_flags"] = khmer.normalize(output), flags
-                segment.pop("audio", None)
+            groups = ([segment] for segment in batch) if supports_context else (batch,)
+            for group in groups:
+                run.context.check()
+                options = {"glossary": glossary}
+                if supports_context:
+                    segment = group[0]
+                    options["context"] = _line_context(segments, positions[segment["id"]], run.profile.context_lines)
+                    characters = scene_characters[segment["scene"]]
+                    if characters:
+                        options["characters"] = characters
+                else:
+                    options["num_beams"] = run.profile.beam_size
+                outputs = translator.translate([s["zh"] for s in group], **options)
+                if len(outputs) != len(group):
+                    raise RuntimeError(f"Translation returned {len(outputs)} results for {len(group)} lines")
+                generation_flags = list(getattr(translator, "last_flags", []) or [[] for _ in outputs])
+                for segment, output, line_flags in zip(group, outputs, generation_flags, strict=True):
+                    duration = segment["end"] - segment["start"]
+                    flags = checks.check(segment["zh"], output, duration) + line_flags
+                    for settings in retry_settings:
+                        if not flags:
+                            break
+                        candidates = translator.translate([segment["zh"]], **(options | settings))
+                        if len(candidates) != 1:
+                            raise RuntimeError(f"Translation retry returned {len(candidates)} results for one line")
+                        candidate = candidates[0]
+                        candidate_flags = checks.check(segment["zh"], candidate, duration)
+                        candidate_flags += (getattr(translator, "last_flags", None) or [[]])[0]
+                        if len(candidate_flags) < len(flags):
+                            output, flags = candidate, candidate_flags
+                    segment["km"], segment["translation_flags"] = khmer.normalize(output), flags
+                    segment.pop("audio", None)
             run.save_segments(segments)
             _tick(run, "translate", (offset + len(batch)) / len(pending))
     for index in checks.duplicate_neighbours([(s["zh"], s.get("km", "")) for s in segments]):
@@ -555,44 +560,50 @@ def schedule(segments: list[dict]) -> list[tuple[float, str]]:
 
 
 def fit_boundary_clips(segments: list[dict], base_dir: Path, media_duration: float) -> list[tuple[float, Path]]:
-    """Fit near-end clips cleanly inside `media_duration` via silence trim, bounded shift, and bounded speedup."""
-    if media_duration <= 0:
-        return [(start, base_dir / file) for start, file in schedule(segments)]
-
+    """Use available pauses and bounded tempo changes to fit clips before their deadlines."""
+    media_end = media_duration if media_duration > 0 else float("inf")
     clips: list[tuple[float, Path]] = []
     spoken_until, original_until = 0.0, 0.0
-    for segment in segments:
+    for index, segment in enumerate(segments):
         audio = segment.get("audio")
         if not audio:
             continue
         prev_end = spoken_until
-        start = segment["start"]
-        if start >= original_until:
-            start = max(start, spoken_until)
+        source_start = segment["start"]
+        source_overlap = source_start < original_until
+        start = source_start if source_overlap else max(source_start, spoken_until)
         length = float(audio["seconds"])
         clip_path = base_dir / audio["file"]
-        if start >= original_until and start + length <= media_duration:
-            # Spend a little of the unused preceding pause before accumulating a delay.
-            start -= min(MAX_BOUNDARY_SHIFT, audio.get("overrun_seconds", 0), start - prev_end)
+        next_start = next(
+            (
+                other["start"]
+                for other in segments[index + 1:]
+                if other.get("audio") and other["start"] >= segment["end"]
+            ),
+            media_end,
+        )
+        # Preserve source overlaps. Where a following audible cue is separate, fit to its start
+        # using the time actually left after scheduling the previous clip.
+        deadline = min(next_start, media_end)
 
-        if start + length > media_duration:
+        if start + length > deadline:
             old_length = length
             if _trim_trailing_silence(clip_path):
                 length = round(sf.info(str(clip_path)).duration, 3)
                 audio["seconds"] = length
 
-            overflow = (start + length) - media_duration
+            overflow = start + length - deadline
             if overflow > 0:
-                earliest = max(0.0, prev_end, start - MAX_BOUNDARY_SHIFT)
-                shift = min(overflow, max(0.0, start - earliest))
-                if shift > 0:
-                    start = round(start - shift, 3)
-                    overflow = (start + length) - media_duration
+                earliest = max(0.0, prev_end, source_start - MAX_BOUNDARY_SHIFT)
+                if deadline < media_end:
+                    earliest = max(earliest, original_until)
+                start -= min(overflow, max(0.0, start - earliest))
+                overflow = start + length - deadline
 
             if overflow > 0 and clip_path.is_file():
                 current_speed = float(audio.get("speed", 1.0))
                 headroom = MAX_BOUNDARY_SPEEDUP / max(current_speed, 0.5)
-                target_length = media_duration - start
+                target_length = deadline - start
                 if headroom > 1.005 and target_length >= 0.1:
                     factor = min(length / max(target_length - 0.01, 0.1), headroom)
                     if factor > 1.005:
@@ -602,7 +613,7 @@ def fit_boundary_clips(segments: list[dict], base_dir: Path, media_duration: flo
                             media.shape_speech(clip_path, temporary, speed=factor, rate=clip_rate)
                             _trim_trailing_silence(temporary)
                             new_length = round(sf.info(str(temporary)).duration, 3)
-                            if new_length >= 0.1 and new_length < length:
+                            if MIN_SPEECH_SECONDS <= new_length < length:
                                 temporary.replace(clip_path)
                                 length = new_length
                                 audio["seconds"] = length
@@ -616,9 +627,9 @@ def fit_boundary_clips(segments: list[dict], base_dir: Path, media_duration: flo
                 audio["overrun_seconds"] = round(max(0.0, float(audio["overrun_seconds"]) - (old_length - length)), 3)
             # Last resort for a short final line after a real pause. Never push earlier
             # than the previous line or advance a line that still cannot fit in full.
-            candidate = media_duration - length - 0.002
-            if (start + length > media_duration and candidate >= max(0, prev_end, original_until)
-                    and segment["start"] - candidate <= MAX_GAP_ADVANCE):
+            candidate = media_end - length - 0.002
+            if (start + length > media_end and candidate >= max(0, prev_end, original_until)
+                    and source_start - candidate <= MAX_GAP_ADVANCE):
                 start = candidate
 
         audio["delay_seconds"] = round(start - segment["start"], 3)

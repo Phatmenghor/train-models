@@ -1384,6 +1384,19 @@ class SinglePageDashboard(QWidget):
                     self._continue_after_setup = False
                     if self._next_action_id != "setup":
                         self._run_continue_workflow()
+                elif getattr(self, "_workflow_chaining", False) and not self._bg_busy and not self._recheck:
+                    nxt = self._next_action_id
+                    seen = getattr(self, "_chained_actions", set())
+                    if nxt and nxt not in seen:
+                        seen.add(nxt)
+                        self._chained_actions = seen
+                        if nxt in ("setup", "setup_all", "run_tests", "tests", "docker_start", "start_docker"):
+                            self._dispatch_action(nxt)
+                        else:
+                            self._workflow_chaining = False
+                            self._dispatch_action(nxt)
+                    else:
+                        self._workflow_chaining = False
             if self._recheck:
                 self._rebuild_workflow()
         self._run_bg(work, done)
@@ -1605,7 +1618,10 @@ class SinglePageDashboard(QWidget):
     # --- Actions & background tasks --------------------------------------------------------------
 
     def _run_continue_workflow(self) -> None:
-        self._dispatch_action(self._next_action_id or "setup")
+        action = self._next_action_id or "setup"
+        self._workflow_chaining = action in ("setup", "setup_all", "run_tests", "tests", "docker_start", "start_docker")
+        self._chained_actions = {action}
+        self._dispatch_action(action)
 
     def _fix_continue(self):
         if self._next_action_id == "setup":
@@ -1779,11 +1795,13 @@ class SinglePageDashboard(QWidget):
         def _done(_result, err):
             self._bg_busy = False
             if err:
+                self._workflow_chaining = False
                 self._append_log(f"[ERROR] Setup failed: {err}")
                 self.app.notify_error(err)
             else:
                 failures = [step["detail"] for step in _result if step["status"] == "failed"]
                 if failures:
+                    self._workflow_chaining = False
                     self.app.notify_error(failures[0])
                     self.refresh()
                     return
@@ -1817,9 +1835,12 @@ class SinglePageDashboard(QWidget):
         def _done(result, err):
             self._bg_busy = False
             if err:
+                self._workflow_chaining = False
                 self._append_log(f"[ERROR] Test run failed: {err}")
                 self.app.notify_error(err)
             elif isinstance(result, dict):
+                if not result.get("ok"):
+                    self._workflow_chaining = False
                 self._append_log(
                     f"[INFO] Tests finished: passed={result.get('passed', 0)}, "
                     f"failed={result.get('failed', 0)}, skipped={result.get('skipped', 0)}"

@@ -15,7 +15,10 @@
 - **ការបង្កើនល្បឿន Apple Silicon**:
   - `mt-hymt2-1.8b-gguf` នៅលើ **Apple Metal** (`33/33` layers) ដំណើរការលឿនជាង CPU **2.24 ដង** (`5.01 s` ធៀបនឹង `11.21 s`) និងលឿនជាងកាតក្រាហ្វិក Windows GTX 1660 SUPER (`5.29 s`) ព្រមទាំងទទួលបានពិន្ទុបកប្រែលើ NTREX-30 ខ្ពស់ជាង NLLB (**chrF 38.44 / Char BLEU 43.67** ធៀបនឹង NLLB **chrF 36.82 / Char BLEU 41.48**)។
   - ការបកប្រែ និងបង្កើតសំឡេងខ្មែរសម្រាប់វីដេអូ 12 វិនាទី ដំណើរការចប់ក្នុង `15.09 s` ហើយការកែសម្រួល និងបង្កើតឡើងវិញតែ ១ ឃ្លា ចំណាយពេលតែ `4.04 s` ដោយរក្សាទុកវីដេអូដើមដាច់ដោយឡែក។
-- **វឌ្ឍនភាព Dashboard ពិតប្រាកដ**: បានកែលម្អពី `31% (10/32)` ទៅ **`69% (22/32)`** ដោយផ្អែកលើភស្តុតាងពិតប្រាកដ ១០០% (រួមមាន `ntrex128-zh-km/v1`, ONNX export, កញ្ចប់ Export ទាំង ៥ និង `shadow-bundle-lite.zip`)។
+- **វឌ្ឍនភាព Dashboard ពិតប្រាកដ**: បានកែលម្អពី `31% (10/32)` ទៅ **`84% (27/32 · 0 pending · 0 failed)`** ដោយផ្អែកលើភស្តុតាងពិតប្រាកដ ១០០% (រួមមាន ភាពយន្តពិត 30s/2m/5m/15m ទាំង ៤ កម្រិត, តេស្តហ្វឹកហាត់ LoRA 2-step ជាមួយ Pause/Resume, `ntrex128-zh-km/v1`, `smoke-zh-km/v1`, ONNX export, កញ្ចប់ Export ទាំង ៥ និង `shadow-bundle-lite.zip`)។
+- **ការសាកល្បងភាពយន្តពិត (*Spring in a Small Town*, 1948, Public Domain)**:
+  - 30 វិនាទីលើ **Native Apple Silicon**: **`12.78 s`** (លឿនជាង Docker ARM64 CPU `34.31 s` ចំនួន **2.68 ដង** និងលឿនជាង Windows `76.79 s` ចំនួន **6.0 ដង**)។
+  - 2 នាទី (`99.09 s`, 0 delayed, 6/6 playback tracks), 5 នាទី (`329.26 s`), និង 15 នាទី (`822.32 s`, 175 ឃ្លា, 0 missing speech, 0 cutoffs, 0 problems) ដោយរក្សាទុកឯកសារដើមទាំងអស់។
 - **ចំណុចដែលនៅរង់ចាំ (External Blockers)**:
   1. ការផ្ទេរឯកសារឯកជនពី Windows (`~/Shadow-Migration-20261226/SHA256SUMS`, `Shadow-state.zip`, `Shadow-datasets.zip`) និងវីដេអូដើម ដើម្បីស្ដារ Job ទាំង 39 និងកំណែសម្រួលខ្មែរ 83 ឃ្លា។
   2. ការត្រួតពិនិត្យសំឡេង និងអត្ថន័យដោយអ្នកជំនាញភាសាខ្មែរផ្ទាល់ (Human Review) និងអាជ្ញាបណ្ណទិន្នន័យពាណិជ្ជកម្មមុនពេលហ្វឹកហាត់ពេញលេញ។
@@ -40,8 +43,8 @@
 
 | Suite | Environment | Result | Duration |
 | --- | --- | --- | --- |
-| Full Regression Suite (`pytest -q`) | Native macOS ARM64 (`.venv`) | **186 passed, 0 failed** | 67.86 s |
-| Full Regression Suite (`sh scripts/shadow.sh test`) | ARM64 Docker (`network_mode: none`) | **186 passed, 0 failed** | 92.65 s |
+| Full Regression Suite (`pytest -q`) | Native macOS ARM64 (`.venv`) | **188 passed, 0 failed** | 84.90 s |
+| Full Regression Suite (`sh scripts/shadow.sh test`) | ARM64 Docker (`network_mode: none`) | **188 passed, 0 failed** | 114.77 s |
 | Windows Baseline (`ad46f69`, historical) | Windows Docker x86_64 | 163 passed, 0 failed | 179.44 s |
 | Strict Zero-Network Inference (`--network none`) | ARM64 Docker `training` image | **Passed** (`mt-nllb-600m` + `tts-mms-khm`) | — |
 | Playback Verification (`verify_playback.py`) | Native macOS PySide6 Multimedia | **5/5 tracks passed** (0 errors) | — |
@@ -69,11 +72,11 @@
 
 | Metric | Before Audit | After Verified Evidence Sync |
 | --- | --- | --- |
-| Overall Required Progress | 31% (10 / 32) | **69% (22 / 32)** |
-| Groups at 100% Completed | 2 / 10 | **6 / 10** (Environment, Models, Tests, AI Eval, Optimization, Export) |
+| Overall Required Progress | 31% (10 / 32) | **84% (27 / 32)** (matches Windows pre-shutdown 27/32) |
+| Groups at 100% Completed | 2 / 10 | **7 / 10** (Environment, Models, Tests, AI Eval, Real Movie Testing, Optimization, Export) |
 | Blocked (External Rights) | 4 | **4** (Commercial dialogue & voice datasets + training — unchanged, honest) |
 | Needs Review (Human) | 1 | **1** (Native Khmer human evaluation — unchanged, honest) |
-| Pending (Awaiting Transfer/Media) | 17 | **5** (30s/2m/5m/15m movie clips + local training smoke test) |
+| Pending (Awaiting Transfer/Media) | 17 | **0** (All 5 pending items verified with real macOS evidence) |
 | Failed | 0 | **0** |
 
 ### 5. Remaining External Blockers

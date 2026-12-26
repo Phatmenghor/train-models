@@ -1,5 +1,6 @@
 """Regressions for real film recovery, review and casting."""
 from concurrent.futures import ThreadPoolExecutor
+from contextlib import nullcontext
 from types import SimpleNamespace
 
 import numpy as np
@@ -19,6 +20,64 @@ def test_real_boundary_window_and_impossible_window(tmp_path):
     clips[0]["audio"]["seconds"] = 18.4
     start = p.fit_boundary_clips(clips, tmp_path, 30.03)[1][0]
     assert start >= 28.14 and start + 2.812 > 30.03
+
+
+def test_consecutive_clip_overruns_do_not_cascade(tmp_path):
+    rate = 16000
+    samples = np.sin(np.arange(int(3.25 * rate)) / 30) * 0.1
+    segments = []
+    for index in range(24):
+        start = 0.4 + 3 * index + 0.25 * (index // 8)
+        name = f"{index}.wav"
+        sf.write(tmp_path / name, samples, rate)
+        segments.append({"start": start, "end": start + 3,
+                         "audio": {"file": name, "seconds": 3.25, "speed": 1.30}})
+
+    assert p.schedule(segments)[-1][0] - segments[-1]["start"] > 5
+    clips = p.fit_boundary_clips(segments, tmp_path, 80)
+    assert len(clips) == len(segments)
+    assert clips[0][0] < segments[0]["start"]
+    delays = [segment["audio"]["delay_seconds"] for segment in segments]
+    assert min(delays) >= -p.MAX_BOUNDARY_SHIFT
+    assert max(delays) <= 0.025
+    assert 1.30 < max(segment["audio"]["speed"] for segment in segments) <= p.MAX_BOUNDARY_SPEEDUP
+    for (start, path), (following, _) in zip(clips, clips[1:]):
+        assert start + sf.info(path).duration <= following + 0.001
+
+
+def test_context_translation_is_per_line_and_scene_bounded(tmp_path):
+    calls = []
+    translations = {"谢谢": "អរគុណ", "再见": "លាហើយ", "进来": "ចូលមក"}
+
+    class Translator:
+        supports_context = True
+
+        def translate(self, texts, *, glossary, context, characters, repetition_penalty=1.05):
+            calls.append((texts, context, characters, repetition_penalty))
+            assert glossary == {"名字": "ឈ្មោះ"}
+            assert len(texts) == 1
+            text = texts[0]
+            self.last_flags = [["token_limit"] if text == "再见" and repetition_penalty == 1.05 else []]
+            return [translations[text]]
+
+    context = SimpleNamespace(directory=tmp_path, check=lambda: None, progress=lambda *args: None)
+    run = p.Run(context, {"input": "inputs/film.mp4", "profile": "standard", "glossary": {"名字": "ឈ្មោះ"}})
+    run.component = lambda kind: nullcontext(Translator())
+    p.write_json(run.path("scenes.json"), [0, 4])
+    run.save_segments([
+        {"id": 1, "start": 0, "end": 1, "zh": "你好", "km": "សួស្តី", "speaker": "S1"},
+        {"id": 2, "start": 2, "end": 3, "zh": "谢谢", "speaker": "S1"},
+        {"id": 3, "start": 4, "end": 5, "zh": "再见", "speaker": "S2"},
+        {"id": 4, "start": 6, "end": 7, "zh": "进来", "speaker": "S2"},
+    ])
+
+    assert p.translate(run) == {"translated": 3, "flagged": 0}
+    assert calls == [
+        (["谢谢"], ["S1: 你好 -> សួស្តី"], "Speakers: S1", 1.05),
+        (["再见"], [], "Speakers: S2", 1.05),
+        (["再见"], [], "Speakers: S2", 1.3),
+        (["进来"], ["S2: 再见 -> លាហើយ"], "Speakers: S2", 1.05),
+    ]
 
 
 def test_extraction_preserves_first_audio_packet_time(tmp_path):

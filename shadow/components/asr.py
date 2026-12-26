@@ -13,6 +13,69 @@ from shadow.text import chinese
 RATE = 16_000
 CHUNK_SECONDS = 600
 PROMPT = "以下是普通话的电影对白。"
+# Word-timestamp repair: Whisper can pin a line's first word to the end of the previous speech.
+DISPLACED_GAP_SECONDS = 1.0
+DISPLACED_MAX_WORDS = 2
+DISPLACED_MAX_SPEECH = 0.5
+DISPLACED_MAX_SECONDS = 0.35
+
+
+def speech_regions(audio: np.ndarray, offset: float) -> list[tuple[float, float]]:
+    from faster_whisper.vad import VadOptions, get_speech_timestamps
+
+    options = VadOptions(min_silence_duration_ms=300, speech_pad_ms=100)
+    return [(offset + r["start"] / RATE, offset + r["end"] / RATE)
+            for r in get_speech_timestamps(audio, options)]
+
+
+def _speech_share(start: float, end: float, speech: list[tuple[float, float]]) -> float:
+    covered = sum(max(0.0, min(end, b) - max(start, a)) for a, b in speech)
+    return covered / max(end - start, 0.001)
+
+
+def move_displaced_words(segment: dict, speech: list[tuple[float, float]]) -> dict:
+    """Move leading words that sit in silence, far before the rest of their line, next to the line."""
+    words = segment.get("words") or []
+    for count in range(min(DISPLACED_MAX_WORDS, len(words) - 1), 0, -1):
+        head, following = words[:count], words[count]
+        if following["start"] - head[-1]["end"] <= DISPLACED_GAP_SECONDS:
+            continue
+        spoken = sum(w["end"] - w["start"] for w in head)
+        if any(_speech_share(w["start"], w["end"], speech) >= DISPLACED_MAX_SPEECH for w in head):
+            continue
+        length = min(spoken, DISPLACED_MAX_SECONDS * count)
+        new_start = following["start"] - length
+        new_start = max(new_start, head[-1]["end"])
+        step = (following["start"] - new_start) / count
+        moved = [{**w, "start": round(new_start + i * step, 3), "end": round(new_start + (i + 1) * step, 3)}
+                 for i, w in enumerate(head)]
+        return {**segment, "start": moved[0]["start"], "words": moved + words[count:],
+                "timing_repaired_from": segment["start"]}
+    return segment
+
+
+def _bare(text: str) -> str:
+    return "".join(ch for ch in text if ch.isalnum())
+
+
+def merge_degenerate_repeats(segments: list[dict], speech: list[tuple[float, float]]) -> list[dict]:
+    """Fold Whisper's repetition artifacts (zero-length words, near-zero probability, same text as the
+    line just before) into that line. Repeats with real timing and confidence are left alone."""
+    merged: list[dict] = []
+    for segment in segments:
+        words = segment.get("words") or []
+        previous = merged[-1] if merged else None
+        if (previous and words and _bare(segment["zh"]) == _bare(previous["zh"])
+                and segment["start"] - previous["end"] < 0.3 and words[0]["probability"] < 0.05
+                and segment["end"] - segment["start"] < 0.5
+                and any(w["end"] - w["start"] <= 0.01 for w in words)):
+            voiced = [b for a, b in speech if a < segment["end"] and b > segment["start"]]
+            end = max(previous["end"], min(segment["end"], max(voiced, default=previous["end"])))
+            merged[-1] = {**previous, "end": round(end, 3),
+                          "merged_repeats": previous.get("merged_repeats", 0) + 1}
+            continue
+        merged.append(segment)
+    return merged
 
 
 def chunk_bounds(path: Path) -> list[tuple[int, int]]:
@@ -105,13 +168,20 @@ class WhisperASR(Component):
             if rate != RATE or audio.ndim != 1:
                 raise ValueError("ASR input must be 16 kHz mono")
             offset = first / RATE
+            speech = speech_regions(audio, offset)
+            chunk: list[dict] = []
             for segment in self._decode(audio, offset, beam_size, language=lang):
                 if segment["flags"]:
                     segment = self._retry(audio, segment, offset, beam_size, language=lang)
-                results.append(segment)
+                # Repaired before the missed-speech pass: a stretched line would hide untranscribed speech.
+                segment = move_displaced_words(segment, speech)
+                chunk.append(segment)
                 if progress:
                     progress((index + min(1.0, (segment["end"] - offset) / (len(audio) / RATE))) / len(bounds))
+            chunk = merge_degenerate_repeats(chunk, speech)
+            results.extend(chunk)
             results.extend(self._missed_speech(audio, offset, beam_size, results, language=lang))
+        results = [s for s in results if not chinese.is_subtitle_credit(s["zh"])]
         results.sort(key=lambda s: s["start"])
         for number, segment in enumerate(results, 1):
             segment["id"] = number
@@ -130,6 +200,7 @@ class WhisperASR(Component):
                 piece = audio[region["start"]:region["end"]]
                 for segment in self._decode(piece, start, beam_size, language=language,
                                             vad_filter=False, initial_prompt=None):
+                    segment = move_displaced_words(segment, speech_regions(piece, start))
                     if not segment["flags"]:
                         recovered.append({**segment, "recovered": True})
         return recovered

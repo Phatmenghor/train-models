@@ -1,0 +1,59 @@
+# Timing and dubbing quality correction / ការកែតម្រូវពេលវេលា និងគុណភាពបញ្ចូលសំឡេង
+
+Date: 2026-12-26. This supersedes the movie quality figures in `FINAL_REPORT.md`.
+
+## ខ្មែរ (សង្ខេប)
+
+- **ពេលវេលាដែលបានរាយការណ៍ពីមុនមិនត្រឹមត្រូវ**៖ Whisper ដាក់ពាក្យដំបូងនៃបន្ទាត់ជាច្រើននៅចុងសំឡេងមុន (បន្ទាត់ទី ១ លាតសន្ធឹង ៨០ វិនាទី) ដូច្នេះសំឡេងខ្មែរចាក់មុនពេលយ៉ាងឆ្ងាយ ហើយការត្រួតពិនិត្យស្វ័យប្រវត្តិមិនបានរកឃើញ។ បានកែហើយ។
+- **លទ្ធផល "៣០ វិនាទី គ្មានការព្រមាន" គឺជាការប្រឌិត**៖ ឃ្លាតែមួយជាអក្សរ "字幕by索兰娅" ដែល Whisper បង្កើតឡើង។ ផ្នែកនោះគ្មានការសន្ទនាទេ។
+- **កំណែល្អបំផុត (កែដោយ AI)** លើភាពយន្ត ១៥ នាទី៖ ១៧៨ បន្ទាត់ គ្មានការព្រមានស្វ័យប្រវត្តិ។ **មិនទាន់មានអ្នកនិយាយភាសាខ្មែរពិនិត្យទេ**។
+- **កំណែម៉ូដែលក្នុងម៉ាស៊ីនសុទ្ធ**៖ នៅមានការយឺត ៥, លើសពេល ៨, បង្កើនល្បឿន ១០ ហើយការបកប្រែនៅខុសច្រើន។
+- **បញ្ហាដែលនៅសល់**៖ ការស្គាល់សំឡេងចិនខុសច្រើន, សំឡេង TTS រាបស្មើគ្មានអារម្មណ៍, និងសំឡេងចិនដើមលេចចេញខ្លះ។
+
+## What was wrong
+
+| Finding | Effect | Fix |
+|---|---|---|
+| Whisper pinned a line's first word to the previous speech | Dub played up to 73 s early; hidden from every check | `move_displaced_words` (VAD-verified), `shadow/components/asr.py` |
+| Zero-length repeated lines (old #169, #170) | Two invented lines, one in silence | `merge_degenerate_repeats` |
+| Subtitle-credit hallucination | The 30 s "0 warnings" clip was entirely invented | Credit lines dropped |
+| Stretched lines hid untranscribed speech | Missing dialogue | Repair now runs before the missed-speech pass |
+| Context prompt made Hy-MT2 echo Chinese | Lines left unvoiced | Extra retry without context; an empty result never wins |
+| Khmer repeat sign ៗ sent to the voice | Garbled syllables | `expand_repetition` |
+| Manual edits lost or misapplied after re-timing | Corrections dropped | `keep_corrections` matches text, then overlap |
+
+## 15-minute movie, before and after
+
+| Run | Lines | Delayed | Overrun | Accelerated | Note |
+|---|---|---|---|---|---|
+| Previous report (`eb083cd4c802`) | 175 | 2 | 2 | 25 | Timestamps were wrong, so not comparable |
+| Fixed timing, NLLB | 179 | 12 | 11 | 16 | Honest baseline; some catastrophic mistranslations |
+| Fixed timing, Hy-MT2 + name glossary (local) | 178 | 5 | 8 | 10 | Best local-only result |
+| AI-edited, shortened, Spleeter | 178 | 0 | 0 | 0 | Automated checks only |
+
+The AI-edited text is shorter than the first machine draft in places. A native speaker must confirm
+that no meaning was lost. Spleeter replaces the ducked original track in that version.
+
+Other clips (local only, not AI-edited): 2 min, 4 lines, 0 warnings. 5 min, 41 lines, 3 delayed,
+3 overruns, 4 accelerated. 30 s: no speech, so the job now fails with that message.
+
+## Independent review
+
+- **Codex CLI**: reviewed all 175 dialogue rows (50 likely ASR errors, 128 Khmer problems) and the code diff (5 defects, all fixed with tests or guards).
+- **Antigravity CLI**: reviewed the same rows (54 ASR, 115 Khmer) and listened to a 40 s excerpt. It reported Mandarin bleed (mostly removed by Spleeter; one short burst remained near 3:59-4:00) and the ៗ garble. The excerpt was not re-heard after the ៗ fix.
+- **Not done**: full-length listening, visual review, native Khmer evaluation.
+
+## Outputs
+
+- `data/macos-preview/outputs/spring_15min_best_ai_edited/movie_khmer.mp4`
+- `data/macos-preview/outputs/spring_15min_local_only/movie_khmer.mp4`
+
+They were rendered in an isolated copy of the data folder, so earlier renders and jobs are unchanged
+and these two do not appear as jobs in the dashboard.
+
+## Remaining
+
+1. Mandarin ASR: `whisper-small` causes most meaning errors. `whisper-large-v3-turbo` is not installed on this Mac (about 1.6 GB).
+2. Default translator is still NLLB (CC-BY-NC, not for commercial use). Hy-MT2 did much better here but needs `INSTALL_LLM=1` in Docker.
+3. Voices are flat; there is no emotional or per-character synthesis.
+4. Native Khmer review, commercial corpus and voice rights, and full training remain blocked.

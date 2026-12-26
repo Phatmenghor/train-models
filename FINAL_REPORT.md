@@ -1,5 +1,7 @@
 # Shadow AI Studio — Final Report / របាយការណ៍សរុបចុងក្រោយ
 
+> **Correction (2026-12-26):** earlier movie timing figures were measured on wrong ASR timestamps. See [reports/final/TIMING_AND_QUALITY_2026-12-26.md](reports/final/TIMING_AND_QUALITY_2026-12-26.md).
+
 **Date**: 2026-12-26  
 **Platform**: Apple MacBook Pro M1 Pro (8 CPU cores, 14 GPU cores, 16 GiB Unified Memory, macOS ARM64)  
 **Collaboration**: Antigravity (Technical Lead) + OpenAI Codex CLI (`codex-cli 0.179.0`, isolated Git worktrees + independent reviews)

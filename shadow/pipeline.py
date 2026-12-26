@@ -12,6 +12,7 @@ import json
 import shutil
 import time
 from bisect import bisect_left
+from difflib import SequenceMatcher
 from contextlib import ExitStack
 from pathlib import Path
 
@@ -190,7 +191,7 @@ def fingerprint(run: "Run", stage: str) -> str:
         "separate": lambda: [run.models["audio"], _model_revision(run.models["audio"])],
         "transcribe": lambda: [run.models["asr"], _model_revision(run.models["asr"]), profile.beam_size,
                                profile.compute_type, params.get("subtitles"),
-                               params.get("use_embedded_subtitles", True), params.get("language")],
+                               params.get("use_embedded_subtitles", True), params.get("language"), "word-timestamps-v3"],
         "speakers": lambda: [run.models["speaker"], _model_revision(run.models["speaker"]),
                              params.get("num_speakers")],
         "translate": lambda: [run.models["translate"], _model_revision(run.models["translate"]), profile.beam_size,
@@ -218,8 +219,11 @@ def keep_corrections(segments: list[dict], previous: list[dict]) -> list[dict]:
     """Carry hand-made fixes over to a new transcript, matching lines by the time they share."""
     for old in (o for o in previous if any(o.get(flag) for flag in MANUAL)):
         shared = lambda s: min(s["end"], old["end"]) - max(s["start"], old["start"])
-        best = max(segments, key=shared, default=None)
-        if best is None or shared(best) < 0.5 * (old["end"] - old["start"]):
+        alike = lambda s: SequenceMatcher(None, old.get("zh") or "", s.get("zh") or "").ratio() >= 0.6
+        best = max((s for s in segments if shared(s) > 0), key=lambda s: (alike(s), shared(s)), default=None)
+        # Half of the shorter line: a re-timed line can be far shorter than the one it replaces.
+        if best is None or shared(best) < 0.5 * min(old["end"] - old["start"],
+                                                                      best["end"] - best["start"]):
             continue
         for flag, field in zip(MANUAL, ("zh", "km", "speaker")):
             if old.get(flag):
@@ -385,7 +389,9 @@ def translate(run: Run) -> dict:
                 scene_characters = {scene: _character_context(lines, speaker_profiles, character_notes)
                                     for scene, lines in scene_segments.items()}
             # Context adapters share one prompt context across their input list.
-            retry_settings = ({"repetition_penalty": 1.3},) if supports_context else RETRY_SETTINGS
+            # Surrounding dialogue can make a context model echo Chinese, so the last retry drops it.
+            retry_settings = (({"repetition_penalty": 1.3}, {"context": [], "characters": None})
+                              if supports_context else RETRY_SETTINGS)
             for offset in range(0, len(pending), 8):
                 batch = pending[offset:offset + 8]
                 groups = ([segment] for segment in batch) if supports_context else (batch,)
@@ -413,6 +419,8 @@ def translate(run: Run) -> dict:
                         for settings in retry_settings:
                             if not flags:
                                 break
+                            if "context" in settings and not {"untranslated_chinese", "not_khmer"} & set(flags):
+                                continue
                             retry_options = options | settings
                             if supports_context and "too_long_for_timing" in flags:
                                 retry_options["target_seconds"] = round(min(slot, max(0.15, slot * 0.8)), 2)
@@ -420,6 +428,8 @@ def translate(run: Run) -> dict:
                             if len(candidates) != 1:
                                 raise RuntimeError(f"Translation retry returned {len(candidates)} results for one line")
                             candidate = candidates[0]
+                            if not candidate.strip():
+                                continue  # silence is never an improvement on a flawed line
                             candidate_flags = checks.check(segment["zh"], candidate, duration)
                             candidate_flags += (getattr(translator, "last_flags", None) or [[]])[0]
                             if ((len(candidate_flags), checks.estimated_seconds(candidate))
@@ -510,6 +520,8 @@ def synthesize(run: Run) -> dict:
             profile = profiles[segment.get("speaker", "S1")]
             model_id = profile["model_id"]
             inputs = [model_id, revisions[model_id], profile, segment.get("km"), run.params.get("pronunciations")]
+            if "ៗ" in (segment.get("km") or ""):
+                inputs.append("spoken-repetition-v1")  # re-voice clips made before the sign was expanded
             signature = hashlib.sha256(json.dumps(inputs, sort_keys=True).encode()).hexdigest()[:16]
             if (target.exists() and segment.get("audio", {}).get("signature") == signature
                     and segment["id"] not in wanted):

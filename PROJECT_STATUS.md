@@ -1,5 +1,7 @@
 # Project Status
 
+> **Correction (2026-12-26):** earlier movie timing figures were measured on wrong ASR timestamps. See [reports/final/TIMING_AND_QUALITY_2026-12-26.md](reports/final/TIMING_AND_QUALITY_2026-12-26.md).
+
 Shadow AI Studio · 2026-12-26T16:53:19+07:00 · Windows evidence before shutdown
 
 Dashboard evidence covers 27 of 32 required checks (84%). This percentage measures local workflow evidence. Human acceptance and commercial rights remain separate.

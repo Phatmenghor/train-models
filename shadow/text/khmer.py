@@ -32,6 +32,24 @@ _CURRENCY_RULES: tuple[tuple[re.Pattern[str], str], ...] = (
 )
 
 
+# Words commonly doubled with the repetition sign ៗ; voices cannot pronounce the sign itself.
+_REPEATED_WORDS = ("ម្តង", "ម្ដង", "ខ្លះ", "ថ្ងៃ", "ផ្សេង", "តូច", "ធំ", "យូរ", "ញឹក", "ខ្លាំង", "ល្អ", "យឺត",
+                   "ច្រើន", "ឆាប់", "ស្រាល", "ដដែល", "រាល់")
+
+
+def expand_repetition(text: str) -> str:
+    """Say the doubled word twice. A word this cannot identify is said once: a short token is repeated,
+    a long unspaced phrase just loses the sign."""
+    def expand(match: re.Match) -> str:
+        phrase = match[1]
+        for word in _REPEATED_WORDS:
+            if phrase.endswith(word):
+                return phrase + word
+        return phrase + phrase if len(_CLUSTER.findall(phrase)) <= 3 else phrase
+
+    return re.sub(r"([ក-៓]+)\s*ៗ", expand, text).replace("ៗ", "")
+
+
 def khmer_ratio(text: str) -> float:
     letters = [c for c in text if c.isalpha() or _KHMER.match(c)]
     return sum(1 for c in letters if _KHMER.match(c)) / len(letters) if letters else 0.0
@@ -141,7 +159,7 @@ def _normalize_pauses(text: str) -> str:
 def verbalize(text: str, pronunciations: dict[str, str] | None = None) -> str:
     """Prepare text for speech synthesis: apply pronunciation fixes, currencies, dates, numbers, and pauses."""
     text = apply_pronunciation(text, pronunciations)
-    text = normalize(text).translate(_DIGITS)
+    text = expand_repetition(normalize(text)).translate(_DIGITS)
     text = _normalize_currencies(text)
     text = re.sub(r"\b(\d{1,2})[/-](\d{1,2})[/-](\d{4})\b", _date, text)
     text = re.sub(r"(\d+(?:\.\d+)?)\s*%", lambda m: _number(re.match(r".+", m[1])) + " ភាគរយ", text)

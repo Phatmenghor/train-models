@@ -10,6 +10,8 @@ KNOWN_HALLUCINATIONS = (
     "字幕由", "字幕提供", "字幕志愿者", "请不吝点赞", "订阅转发", "打赏支持", "明镜与点点栏目",
     "谢谢观看", "感谢观看", "下集再见", "中文字幕", "Amara.org", "优优独播剧场",
 )
+# A subtitle-credit watermark ("字幕by…") is never dialogue, so these lines are dropped, not just flagged.
+_SUBTITLE_CREDIT = re.compile(r"^字幕\s*(?:by|由|志愿者|[::：])", re.IGNORECASE)
 _CJK = re.compile(r"[㐀-䶿一-鿿]")
 
 
@@ -36,6 +38,10 @@ def normalize(text: str) -> str:
         if text[-1] not in "。？！…”」":
             text += "。"
     return text
+
+
+def is_subtitle_credit(text: str) -> bool:
+    return bool(_SUBTITLE_CREDIT.match(text.strip()))
 
 
 def is_repetitive(text: str, min_repeats: int = 4) -> bool:

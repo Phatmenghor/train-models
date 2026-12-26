@@ -1,5 +1,7 @@
 # Known Issues
 
+> **Correction (2026-12-26):** earlier movie timing figures were measured on wrong ASR timestamps. See [reports/final/TIMING_AND_QUALITY_2026-12-26.md](reports/final/TIMING_AND_QUALITY_2026-12-26.md).
+
 Shadow AI Studio · 2026-12-26 · Windows evidence + macOS ARM64 verification
 
 Human review is required for names, pronouns, emotion, residual Mandarin, omissions, pacing and speaker identity. Current Windows source footage ends at 903.736 s. No licensed longer or modern narrative film was verified. Use Import Modern Movie with authorized media. Commercial readiness and full training remain unapproved pending rights/consent evidence.

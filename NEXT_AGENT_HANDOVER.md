@@ -1,5 +1,7 @@
 # Next Agent Handover
 
+> **Correction (2026-12-26):** earlier movie timing figures were measured on wrong ASR timestamps. See [reports/final/TIMING_AND_QUALITY_2026-12-26.md](reports/final/TIMING_AND_QUALITY_2026-12-26.md).
+
 **Updated**: 2026-12-26  
 **Workspace**: `/Users/shadow/Freelance/train-models` (branch `main`, macOS ARM64 M1 Pro, 16 GiB RAM)  
 **Isolated Preview Environment**: `COMPOSE_PROJECT_NAME=shadow-ai-studio-macos-preview`, `SHADOW_DATA_DIR=./data/macos-preview` (`shadow-ai-studio_db` untouched).

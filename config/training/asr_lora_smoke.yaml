@@ -1,0 +1,23 @@
+# Smoke variant of asr_lora.yaml: same model, batch and accumulation, 6 steps, registers nothing.
+# A mechanical check only; the result says nothing about quality.
+# Uses the Khmer clips of openslr42-smoke (the Mandarin FLEURS smoke set has no training split), so language: km.
+name: asr-zh-lora-smoke
+task: asr
+method: lora
+base_model: asr-whisper-small-base
+dataset: openslr42-smoke/v1
+language: km
+epochs: 3
+batch_size: 4
+gradient_accumulation: 4
+gradient_checkpointing: true
+learning_rate: 1.0e-3
+lora_r: 16
+lora_alpha: 32
+max_target_length: 440
+precision: auto
+save_steps: 3
+eval_samples: 4
+max_steps: 6
+eval_steps: 1000
+early_stopping_patience: 0

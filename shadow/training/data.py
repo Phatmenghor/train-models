@@ -6,6 +6,7 @@ import json
 from pathlib import Path
 
 from shadow import config, registry
+from shadow.datasets.policy import check_training_source
 
 
 def dataset_dir(reference: str) -> Path:
@@ -32,7 +33,21 @@ def read_jsonl(path: Path) -> list[dict]:
     if not path.is_file():
         raise ValueError(f"Missing dataset file: {path.name} in {path.parent}")
     with path.open(encoding="utf-8") as handle:
-        return [json.loads(line) for line in handle if line.strip()]
+        records = [json.loads(line) for line in handle if line.strip()]
+
+
+    if path.name in {"train.jsonl", "validation.jsonl"}:
+        check_training_source(path.parent.parent.name)
+        for record in records:
+            check_training_source(record.get("source", ""))
+        manifest = path.parent / "manifest.json"
+        if manifest.is_file():
+            files = json.loads(manifest.read_text(encoding="utf8")).get("files", {})
+            for name, digest in files.items():
+                source = config.safe_path(path.parent / name, roots=(path.parent,))
+                if not source.is_file() or config.sha256_file(source) != digest:
+                    raise ValueError(f"Dataset checksum mismatch: {name}")
+    return records
 
 
 def translation_records(path: Path) -> list[dict]:

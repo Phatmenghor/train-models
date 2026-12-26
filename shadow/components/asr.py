@@ -34,35 +34,58 @@ def chunk_bounds(path: Path) -> list[tuple[int, int]]:
 
 
 class WhisperASR(Component):
+    def __init__(self, model_id: str, *, language: str | None = None, **options):
+        super().__init__(model_id, **options)
+        self.language = language
+
+    def _resolve_language(self, language: str | None = None) -> str:
+        if language is not None:
+            return language
+        if self.language is not None:
+            return self.language
+        try:
+            meta = registry.get(self.model_id)["meta"]
+            if meta.get("language"):
+                return str(meta["language"])
+            languages = meta.get("languages")
+            if isinstance(languages, list) and len(languages) == 1 and languages[0]:
+                return str(languages[0])
+        except Exception:
+            pass
+        return "zh"
+
     def _load(self):
         from faster_whisper import WhisperModel
 
         return WhisperModel(str(registry.path_of(self.model_id)), device=self.device,
                             compute_type=self.compute_type, cpu_threads=self.threads, local_files_only=True)
 
-    def _decode(self, audio: np.ndarray, offset: float, beam_size: int, **options):
-        settings = {"language": "zh", "task": "transcribe", "beam_size": beam_size, "word_timestamps": True,
+    def _decode(self, audio: np.ndarray, offset: float, beam_size: int, language: str = "zh", **options):
+        settings = {"language": language, "task": "transcribe", "beam_size": beam_size, "word_timestamps": True,
                     "vad_filter": True, "vad_parameters": {"min_silence_duration_ms": 400},
-                    "condition_on_previous_text": False, "initial_prompt": PROMPT, **options}
+                    "condition_on_previous_text": False,
+                    "initial_prompt": PROMPT if language == "zh" else None, **options}
         segments, _ = self.model.transcribe(audio, **settings)
         for item in segments:
-            text = chinese.normalize(item.text)
+            text = chinese.normalize(item.text) if language == "zh" else item.text.strip()
             words = [{"word": w.word, "start": round(offset + w.start, 3), "end": round(offset + w.end, 3),
                       "probability": round(float(w.probability), 3)} for w in item.words or []]
             start = words[0]["start"] if words else offset + item.start
             end = words[-1]["end"] if words else offset + item.end
             if not text or end <= start:
                 continue
+            flags = (chinese.screen(text, end - start, item.avg_logprob, item.no_speech_prob,
+                                    item.compression_ratio)
+                     if language == "zh" else [])
             yield {"start": round(start, 3), "end": round(end, 3), "zh": text, "words": words,
                    "confidence": round(float(np.exp(item.avg_logprob)), 3),
-                   "flags": chinese.screen(text, end - start, item.avg_logprob, item.no_speech_prob,
-                                           item.compression_ratio)}
+                   "flags": flags}
 
-    def _retry(self, audio: np.ndarray, segment: dict, offset: float, beam_size: int) -> dict:
+    def _retry(self, audio: np.ndarray, segment: dict, offset: float, beam_size: int, language: str = "zh") -> dict:
         """Decode a doubtful span again on its own; keep whichever result has fewer flags."""
         first = max(0, int((segment["start"] - offset - 0.2) * RATE))
         last = int((segment["end"] - offset + 0.2) * RATE)
-        again = list(self._decode(audio[first:last], offset + first / RATE, beam_size + 2,
+        again = list(self._decode(audio[first:last], offset + first / RATE, beam_size + 2, language=language,
                                   temperature=[0.2, 0.4], vad_filter=False, initial_prompt=None))
         if not again:
             return {**segment, "retried": True}
@@ -73,7 +96,8 @@ class WhisperASR(Component):
                 "words": [w for i in again for w in i["words"]], "flags": flags,
                 "confidence": min(i["confidence"] for i in again), "retried": True}
 
-    def transcribe(self, path: Path, beam_size: int = 2, progress=None) -> list[dict]:
+    def transcribe(self, path: Path, beam_size: int = 2, progress=None, language: str | None = None) -> list[dict]:
+        lang = self._resolve_language(language)
         results: list[dict] = []
         bounds = chunk_bounds(path)
         for index, (first, last) in enumerate(bounds):
@@ -81,19 +105,20 @@ class WhisperASR(Component):
             if rate != RATE or audio.ndim != 1:
                 raise ValueError("ASR input must be 16 kHz mono")
             offset = first / RATE
-            for segment in self._decode(audio, offset, beam_size):
+            for segment in self._decode(audio, offset, beam_size, language=lang):
                 if segment["flags"]:
-                    segment = self._retry(audio, segment, offset, beam_size)
+                    segment = self._retry(audio, segment, offset, beam_size, language=lang)
                 results.append(segment)
                 if progress:
                     progress((index + min(1.0, (segment["end"] - offset) / (len(audio) / RATE))) / len(bounds))
-            results.extend(self._missed_speech(audio, offset, beam_size, results))
+            results.extend(self._missed_speech(audio, offset, beam_size, results, language=lang))
         results.sort(key=lambda s: s["start"])
         for number, segment in enumerate(results, 1):
             segment["id"] = number
         return results
 
-    def _missed_speech(self, audio: np.ndarray, offset: float, beam_size: int, found: list[dict]) -> list[dict]:
+    def _missed_speech(self, audio: np.ndarray, offset: float, beam_size: int, found: list[dict],
+                       language: str = "zh") -> list[dict]:
         """VAD regions of a second or more that no segment covers get one more attempt."""
         from faster_whisper.vad import VadOptions, get_speech_timestamps
 
@@ -103,7 +128,8 @@ class WhisperASR(Component):
             covered = sum(max(0.0, min(end, s["end"]) - max(start, s["start"])) for s in found)
             if end - start >= 1.0 and covered < 0.25 * (end - start):
                 piece = audio[region["start"]:region["end"]]
-                for segment in self._decode(piece, start, beam_size, vad_filter=False, initial_prompt=None):
+                for segment in self._decode(piece, start, beam_size, language=language,
+                                            vad_filter=False, initial_prompt=None):
                     if not segment["flags"]:
                         recovered.append({**segment, "recovered": True})
         return recovered

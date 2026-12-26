@@ -1,19 +1,23 @@
-"""Reusable pieces: data table with states, result view, schema-driven form, job table."""
+"""Reusable pieces: dark-theme KPI cards, data table with states, result view, schema-driven form, job table."""
 from __future__ import annotations
 
 import json
+import math
+import re
 import time
 from dataclasses import dataclass, field
 from pathlib import Path
 
-from PySide6.QtCore import Qt, QTimer, QUrl, Signal
-from PySide6.QtGui import QDesktopServices
-from PySide6.QtWidgets import (QAbstractItemView, QCheckBox, QComboBox, QDialog, QFileDialog, QFormLayout,
+from PySide6.QtCore import QPointF, QRectF, Qt, QTimer, QUrl, Signal
+from PySide6.QtGui import (QBrush, QColor, QDesktopServices, QLinearGradient, QPainter, QPainterPath, QPen,
+                           QSyntaxHighlighter, QTextCharFormat)
+from PySide6.QtWidgets import (QAbstractItemView, QCheckBox, QComboBox, QDialog, QFileDialog, QFormLayout, QFrame,
                                QHBoxLayout, QHeaderView, QLabel, QLineEdit, QListWidget, QListWidgetItem,
                                QPlainTextEdit, QProgressBar, QPushButton, QTableWidget, QTableWidgetItem,
                                QTreeWidget, QTreeWidgetItem, QVBoxLayout, QWidget)
 
 from desktop.i18n import tr
+from desktop.theme import ACCENTS, COLORS, breakable, redact_secrets, state_color
 
 ACTIONS = {  # job action -> states in which the API accepts it
     "pause": ("queued", "preparing", "running"),
@@ -48,9 +52,31 @@ def megabytes(size) -> str:
     return "" if size is None else f"{size / 1e6:.1f} MB"
 
 
-def button(key: str, slot=None, name: str | None = None) -> QPushButton:
+def parameters(count) -> str:
+    if count is None:
+        return ""
+    if count >= 1e9:
+        return f"{count / 1e9:.3g}B"
+    if count >= 1e6:
+        return f"{count / 1e6:.3g}M"
+    if count >= 1e3:
+        return f"{count / 1e3:.3g}K"
+    return str(count)
+
+
+def commercial(value) -> str:
+    if value is None:
+        return ""
+    return tr("commercial") if value else tr("research_only")
+
+
+def button(key: str, slot=None, name: str | None = None, *, primary: bool = False, danger: bool = False) -> QPushButton:
     widget = QPushButton(tr(key))
     widget.setObjectName(name or key)
+    if primary:
+        widget.setProperty("primary", True)
+    if danger:
+        widget.setProperty("danger", True)
     if slot:
         widget.clicked.connect(lambda _=False: slot())
     return widget
@@ -67,28 +93,196 @@ def row(*widgets) -> QHBoxLayout:
 
 
 def heading(key: str) -> QLabel:
-    label = QLabel(tr(key))
+    label = QLabel(breakable(tr(key)))
     label.setProperty("heading", True)
     return label
 
 
+class ChoiceBox(QComboBox):
+    """QComboBox that ignores mouse wheel events unless it has explicit focus."""
+
+    def __init__(self, parent: QWidget | None = None):
+        super().__init__(parent)
+        self.setFocusPolicy(Qt.StrongFocus)
+
+    def wheelEvent(self, event) -> None:
+        if not self.hasFocus():
+            event.ignore()
+            return
+        super().wheelEvent(event)
+
+
+class TraceSparkline(QWidget):
+    """Compact 28px QPainter sparkline for live hardware or metric traces."""
+
+    def __init__(self, accent: str = ACCENTS["cpu"], max_points: int = 30, parent: QWidget | None = None):
+        super().__init__(parent)
+        self.accent = QColor(accent)
+        self.max_points = max_points
+        self.samples: list[float] = []
+        self.setFixedHeight(28)
+
+    def push(self, value: float) -> None:
+        if not isinstance(value, (int, float)) or not math.isfinite(value):
+            return
+        self.samples.append(float(value))
+        if len(self.samples) > self.max_points:
+            self.samples = self.samples[-self.max_points:]
+        self.update()
+
+    def clear(self) -> None:
+        if self.samples:
+            self.samples.clear()
+            self.update()
+
+    def paintEvent(self, event) -> None:
+        painter = QPainter(self)
+        painter.setRenderHint(QPainter.Antialiasing)
+        rect = self.rect().adjusted(1, 2, -1, -2)
+        if len(self.samples) < 2:
+            painter.setPen(QPen(QColor(COLORS["border"]), 1))
+            y = rect.bottom() - 2
+            painter.drawLine(QPointF(rect.left(), y), QPointF(rect.right(), y))
+            painter.end()
+            return
+
+        lo = min(self.samples)
+        hi = max(self.samples)
+        span = hi - lo
+        if span < 1e-6:
+            lo, hi = max(0.0, lo - 1.0), hi + 1.0
+            span = hi - lo
+
+        pts: list[QPointF] = []
+        count = len(self.samples)
+        for i, val in enumerate(self.samples):
+            x = rect.left() + (i / (count - 1)) * rect.width()
+            y = rect.bottom() - ((val - lo) / span) * rect.height()
+            pts.append(QPointF(x, y))
+
+        fill_path = QPainterPath()
+        fill_path.moveTo(pts[0].x(), rect.bottom())
+        for pt in pts:
+            fill_path.lineTo(pt)
+        fill_path.lineTo(pts[-1].x(), rect.bottom())
+        fill_path.closeSubpath()
+
+        fill_color = QColor(self.accent)
+        fill_color.setAlpha(42)
+        painter.fillPath(fill_path, QBrush(fill_color))
+
+        line_path = QPainterPath(pts[0])
+        for pt in pts[1:]:
+            line_path.lineTo(pt)
+        painter.setPen(QPen(self.accent, 1.8))
+        painter.drawPath(line_path)
+
+        painter.setBrush(self.accent)
+        painter.setPen(Qt.NoPen)
+        painter.drawEllipse(pts[-1], 2.5, 2.5)
+        painter.end()
+
+
+class MetricCard(QFrame):
+    """Compact Shadow-style KPI card with accent top border, value, detail, and optional sparkline."""
+
+    def __init__(self, title_key: str, accent: str = ACCENTS["cpu"], show_sparkline: bool = True,
+                 name: str | None = None, parent: QWidget | None = None):
+        super().__init__(parent)
+        self.setObjectName(name or f"metric_{title_key}")
+        self.setMinimumWidth(0)
+        self.accent = accent
+        self.setStyleSheet(
+            f"QFrame#{self.objectName()} {{"
+            f" background-color: {COLORS['surface']};"
+            f" border: 1px solid {COLORS['border']};"
+            f" border-top: 3px solid {accent};"
+            f" border-radius: 8px;"
+            f"}}"
+        )
+        layout = QVBoxLayout(self)
+        layout.setContentsMargins(12, 10, 12, 10)
+        layout.setSpacing(4)
+
+        self.title_label = QLabel(tr(title_key).upper())
+        self.title_label.setStyleSheet(
+            f"color: {COLORS['text_muted']}; font-size: 11px; font-weight: 600; background: transparent;"
+        )
+        self.value_label = QLabel(tr("unavailable"))
+        self.value_label.setObjectName(f"{self.objectName()}_value")
+        self.value_label.setStyleSheet(
+            f"color: {COLORS['text_muted']}; font-size: 20px; font-weight: 600; background: transparent;"
+        )
+        self.detail_label = QLabel("")
+        self.detail_label.setObjectName(f"{self.objectName()}_detail")
+        self.detail_label.setWordWrap(True)
+        self.detail_label.setStyleSheet(
+            f"color: {COLORS['text_muted']}; font-size: 12px; background: transparent;"
+        )
+
+        layout.addWidget(self.title_label)
+        layout.addWidget(self.value_label)
+        layout.addWidget(self.detail_label)
+
+        self.sparkline: TraceSparkline | None = None
+        if show_sparkline:
+            self.sparkline = TraceSparkline(accent)
+            layout.addWidget(self.sparkline)
+
+    def set_metric(self, value: str | None, detail: str = "", sample: float | None = None) -> None:
+        if value is None or str(value).strip() == "":
+            self.value_label.setText(tr("unavailable"))
+            self.value_label.setStyleSheet(
+                f"color: {COLORS['text_muted']}; font-size: 20px; font-weight: 600; background: transparent;"
+            )
+            self.detail_label.setText(breakable(detail))
+            if self.sparkline:
+                self.sparkline.clear()
+            return
+        self.value_label.setText(str(value))
+        self.value_label.setStyleSheet(
+            f"color: {COLORS['text']}; font-size: 20px; font-weight: 600; background: transparent;"
+        )
+        self.detail_label.setText(breakable(detail))
+        if self.sparkline and sample is not None:
+            self.sparkline.push(sample)
+
+
+_UNSET = object()
+
+
 class DataTable(QWidget):
-    """Rows of dicts with loading, empty and error states. Selection survives refreshes."""
+    """Rows of dicts with loading, empty and error states, status coloring, and optional inline filter."""
     selected = Signal(object)  # the current row dict, or None
     edited = Signal(object, str, str)  # row, column key, new text
 
-    def __init__(self, columns: list[tuple], key: str = "id", editable: tuple = (), name: str = "table"):
+    def __init__(self, columns: list[tuple], key: str = "id", editable: tuple = (), name: str = "table",
+                 searchable: bool = False):
         super().__init__()
         self.columns, self.key, self.editable = columns, key, editable
         self.rows: list[dict] = []
+        self._visible_rows: list[dict] = []
+        self._filter_text: str = ""
+        self._filter_predicate = None
         self._current = None
         self._loaded = False
+
+        self.filter_input: QLineEdit | None = None
+        if searchable:
+            self.filter_input = QLineEdit()
+            self.filter_input.setObjectName(f"{name}_filter")
+            self.filter_input.setPlaceholderText(tr("search"))
+            self.filter_input.textChanged.connect(self.set_filter)
+
         self.state = QLabel(tr("loading"))
         self.state.setObjectName(f"{name}_state")
+        self.state.setProperty("muted", True)
         self.state.setWordWrap(True)
+
         self.table = QTableWidget(0, len(columns))
         self.table.setObjectName(name)
         self.table.setHorizontalHeaderLabels([tr(c[1]) for c in columns])
+        self.table.setAlternatingRowColors(True)
         self.table.setSelectionBehavior(QAbstractItemView.SelectRows)
         self.table.setSelectionMode(QAbstractItemView.ExtendedSelection)
         if not editable:
@@ -101,10 +295,25 @@ class DataTable(QWidget):
         self.table.setMinimumHeight(140)
         self.table.itemSelectionChanged.connect(self._selection)
         self.table.itemChanged.connect(self._changed)
+
         layout = QVBoxLayout(self)
         layout.setContentsMargins(0, 0, 0, 0)
+        if self.filter_input is not None:
+            layout.addWidget(self.filter_input)
         layout.addWidget(self.state)
         layout.addWidget(self.table)
+
+    def set_filter(self, text: str = "", predicate=_UNSET) -> None:
+        self._filter_text = text.strip().lower()
+        if predicate is not _UNSET:
+            self._filter_predicate = predicate
+        if self._loaded:
+            self._render_rows()
+
+    def set_predicate(self, predicate) -> None:
+        self._filter_predicate = predicate
+        if self._loaded:
+            self._render_rows()
 
     def loading(self) -> None:
         if not self._loaded:
@@ -115,43 +324,78 @@ class DataTable(QWidget):
         self.state.setText(f"{tr('error')}: {message}")
         self.state.show()
 
+    def _matches(self, record: dict) -> bool:
+        if self._filter_predicate and not self._filter_predicate(record):
+            return False
+        if not self._filter_text:
+            return True
+        needle = self._filter_text
+        for column in self.columns:
+            val = record.get(column[0])
+            if needle in show(val).lower():
+                return True
+        return False
+
     def set_rows(self, rows: list[dict], force: bool = False) -> None:
-        self.state.setText(tr("empty"))
-        self.state.setVisible(not rows)
         if self.table.state() == QAbstractItemView.EditingState:
             return  # never pull a cell editor from under the user
         if self._loaded and rows == self.rows and not force:
+            self.state.setText(tr("empty"))
+            self.state.setVisible(not self._visible_rows)
             return
         self._loaded = True
-        chosen = {r.get(self.key) for r in self.selection()}
         self.rows = rows
+        self._render_rows()
+
+    def _render_rows(self) -> None:
+        visible = [r for r in self.rows if self._matches(r)]
+        self.state.setText(tr("empty"))
+        self.state.setVisible(not visible)
+        chosen = {r.get(self.key) for r in self.selection()}
+        vbar = self.table.verticalScrollBar()
+        hbar = self.table.horizontalScrollBar()
+        saved_vscroll = vbar.value() if vbar is not None else 0
+        saved_hscroll = hbar.value() if hbar is not None else 0
+        self._visible_rows = visible
+        self.table.setUpdatesEnabled(False)
         self.table.blockSignals(True)
-        self.table.clearContents()
-        self.table.setRowCount(len(rows))
-        for r, record in enumerate(rows):
-            for c, column in enumerate(self.columns):
-                name, formatter = column[0], column[2] if len(column) > 2 else show
-                value = record.get(name)
-                if name == "progress":
-                    bar = QProgressBar()
-                    bar.setValue(int(round(100 * (value or 0))))
-                    self.table.setCellWidget(r, c, bar)
-                    continue
-                item = QTableWidgetItem(formatter(value))
-                item.setToolTip(item.text())
-                if name not in self.editable:
-                    item.setFlags(item.flags() & ~Qt.ItemIsEditable)
-                self.table.setItem(r, c, item)
-            if record.get(self.key) in chosen:
-                for c in range(len(self.columns)):
-                    if self.table.item(r, c):
-                        self.table.item(r, c).setSelected(True)
-        self.table.blockSignals(False)
+        try:
+            self.table.clearContents()
+            self.table.setRowCount(len(visible))
+            for r, record in enumerate(visible):
+                for c, column in enumerate(self.columns):
+                    name, formatter = column[0], column[2] if len(column) > 2 else show
+                    value = record.get(name)
+                    if name == "progress":
+                        bar = QProgressBar()
+                        bar.setValue(int(round(100 * (value or 0))))
+                        self.table.setCellWidget(r, c, bar)
+                        continue
+                    item = QTableWidgetItem(formatter(value))
+                    item.setToolTip(item.text())
+                    if name in ("status", "approval"):
+                        color = state_color(value)
+                        if color:
+                            item.setForeground(QColor(color))
+                    if name not in self.editable:
+                        item.setFlags(item.flags() & ~Qt.ItemIsEditable)
+                    self.table.setItem(r, c, item)
+                if record.get(self.key) in chosen:
+                    for c in range(len(self.columns)):
+                        if self.table.item(r, c):
+                            self.table.item(r, c).setSelected(True)
+        finally:
+            self.table.blockSignals(False)
+            self.table.setUpdatesEnabled(True)
+        if vbar is not None:
+            vbar.setValue(min(saved_vscroll, vbar.maximum()))
+        if hbar is not None:
+            hbar.setValue(min(saved_hscroll, hbar.maximum()))
         self._selection()
 
     def selection(self) -> list[dict]:
         indexes = sorted({i.row() for i in self.table.selectedIndexes()})
-        return [self.rows[i] for i in indexes if i < len(self.rows)]
+        return [self._visible_rows[i] for i in indexes if i < len(self._visible_rows)]
 
     def current(self) -> dict | None:
         chosen = self.selection()
@@ -164,7 +408,8 @@ class DataTable(QWidget):
             self.selected.emit(current)
 
     def _changed(self, item: QTableWidgetItem) -> None:
-        self.edited.emit(self.rows[item.row()], self.columns[item.column()][0], item.text())
+        if item.row() < len(self._visible_rows):
+            self.edited.emit(self._visible_rows[item.row()], self.columns[item.column()][0], item.text())
 
 
 class ResultView(QTreeWidget):
@@ -173,6 +418,7 @@ class ResultView(QTreeWidget):
     def __init__(self, name: str = "result_view"):
         super().__init__()
         self.setObjectName(name)
+        self.setAlternatingRowColors(True)
         self.setHeaderLabels([tr("key"), tr("value")])
         self.header().setSectionResizeMode(0, QHeaderView.ResizeToContents)
         self.setMinimumHeight(140)
@@ -230,7 +476,8 @@ def load_options(api, source: str, done, fail, owner) -> None:
     elif kind == "datasets":
         api.get("/datasets", lambda rows: done([d["name"] for d in rows]), fail, owner)
     elif kind == "sources":
-        api.get("/datasets/sources", lambda rows: done([s["id"] for s in rows if s.get("files")]), fail, owner)
+        api.get("/datasets/sources",
+                lambda rows: done([s["id"] for s in rows if s.get("files") or s.get("sample")]), fail, owner)
     elif kind == "operations":
         api.get("/optimize/operations", lambda data: done(data["operations"]), fail, owner)
     elif kind == "versions":
@@ -258,7 +505,7 @@ class Form(QWidget):
             self.inputs[item.key] = widget
             self.layout_.addRow(tr(item.label), holder)
             item.extra["holder"] = holder
-        self.button = button(button_key, self._submit, f"{name}_submit")
+        self.button = button(button_key, self._submit, f"{name}_submit", primary=True)
         self.message = QLabel()
         self.message.setObjectName(f"{name}_message")
         self.message.setWordWrap(True)
@@ -275,7 +522,7 @@ class Form(QWidget):
             widget = QCheckBox()
             widget.setChecked(bool(item.default))
         elif item.kind == "choice":
-            widget = QComboBox()
+            widget = ChoiceBox()
             self._fill(widget, item, item.options)
         elif item.kind == "multi":
             widget = QListWidget()
@@ -430,26 +677,134 @@ def save_file(app, path: str, open_after: bool = True) -> None:
     app.api.run(lambda: app.api.download_now(path, folder), saved, app.notify_error)
 
 
+class _LogHighlighter(QSyntaxHighlighter):
+    """Colorizes log lines by severity and dims leading timestamps."""
+    _TS = re.compile(r"^\d{4}-\d{2}-\d{2}\s+\d{2}:\d{2}:\d{2}")
+    _ERR = re.compile(r"(?i)\b(error|exception|traceback|failed|critical)\b")
+    _WARN = re.compile(r"(?i)\b(warn|warning)\b")
+
+    def __init__(self, document):
+        super().__init__(document)
+        self.ts_fmt = QTextCharFormat()
+        self.ts_fmt.setForeground(QColor(COLORS["text_disabled"]))
+        self.err_fmt = QTextCharFormat()
+        self.err_fmt.setForeground(QColor("#e5636b"))
+        self.warn_fmt = QTextCharFormat()
+        self.warn_fmt.setForeground(QColor("#e5a33d"))
+
+    def highlightBlock(self, text: str) -> None:
+        if self._ERR.search(text):
+            self.setFormat(0, len(text), self.err_fmt)
+        elif self._WARN.search(text):
+            self.setFormat(0, len(text), self.warn_fmt)
+        match = self._TS.match(text)
+        if match:
+            self.setFormat(match.start(), match.end() - match.start(), self.ts_fmt)
+
+
+class LogViewer(QPlainTextEdit):
+    """Colorized, secret-redacting log viewer that follows tail only when user is at bottom."""
+
+    def __init__(self, name: str = "log_text", parent: QWidget | None = None):
+        super().__init__(parent)
+        self.setObjectName(name)
+        self.setReadOnly(True)
+        self.setMinimumHeight(120)
+        self._warnings_errors_only = False
+        self._level_filter = ""
+        self._search_filter = ""
+        self._auto_scroll = True
+        self._raw_text = ""
+        self._highlighter = _LogHighlighter(self.document())
+
+    def set_warnings_errors_only(self, enabled: bool) -> None:
+        if enabled != self._warnings_errors_only:
+            self._warnings_errors_only = enabled
+            self._apply_text(self._raw_text)
+
+    def set_level_filter(self, level: str) -> None:
+        norm = (level or "").strip().lower()
+        if norm != self._level_filter:
+            self._level_filter = norm
+            self._apply_text(self._raw_text)
+
+    def set_search_filter(self, query: str) -> None:
+        norm = (query or "").strip().lower()
+        if norm != self._search_filter:
+            self._search_filter = norm
+            self._apply_text(self._raw_text)
+
+    def set_auto_scroll(self, enabled: bool) -> None:
+        self._auto_scroll = bool(enabled)
+
+    def set_log_text(self, text: str) -> None:
+        self._raw_text = text or ""
+        self._apply_text(self._raw_text)
+
+    def append_log_text(self, chunk: str) -> None:
+        if not chunk:
+            return
+        self._raw_text = f"{self._raw_text}\n{chunk}" if self._raw_text else chunk
+        self._apply_text(self._raw_text)
+
+    def clear_logs(self) -> None:
+        self._raw_text = ""
+        self._apply_text("")
+
+    def _apply_text(self, raw: str) -> None:
+        redacted = redact_secrets(raw)
+        if redacted and (self._warnings_errors_only or self._level_filter or self._search_filter):
+            lines = redacted.splitlines()
+            if self._warnings_errors_only:
+                lines = [
+                    line for line in lines
+                    if _LogHighlighter._ERR.search(line) or _LogHighlighter._WARN.search(line)
+                ]
+            if self._level_filter == "error":
+                lines = [line for line in lines if _LogHighlighter._ERR.search(line)]
+            elif self._level_filter == "warning":
+                lines = [
+                    line for line in lines
+                    if _LogHighlighter._WARN.search(line) or _LogHighlighter._ERR.search(line)
+                ]
+            if self._search_filter:
+                needle = self._search_filter
+                lines = [line for line in lines if needle in line.lower()]
+            display = "\n".join(lines) or tr("empty")
+        else:
+            display = redacted or tr("empty")
+        if display == self.toPlainText():
+            return
+        bar = self.verticalScrollBar()
+        at_bottom = bar.value() >= bar.maximum() - 4 or not self.toPlainText()
+        previous = bar.value()
+        self.setPlainText(display)
+        if self._auto_scroll and at_bottom:
+            bar.setValue(bar.maximum())
+        else:
+            bar.setValue(min(previous, bar.maximum()))
+
+
 class LogView(QWidget):
     def __init__(self, app):
         super().__init__()
         self.app, self.job_id = app, None
-        self.level = QComboBox()
+        self.level = ChoiceBox()
         self.level.setObjectName("log_level")
         for value in ("", "info", "warning", "error"):
             self.level.addItem(value or tr("all"), value)
         self.query = QLineEdit()
         self.query.setObjectName("log_search")
         self.query.setPlaceholderText(tr("search"))
-        self.text = QPlainTextEdit()
-        self.text.setObjectName("log_text")
-        self.text.setReadOnly(True)
-        self.text.setMinimumHeight(120)
+        self.warn_only = QCheckBox(tr("warnings_errors_only"))
+        self.warn_only.setObjectName("log_warn_only")
+        self.text = LogViewer("log_text")
         self.level.currentIndexChanged.connect(self.refresh)
         self.query.returnPressed.connect(self.refresh)
+        self.warn_only.toggled.connect(self.text.set_warnings_errors_only)
         layout = QVBoxLayout(self)
         layout.setContentsMargins(0, 0, 0, 0)
-        layout.addLayout(row(QLabel(tr("logs")), self.level, self.query))
+        layout.addLayout(row(QLabel(tr("logs")), self.level, self.query, self.warn_only))
         layout.addWidget(self.text)
 
     def set_job(self, job_id: str | None) -> None:
@@ -467,9 +822,7 @@ class LogView(QWidget):
             if job_id != self.job_id:
                 return
             content = "\n".join(f"{when(x['ts'])} {x['level']}: {x['message']}" for x in lines) or tr("empty")
-            if content != self.text.toPlainText():
-                self.text.setPlainText(content)
-                self.text.verticalScrollBar().setValue(self.text.verticalScrollBar().maximum())
+            self.text.set_log_text(content)
 
         self.app.api.get(f"/jobs/{job_id}/logs", done, self.app.notify_error, self,
                          level=self.level.currentData(), search=self.query.text())
@@ -493,7 +846,7 @@ class JobTable(QWidget):
         self.query.setPlaceholderText(tr("search"))
         self.query.returnPressed.connect(self._filtered)
         self.query.textChanged.connect(lambda _: self._filtered())
-        self.status = QComboBox()
+        self.status = ChoiceBox()
         self.status.setObjectName(f"{name}_status")
         self.status.addItem(tr("all"), "")
         for value in STATUSES:
@@ -502,18 +855,22 @@ class JobTable(QWidget):
         filters = [self.query, self.status]
         self.kind = None
         if len(types) > 1:
-            self.kind = QComboBox()
+            self.kind = ChoiceBox()
             self.kind.setObjectName(f"{name}_type")
             for value in types:
                 self.kind.addItem(value or tr("all"), value)
             self.kind.currentIndexChanged.connect(lambda _: self._filtered())
             filters.append(self.kind)
-        self.buttons = {a: button(a, lambda a=a: self.act(a), f"{name}_{a}") for a in ACTIONS}
+        self.buttons = {
+            a: button(a, lambda a=a: self.act(a), f"{name}_{a}", danger=(a == "cancel"))
+            for a in ACTIONS
+        }
         self.buttons.update({k: button(k, getattr(self, f"show_{k}"), f"{name}_{k}")
                              for k in ("logs", "result", "open_output")})
         self.previous = button("previous", lambda: self._move(-1), f"{name}_previous")
         self.following = button("next", lambda: self._move(1), f"{name}_next")
         self.page_label = QLabel()
+        self.page_label.setProperty("muted", True)
         layout = QVBoxLayout(self)
         layout.setContentsMargins(0, 0, 0, 0)
         layout.addLayout(row(*filters))
@@ -607,7 +964,7 @@ class JobTable(QWidget):
         layout = QVBoxLayout(holder)
         layout.addWidget(listing)
         layout.addLayout(row(button("open", lambda: save_file(self.app, listing.currentItem().text()),
-                                    "output_open"), None))
+                                    "output_open", primary=True), None))
         self._dialog(tr("open_output"), holder).setObjectName("output_dialog")
 
 
@@ -623,6 +980,158 @@ def submit_job(app, form: Form, jobs_table: JobTable | None, job_type: str, para
 
     app.api.send("POST", path, body if body is not None else {"type": job_type, "params": params},
                  queued, form.fail, form)
+
+
+class LossChartWidget(QWidget):
+    """Dark Shadow-styled QPainter line chart plotting training and validation loss over steps."""
+    TRAIN_COLOR = QColor(ACCENTS["train_loss"])
+    EVAL_COLOR = QColor(ACCENTS["val_loss"])
+    BG_COLOR = QColor(COLORS["surface"])
+    BORDER_COLOR = QColor(COLORS["border"])
+    GRID_COLOR = QColor(COLORS["gridline"])
+    TEXT_COLOR = QColor(COLORS["text_muted"])
+
+    def __init__(self, name: str = "loss_chart"):
+        super().__init__()
+        self.setObjectName(name)
+        self.setMinimumHeight(180)
+        self.train_points: list[tuple[float, float]] = []
+        self.eval_points: list[tuple[float, float]] = []
+
+    def set_history(self, history: list[dict]) -> None:
+        train: list[tuple[float, float]] = []
+        eval_: list[tuple[float, float]] = []
+        for entry in history:
+            step, loss = entry.get("step"), entry.get("loss")
+            if not isinstance(step, (int, float)) or not isinstance(loss, (int, float)):
+                continue
+            if not (math.isfinite(step) and math.isfinite(loss)):
+                continue
+            point = (float(step), float(loss))
+            if entry.get("type") == "train":
+                train.append(point)
+            elif entry.get("type") == "eval":
+                eval_.append(point)
+        train.sort(key=lambda p: p[0])
+        eval_.sort(key=lambda p: p[0])
+        self.train_points, self.eval_points = train, eval_
+        self.update()
+
+    def paintEvent(self, event) -> None:
+        painter = QPainter(self)
+        painter.setRenderHint(QPainter.Antialiasing)
+        rect = self.rect().adjusted(1, 1, -1, -1)
+        painter.fillRect(rect, self.BG_COLOR)
+        painter.setPen(QPen(self.BORDER_COLOR, 1))
+        painter.drawRoundedRect(rect, 6, 6)
+
+        all_points = self.train_points + self.eval_points
+        if not all_points:
+            painter.setPen(self.TEXT_COLOR)
+            painter.drawText(rect, Qt.AlignCenter, tr("no_metrics"))
+            painter.end()
+            return
+
+        left, top, right, bottom = 56, 28, 16, 26
+        plot = QRectF(left, top, max(10, self.width() - left - right), max(10, self.height() - top - bottom))
+        xs = [p[0] for p in all_points]
+        ys = [p[1] for p in all_points]
+        min_x, max_x = min(xs), max(xs)
+        if min_x == max_x:
+            min_x, max_x = max(0.0, min_x - 1.0), max_x + 1.0
+        min_y, max_y = min(ys), max(ys)
+        if min_y == max_y:
+            pad = max(0.1, abs(min_y) * 0.1)
+            min_y, max_y = min_y - pad, max_y + pad
+        else:
+            pad = (max_y - min_y) * 0.05
+            min_y, max_y = min_y - pad, max_y + pad
+
+        def to_point(x: float, y: float) -> QPointF:
+            px = plot.left() + (x - min_x) / (max_x - min_x) * plot.width()
+            py = plot.bottom() - (y - min_y) / (max_y - min_y) * plot.height()
+            return QPointF(px, py)
+
+        # Horizontal grid lines and Y-axis ticks
+        for idx in range(4):
+            frac = idx / 3
+            y_val = min_y + frac * (max_y - min_y)
+            py = plot.bottom() - frac * plot.height()
+            painter.setPen(QPen(self.GRID_COLOR, 1, Qt.DashLine))
+            painter.drawLine(QPointF(plot.left(), py), QPointF(plot.right(), py))
+            painter.setPen(self.TEXT_COLOR)
+            painter.drawText(QRectF(4, py - 8, left - 10, 16), Qt.AlignRight | Qt.AlignVCenter, f"{y_val:.3g}")
+
+        # Axes border
+        painter.setPen(QPen(self.GRID_COLOR, 1))
+        painter.drawLine(plot.bottomLeft(), plot.bottomRight())
+        painter.drawLine(plot.topLeft(), plot.bottomLeft())
+
+        # X-axis labels
+        painter.setPen(self.TEXT_COLOR)
+        raw_min_x, raw_max_x = min(xs), max(xs)
+        if raw_min_x == raw_max_x:
+            cx = to_point(raw_min_x, min_y).x()
+            painter.drawText(QRectF(cx - 30, plot.bottom() + 4, 60, 18), Qt.AlignCenter, f"{int(round(raw_min_x))}")
+        else:
+            painter.drawText(QRectF(plot.left() - 20, plot.bottom() + 4, 60, 18), Qt.AlignLeft | Qt.AlignVCenter,
+                             f"{int(round(raw_min_x))}")
+            painter.drawText(QRectF(plot.right() - 60, plot.bottom() + 4, 60, 18), Qt.AlignRight | Qt.AlignVCenter,
+                             f"{int(round(raw_max_x))}")
+
+        # Legend
+        legend_x = plot.right()
+        for series, color, label_key in ((self.eval_points, self.EVAL_COLOR, "val_loss"),
+                                         (self.train_points, self.TRAIN_COLOR, "train_loss")):
+            if not series:
+                continue
+            label = tr(label_key)
+            width = painter.fontMetrics().horizontalAdvance(label)
+            legend_x -= width
+            painter.setPen(QColor(COLORS["text_secondary"]))
+            painter.drawText(QRectF(legend_x, 5, width + 2, 18), Qt.AlignLeft | Qt.AlignVCenter, label)
+            legend_x -= 18
+            painter.setPen(QPen(color, 2.5))
+            painter.drawLine(QPointF(legend_x, 14), QPointF(legend_x + 12, 14))
+            legend_x -= 12
+
+        # Series polylines, translucent area fill, & end markers
+        def draw_series(points: list[tuple[float, float]], color: QColor, always_dots: bool) -> None:
+            if not points:
+                return
+            mapped = [to_point(x, y) for x, y in points]
+            if len(mapped) >= 2:
+                area = QPainterPath()
+                area.moveTo(mapped[0].x(), plot.bottom())
+                for pt in mapped:
+                    area.lineTo(pt)
+                area.lineTo(mapped[-1].x(), plot.bottom())
+                area.closeSubpath()
+                grad = QLinearGradient(0, plot.top(), 0, plot.bottom())
+                top_c = QColor(color)
+                top_c.setAlpha(52)
+                bot_c = QColor(color)
+                bot_c.setAlpha(4)
+                grad.setColorAt(0.0, top_c)
+                grad.setColorAt(1.0, bot_c)
+                painter.fillPath(area, QBrush(grad))
+
+            painter.setPen(QPen(color, 2.0))
+            for a, b in zip(mapped, mapped[1:]):
+                painter.drawLine(a, b)
+
+            painter.setBrush(color)
+            if always_dots or len(mapped) <= 24:
+                radius = 3.5 if len(mapped) <= 20 else 2.5
+                for pt in mapped:
+                    painter.drawEllipse(pt, radius, radius)
+            else:
+                painter.drawEllipse(mapped[-1], 3.5, 3.5)
+            painter.setBrush(Qt.NoBrush)
+
+        draw_series(self.train_points, self.TRAIN_COLOR, always_dots=False)
+        draw_series(self.eval_points, self.EVAL_COLOR, always_dots=True)
+        painter.end()
 
 
 def debounce(owner: QWidget, slot, milliseconds: int = 300) -> QTimer:

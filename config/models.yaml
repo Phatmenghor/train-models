@@ -2,6 +2,7 @@
 # `commercial_use: false` means the weights may only be used for research.
 models:
   asr-whisper-base:
+    roles: [pretrained, baseline]
     component: asr
     adapter: faster-whisper
     source: huggingface
@@ -13,6 +14,7 @@ models:
     parameters: 74000000
     format: CTranslate2
   asr-whisper-small:
+    roles: [pretrained, production_candidate]
     component: asr
     adapter: faster-whisper
     source: huggingface
@@ -24,6 +26,7 @@ models:
     parameters: 244000000
     format: CTranslate2
   asr-whisper-medium:
+    roles: [pretrained, baseline]
     component: asr
     adapter: faster-whisper
     source: huggingface
@@ -35,6 +38,7 @@ models:
     parameters: 769000000
     format: CTranslate2
   asr-whisper-large-v3:
+    roles: [pretrained, teacher, evaluation]
     component: asr
     adapter: faster-whisper
     source: huggingface
@@ -46,6 +50,7 @@ models:
     parameters: 1550000000
     format: CTranslate2
   asr-whisper-large-v3-turbo:
+    roles: [pretrained, production_candidate]
     component: asr
     adapter: faster-whisper
     source: huggingface
@@ -58,6 +63,7 @@ models:
     format: CTranslate2
 
   mt-m2m100-418m:
+    roles: [pretrained, baseline, optimized]
     component: translate
     adapter: ct2-translation
     family: m2m100
@@ -70,6 +76,7 @@ models:
     parameters: 418000000
     format: CTranslate2
   mt-nllb-600m:
+    roles: [pretrained, baseline, optimized]
     component: translate
     adapter: ct2-translation
     family: nllb
@@ -82,6 +89,7 @@ models:
     parameters: 600000000
     format: CTranslate2 INT8
   mt-m2m100-418m-base:
+    roles: [student]
     component: translate
     adapter: hf-translation
     family: m2m100
@@ -96,6 +104,7 @@ models:
     format: PyTorch
     license_note: Base checkpoint for fine-tuning and distillation.
   mt-nllb-600m-base:
+    roles: [student, teacher]
     component: translate
     adapter: hf-translation
     family: nllb
@@ -110,6 +119,7 @@ models:
     format: PyTorch
     license_note: Non-commercial. Models trained from it inherit the restriction.
   mt-hymt2-1.8b-gguf:
+    roles: [pretrained, teacher, production_candidate, optimized]
     component: translate
     adapter: llama-translation
     family: hy-mt
@@ -127,6 +137,7 @@ models:
       Candidate with scene-context support. Needs an image built with INSTALL_LLM=1; not yet verified here.
 
   tts-mms-khm:
+    roles: [pretrained, baseline, student]
     component: voice
     adapter: vits
     source: huggingface
@@ -141,6 +152,7 @@ models:
     format: PyTorch
 
   spk-diarization:
+    roles: [pretrained, production_candidate]
     component: speaker
     adapter: sherpa-diarization
     source: url
@@ -160,6 +172,7 @@ models:
     format: ONNX
 
   sep-spleeter:
+    roles: [pretrained, baseline, optimized]
     component: audio
     adapter: sherpa-separation
     source: url
@@ -176,3 +189,111 @@ models:
     commercial_use: true
     homepage: https://github.com/deezer/spleeter
     format: ONNX INT8
+
+  mt-nllb-1.3b-base:
+    roles: [teacher, evaluation]
+    component: translate
+    adapter: hf-translation
+    family: nllb
+    source: huggingface
+    repo: facebook/nllb-200-distilled-1.3B
+    revision: 7be3e24664b38ce1cac29b8aeed6911aa0cf0576
+    files: ["*.json", "pytorch_model.bin", "sentencepiece.bpe.model"]
+    license: CC-BY-NC-4.0
+    commercial_use: false
+    languages: [zh, km]
+    format: PyTorch
+    license_note: On-demand teacher (about 5.5 GB). Non-commercial; students inherit the restriction.
+
+  tts-khm-female-vits:
+    roles: [pretrained, production_candidate]
+    component: voice
+    adapter: vits-onnx-graphemes
+    source: huggingface
+    repo: sengtha/khmer-tts-female-v2
+    revision: c6fde511a839c4f20cdce96e2a35735d493030d2
+    files: ["khmer_tts_v3.onnx", "tts_meta.json", "README.md"]
+    model_files: {onnx: khmer_tts_v3.onnx}
+    license: CC-BY-SA-4.0
+    commercial_use: true
+    languages: [km]
+    speakers: 1
+    format: ONNX
+    license_note: >-
+      Credit the DDD-Cambodia corpus and share the model and its derivatives under CC-BY-SA-4.0.
+
+  asr-whisper-small-base:
+    roles: [student]
+    component: asr
+    adapter: hf-whisper
+    source: huggingface
+    repo: openai/whisper-small
+    revision: 973afd24965f72e36ca33b3055d56a652f456b4d
+    files: ["*.json", "model.safetensors", "merges.txt"]
+    license: Apache-2.0
+    commercial_use: true
+    languages: [zh, km]
+    parameters: 244000000
+    format: PyTorch
+    license_note: Base checkpoint for ASR LoRA fine-tuning; not used directly for inference.
+
+  tts-khm-male-vits:
+    roles: [pretrained, production_candidate]
+    component: voice
+    adapter: vits
+    source: huggingface
+    repo: sengtha/khmer-tts-male-v2
+    revision: 825c36a81ea979ff9e03ed14427de2c08d201e90
+    files: ["config.json", "model.safetensors", "vocab.json", "tokenizer_config.json", "added_tokens.json", "special_tokens_map.json", "README.md"]
+    license: CC-BY-SA-4.0
+    commercial_use: true
+    languages: [km]
+    speakers: 1
+    format: PyTorch
+    license_note: >-
+      Male counterpart to tts-khm-female-vits (PyTorch VitsModel safetensors; no ONNX file in repo). Pinned to verified commit 825c36a8. Credit DDD-Cambodia and share under CC-BY-SA-4.0.
+
+  tts-khm-multispeaker-vits:
+    roles: [pretrained, evaluation]
+    component: voice
+    adapter: vits
+    source: huggingface
+    repo: Lykheang/khmer_vits_tts_v1
+    revision: main
+    license: CC-BY-SA-4.0
+    commercial_use: true
+    languages: [km]
+    speakers: 10
+    format: PyTorch
+    license_note: >-
+      10 speakers (6 main male/female). Credit DDD-Cambodia and share under CC-BY-SA-4.0.
+
+  tts-khm-voxpocket:
+    roles: [pretrained, evaluation]
+    component: voice
+    adapter: voxcpm
+    source: huggingface
+    repo: muyleanging/VoxPocket-TTS-Khmer
+    revision: main
+    license: Apache-2.0
+    commercial_use: true
+    languages: [km]
+    parameters: 890000000
+    format: PyTorch
+    license_note: >-
+      0.89B VoxCPM 1.5 Khmer zero-shot candidate (~1.8 GB FP16, fits 6 GB VRAM). Verify speaker consent before cloning.
+
+  tts-khm-voxcpm2:
+    roles: [pretrained, teacher, evaluation]
+    component: voice
+    adapter: voxcpm
+    source: huggingface
+    repo: openbmb/VoxCPM2
+    revision: main
+    license: Apache-2.0
+    commercial_use: true
+    languages: [km, zh]
+    parameters: 2000000000
+    format: PyTorch
+    license_note: >-
+      2B native Khmer zero-shot TTS (~5 GB FP16 weights, ~8 GB VRAM baseline; requires >8 GB VRAM or INT4/INT8 quantization on GTX 1660 SUPER 6 GB).

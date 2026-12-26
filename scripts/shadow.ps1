@@ -2,7 +2,7 @@
     Nothing here deletes models, datasets, checkpoints or outputs.  #>
 param(
     [Parameter(Mandatory)]
-    [ValidateSet('setup','start','stop','restart','rebuild','health','test','backup','restore','clean','logs','cli','ui')]
+    [ValidateSet('setup','start','stop','restart','rebuild','health','test','gpu-check','backup','restore','clean','logs','cli','ui')]
     [string]$Command,
     [Parameter(ValueFromRemainingArguments)][string[]]$Rest,
     [switch]$Gpu
@@ -25,10 +25,12 @@ switch ($Command) {
     'rebuild' { Invoke-Compose build --no-cache }
     'health'  { Invoke-Compose ps; Invoke-RestMethod "http://127.0.0.1:$port/health" }
     'test'    { docker compose --profile test run --rm test; exit $LASTEXITCODE }
+    'gpu-check' { docker compose --profile gpu run --rm worker-gpu python -c "import torch; assert torch.cuda.is_available(), 'CUDA unavailable'; x = torch.randn(256, 256, device='cuda'); y = x @ x.T; print(f'OK: {torch.cuda.get_device_name(0)}, sum={y.sum().item():.2f}')"
+                exit $LASTEXITCODE }
     'logs'    { Invoke-Compose logs --tail 200 @Rest }
     'cli'     { Invoke-Compose exec $worker python -m shadow.cli @Rest }
     'backup'  { $name = "shadow-backup-$(Get-Date -Format yyyyMMdd-HHmmss)"
-                New-Item -ItemType Directory -Force backups | Out-Null
+                New-Item -ItemType Directory -Force data\backups | Out-Null
                 Invoke-Compose exec -T $worker python -m shadow.cli backup "/data/backups/$name.zip"
                 Write-Output "Saved data\backups\$name.zip (database, datasets, checkpoints, reports)" }
     'restore' { if (-not $Rest) { throw 'Give the backup file name inside data\backups' }

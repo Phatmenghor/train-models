@@ -73,12 +73,33 @@ class _Seq2Seq(Component):
         super().unload()
 
 
+def _safe_ct2_compute_type(ctranslate2, device: str, requested: str) -> str:
+    """Guard against unsupported compute types such as BF16 on Turing (sm_75) GPUs."""
+    try:
+        supported = set(ctranslate2.get_supported_compute_types(device))
+    except Exception:
+        supported = set()
+    if not supported or requested in supported:
+        return requested
+    if device == "cuda":
+        fallbacks = ("int8_float16", "float16", "float32", "default") if "int8" in requested else (
+            "float16", "int8_float16", "float32", "default")
+    else:
+        fallbacks = ("int8", "float32", "default")
+    for candidate in fallbacks:
+        if candidate in supported:
+            return candidate
+    return "default"
+
+
 class CT2Translator(_Seq2Seq):
     def _load(self):
         import ctranslate2
 
+        compute_type = _safe_ct2_compute_type(ctranslate2, self.device, self.compute_type)
+        intra_threads = max(1, int(self.threads)) if self.device == "cpu" else 0
         return ctranslate2.Translator(str(registry.path_of(self.model_id)), device=self.device,
-                                      compute_type=self.compute_type, intra_threads=self.threads, inter_threads=1)
+                                      compute_type=compute_type, intra_threads=intra_threads, inter_threads=1)
 
     def _generate(self, texts: list[str], options: dict) -> list[str]:
         tokenizer = self.tokenizer
@@ -88,7 +109,7 @@ class CT2Translator(_Seq2Seq):
             sources, target_prefix=[[self.target_token]] * len(sources), beam_size=options["num_beams"],
             no_repeat_ngram_size=options["no_repeat_ngram_size"],
             repetition_penalty=options["repetition_penalty"], max_decoding_length=options["max_length"],
-            max_batch_size=8)
+            batch_type="tokens", max_batch_size=2048 if self.device == "cuda" else 1024)
         outputs = []
         for result in results:
             tokens = [t for t in result.hypotheses[0] if t != self.target_token]

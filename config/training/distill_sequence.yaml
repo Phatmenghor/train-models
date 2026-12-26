@@ -1,0 +1,22 @@
+# The teacher translates the training sources; a 6-layer M2M100 student learns from them.
+# NLLB is CC-BY-NC-4.0, so the student is registered as non-commercial.
+name: zh-km-distill-seq
+method: distill_sequence
+base_model: mt-m2m100-418m-base
+student_layers: 6
+teacher_model: mt-nllb-600m-base
+dataset: zh-km/v1
+epochs: 3
+max_source_length: 128
+max_target_length: 128
+precision: auto
+save_steps: 200
+eval_samples: 200
+batch_size: 2
+gradient_accumulation: 16
+optimizer: adafactor
+gradient_checkpointing: true
+learning_rate: 5.0e-5
+teacher_beams: 4
+mix_gold: true
+register_as: mt-zh-km-small-seq

@@ -16,7 +16,9 @@ METHODS = ("full", "lora", "qlora") + DISTILL
 def options():
     return {"methods": list(METHODS), "unsupported": UNSUPPORTED,
             "voice": "full fine-tuning through an external recipe on a CUDA machine only",
+            "asr": "Whisper LoRA (task: asr, method: lora) from a Hugging Face checkpoint",
             "batch_size": {method: recommend_batch_size(method) for method in METHODS},
+            "asr_batch_size": recommend_batch_size("lora", task="asr"),
             "schema": TrainConfig.model_json_schema()}
 
 

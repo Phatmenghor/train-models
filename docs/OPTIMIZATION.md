@@ -12,6 +12,10 @@ Job `optimize` / `POST /optimize/jobs` (`GET /optimize/operations`, `GET /optimi
 | `vocab_prune` | - | not implemented (experimental): tokenizer, embeddings and output layer must be remapped and re-validated |
 | `gguf` | - | llama.cpp LLM format; not applicable to M2M100, NLLB, VITS or Whisper (the catalog's Hy-MT2 candidate is an LLM already distributed as GGUF) |
 
+Conversion and measurement run on the CPU, also on a GPU machine, so speed and RAM say nothing about GPU
+inference. Do not use an `fp16` folder for torch inference on GTX 16xx cards (NaN); `ct2_int8_float16` is the
+GPU format to try there. Whisper is not handled here: ASR training converts its own result to CTranslate2.
+
 Params: `model`, `operation`, `dataset`, `split` (`test`), `samples` (100), `max_chrf_drop` (2.0),
 `min_chrf`, `register_as`, `accept_unverified`.
 

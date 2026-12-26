@@ -1,0 +1,20 @@
+# Smoke variant of translation_qlora.yaml: same model, batch and accumulation, 6 steps, registers nothing.
+# A mechanical check only; the result says nothing about quality.
+name: zh-km-qlora-smoke
+method: qlora
+base_model: mt-m2m100-418m-base
+dataset: smoke-zh-km/v1
+epochs: 3
+max_source_length: 128
+max_target_length: 128
+precision: auto
+save_steps: 3
+eval_samples: 4
+batch_size: 6
+gradient_accumulation: 6
+learning_rate: 1.0e-4
+lora_r: 16
+lora_alpha: 32
+max_steps: 6
+eval_steps: 1000
+early_stopping_patience: 0

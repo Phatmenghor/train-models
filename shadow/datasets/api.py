@@ -5,7 +5,7 @@ from fastapi import APIRouter
 from pydantic import BaseModel
 
 from shadow import config
-from shadow.datasets import catalog, store, versions
+from shadow.datasets import catalog, store, versions, rights
 
 router = APIRouter(prefix="/datasets")
 
@@ -23,11 +23,17 @@ class VersionRequest(BaseModel):
     seed: int = 13
     require_review: bool = False
     include_near_duplicates: bool = True
+    holdout: list[str] = []
 
 
 @router.get("")
 def get_datasets():
-    return store.list_datasets()
+    return [{**item, **rights.summary(item["name"])} for item in store.list_datasets()]
+
+
+@router.post("/{name}/versions/{version}/rights")
+def review_rights(name: str, version: str, declaration: rights.Attestation):
+    return rights.record(name, version, declaration)
 
 
 @router.get("/sources")

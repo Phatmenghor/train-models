@@ -1,6 +1,7 @@
 """Automatic metrics. Each needs real references or real audio; nothing is estimated in their absence."""
 from __future__ import annotations
 
+import unicodedata
 from pathlib import Path
 
 import soundfile as sf
@@ -23,12 +24,16 @@ def translation_metrics(hypotheses: list[str], references: list[str]) -> dict:
 
 
 def character_error_rate(hypotheses: list[str], references: list[str]) -> float:
-    """CER ignoring spaces and punctuation; works for Chinese and Khmer ASR."""
+    """CER ignoring spaces, punctuation, case, width and invisible characters (Khmer text often holds
+    zero-width spaces); works for Chinese and Khmer ASR."""
     if not references or len(hypotheses) != len(references):
         raise ValueError("Need the same non-zero number of hypotheses and references")
     import jiwer
 
-    strip = lambda text: "".join(c for c in text if c not in " \t\n，。！？、,.!?“”\"'：；:;។៕")
+    def strip(text: str) -> str:
+        text = unicodedata.normalize("NFKC", text).lower()
+        return "".join(c for c in text if unicodedata.category(c)[0] not in "PZC")
+
     pairs = [(strip(r), strip(h)) for h, r in zip(hypotheses, references)]
     pairs = [p for p in pairs if p[0]]
     if not pairs:

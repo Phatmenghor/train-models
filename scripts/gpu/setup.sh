@@ -4,6 +4,6 @@
 set -euo pipefail
 cd "$(dirname "$0")/../.."
 python -m pip install transformers peft accelerate sentencepiece sacrebleu safetensors pydantic pyyaml psutil \
-    huggingface_hub ctranslate2 soundfile
+    huggingface_hub ctranslate2 soundfile faster-whisper jiwer opencc-python-reimplemented
 if [[ "${1:-}" == "--qlora" ]]; then python -m pip install bitsandbytes; fi
 python scripts/gpu/env_check.py

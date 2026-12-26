@@ -1,6 +1,7 @@
 """Paths, settings and hardware profiles. Every module takes its locations from here."""
 from __future__ import annotations
 
+import hashlib
 import os
 from dataclasses import asdict, dataclass
 from pathlib import Path
@@ -23,6 +24,22 @@ CATALOG = Path(os.environ.get("SHADOW_CATALOG", ROOT / "config" / "models.yaml")
 def ensure_dirs() -> None:
     for directory in (MODELS, DATASETS, CHECKPOINTS, JOBS, OUTPUTS, INPUTS, REPORTS, LOGS, DB_PATH.parent):
         directory.mkdir(parents=True, exist_ok=True)
+
+
+def is_offline() -> bool:
+    """Return True when strict offline mode is enabled via environment variables."""
+    return any(
+        os.environ.get(var, "").strip().lower() in ("1", "true", "yes", "on")
+        for var in ("SHADOW_OFFLINE", "HF_HUB_OFFLINE", "TRANSFORMERS_OFFLINE")
+    )
+
+
+def is_offline_inference() -> bool:
+    """Return True when inference must stay strictly local-only (default: True unless SHADOW_OFFLINE_INFERENCE=0)."""
+    value = os.environ.get("SHADOW_OFFLINE_INFERENCE")
+    if value is not None and value.strip():
+        return value.strip().lower() not in ("0", "false", "no", "off")
+    return True
 
 
 @dataclass(frozen=True)
@@ -49,6 +66,8 @@ PROFILES: dict[str, Profile] = {
     "ultralite": Profile("ultralite", "asr-whisper-base", "mt-nllb-600m", "tts-mms-khm", None, 2, 1, 0),
     "lite": Profile("lite", "asr-whisper-small", "mt-nllb-600m", "tts-mms-khm", None, 4, 2, 0),
     "standard": Profile("standard", "asr-whisper-small", "mt-nllb-600m", "tts-mms-khm", "sep-spleeter", 4, 4, 2),
+    "performance": Profile("performance", "asr-whisper-small", "mt-nllb-600m", "tts-khm-female-vits",
+                           "sep-spleeter", 8, 4, 3, "int8"),
     "professional": Profile("professional", "asr-whisper-large-v3-turbo", "mt-nllb-600m", "tts-mms-khm",
                             "sep-spleeter", 8, 5, 4),
 }
@@ -82,3 +101,11 @@ def unique_path(path: Path) -> Path:
         if not candidate.exists():
             return candidate
     raise FileExistsError(path)
+
+
+def sha256_file(path: Path) -> str:
+    digest = hashlib.sha256()
+    with path.open("rb") as handle:
+        for block in iter(lambda: handle.read(1 << 20), b""):
+            digest.update(block)
+    return digest.hexdigest()

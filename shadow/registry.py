@@ -5,7 +5,6 @@ what is installed, one row per (id, revision); exactly one revision per id is ac
 """
 from __future__ import annotations
 
-import hashlib
 import json
 import shutil
 import tarfile
@@ -45,11 +44,7 @@ def catalog() -> dict[str, dict]:
 
 
 def _sha256(path: Path) -> str:
-    digest = hashlib.sha256()
-    with path.open("rb") as handle:
-        for block in iter(lambda: handle.read(1 << 20), b""):
-            digest.update(block)
-    return digest.hexdigest()
+    return config.sha256_file(path)
 
 
 def _files(directory: Path) -> list[Path]:
@@ -120,6 +115,8 @@ def overview() -> list[dict]:
 
 def _fetch_url(url: str, target: Path, progress=None) -> None:
     """HTTP download that resumes from a .part file."""
+    if config.is_offline():
+        raise RuntimeError(f"Offline mode is active (SHADOW_OFFLINE=1); refusing external download from {url}")
     if not url.startswith("https://"):
         raise ValueError(f"Refusing a non-HTTPS model source: {url}")
     partial = target.with_name(target.name + ".part")
@@ -182,6 +179,11 @@ def download(model_id: str, progress=None) -> dict:
         return get(model_id)  # never download the same model twice
     except ModelNotInstalled:
         pass
+    if config.is_offline():
+        raise RuntimeError(
+            f"Offline mode is active (SHADOW_OFFLINE=1); refusing external model download for {model_id!r}. "
+            "Install or import the model locally before running offline."
+        )
     revision = entry.get("revision", "1")
     directory = config.MODELS / model_id / revision[:12]
     directory.mkdir(parents=True, exist_ok=True)
@@ -232,6 +234,55 @@ def verify(model_id: str) -> dict:
     bad = [name for name, entry in manifest.items()
            if not (directory / name).is_file() or _sha256(directory / name) != entry["sha256"]]
     return {"id": model_id, "ok": not bad, "files": len(manifest), "bad": bad}
+
+
+def preflight_models(model_ids: list[str], *, strict: bool = False) -> dict:
+    """Check that every requested model is installed locally with its expected directory and files."""
+    seen: list[str] = []
+    for model_id in model_ids:
+        if model_id and model_id not in seen:
+            seen.append(model_id)
+    missing: list[str] = []
+    for model_id in seen:
+        try:
+            model = get(model_id)
+        except ModelNotInstalled:
+            missing.append(model_id)
+            continue
+        directory = Path(model["directory"])
+        if not directory.is_dir():
+            missing.append(model_id)
+            continue
+        manifest_path = directory / MANIFEST
+        if manifest_path.is_file():
+            try:
+                manifest = json.loads(manifest_path.read_text(encoding="utf-8"))
+            except (OSError, ValueError):
+                missing.append(model_id)
+                continue
+            if not manifest or any(not (directory / name).is_file() for name in manifest):
+                missing.append(model_id)
+                continue
+        elif not _files(directory):
+            missing.append(model_id)
+            continue
+        model_files = model["meta"].get("model_files") or {}
+        if isinstance(model_files, dict) and any(not (directory / rel).is_file() for rel in model_files.values()):
+            missing.append(model_id)
+    offline = config.is_offline()
+    result = {"ok": not missing, "missing": missing, "offline": offline}
+    if strict and missing:
+        joined = ", ".join(missing)
+        if offline:
+            raise RuntimeError(
+                f"Offline mode is active (SHADOW_OFFLINE=1) and required models are missing locally: {joined}. "
+                "Import or install them locally before running offline."
+            )
+        raise RuntimeError(
+            f"Required models are not installed locally: {joined}. "
+            "Run: shadow models download <model_id>"
+        )
+    return result
 
 
 def rollback(model_id: str) -> dict:

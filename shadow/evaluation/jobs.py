@@ -7,7 +7,7 @@ from pathlib import Path
 
 from shadow import config, jobs, registry
 from shadow.datasets import importers, versions
-from shadow.evaluation import metrics, report, translation_checks
+from shadow.evaluation import metrics, report, sheets, translation_checks
 
 BROKEN = {"missing", "not_khmer", "untranslated_chinese"}
 
@@ -50,7 +50,8 @@ def _translate(context: jobs.JobContext, model_id: str, lines: list[str]) -> lis
     return done
 
 
-def _translation(context: jobs.JobContext, model_id: str, rows: list[dict], has_reference: bool) -> dict:
+def _translation(context: jobs.JobContext, model_id: str, rows: list[dict],
+                 has_reference: bool) -> tuple[dict, list[str]]:
     """`has_reference`: rows are {zh, km (reference), hypothesis?}; otherwise km is the model output."""
     if not rows:
         raise ValueError("The translation input is empty")
@@ -73,7 +74,21 @@ def _translation(context: jobs.JobContext, model_id: str, rows: list[dict], has_
               "repeated_neighbours": len(translation_checks.duplicate_neighbours(list(zip(sources, outputs))))}
     if has_reference:
         result.update(metrics.translation_metrics(outputs, [str(r.get("km", "")) for r in rows]))
-    return result
+    return result, outputs
+
+
+def _segment_line(segment: dict, output: str, folder: Path) -> dict:
+    """A movie job's segment with the path of its spoken Khmer clip, when there is one."""
+    line = {"zh": segment.get("zh", ""), "km": output, "speaker": segment.get("speaker", ""),
+            "start": segment.get("start", ""), "end": segment.get("end", "")}
+    if clip := (segment.get("audio") or {}).get("file"):
+        target = config.safe_path(folder / clip)
+        if target.is_file():
+            line["audio"] = target.relative_to(config.DATA).as_posix()
+    movie = next((p for p in sorted(folder.glob("movie_khmer.m??"))), None)
+    if movie:
+        line["media"] = movie.relative_to(config.DATA).as_posix()
+    return line
 
 
 @jobs.handler("evaluate")
@@ -95,10 +110,22 @@ def evaluate_job(context: jobs.JobContext, params: dict) -> dict:
             raise ValueError(f"split must be one of {versions.SPLITS}")
         folder = versions.version_dir(params["dataset"], params["version"])
         test_set = str(folder / f"{split}.jsonl")
+    lines: list[dict] = []
     if test_set:
-        automatic["translation"] = _translation(context, model_id, _rows(test_set), True)
+        rows = _rows(test_set)
+        automatic["translation"], outputs = _translation(context, model_id, rows, True)
+        lines = [{"zh": r.get("zh", ""), "reference": r.get("km", ""), "km": out, "speaker": r.get("speaker", "")}
+                 for r, out in zip(rows, outputs)]
+        # The approval gate refuses scores measured on training data.
+        stem = config.safe_path(test_set).stem
+        split = params.get("split", "test") if params.get("dataset") else stem
+        if split in versions.SPLITS:
+            automatic["translation"]["split"] = split
     elif params.get("segments"):
-        automatic["translation"] = _translation(context, model_id, _rows(params["segments"]), False)
+        rows = _rows(params["segments"])
+        automatic["translation"], outputs = _translation(context, model_id, rows, False)
+        folder = config.safe_path(params["segments"]).parent
+        lines = [_segment_line(r, out, folder) for r, out in zip(rows, outputs)]
     context.check()
     if params.get("asr"):
         rows = _rows(params["asr"])
@@ -114,8 +141,11 @@ def evaluate_job(context: jobs.JobContext, params: dict) -> dict:
         for name in params["audio"]:
             context.check()
             automatic["audio"][name] = metrics.audio_metrics(config.safe_path(name))
+    if not lines:
+        lines = [{"audio": config.safe_path(n).relative_to(config.DATA).as_posix()} for n in params.get("audio", [])]
     result = report.create(model_id, automatic, params.get("scope", "movie"),
                            params.get("pass_mark", report.PASS_MARK))
+    sheets.save_items(result["report_id"], lines)
     context.log(f"Report {result['report_id']} is waiting for human ratings of: {', '.join(result['incomplete'])}")
     return {"report_id": result["report_id"], "automatic": automatic, "incomplete": result["incomplete"],
             "path": (report.directory() / f"{result['report_id']}.json").relative_to(config.DATA).as_posix()}

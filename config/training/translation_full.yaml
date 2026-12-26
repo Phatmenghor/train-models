@@ -1,0 +1,18 @@
+# Full fine-tuning of all 484M parameters. AdamW needs about 7.7 GB before activations,
+# so 6 GB requires adafactor and gradient checkpointing. Close other GPU programs.
+name: zh-km-full
+method: full
+base_model: mt-m2m100-418m-base
+dataset: zh-km/v1
+epochs: 3
+max_source_length: 128
+max_target_length: 128
+precision: auto
+save_steps: 200
+eval_samples: 200
+batch_size: 2
+gradient_accumulation: 16
+optimizer: adafactor
+gradient_checkpointing: true
+learning_rate: 2.0e-5
+register_as: mt-zh-km-full

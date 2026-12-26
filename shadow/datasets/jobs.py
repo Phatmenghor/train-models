@@ -9,12 +9,13 @@ from shadow.datasets import catalog, importers, store, validate
 
 @jobs.handler("dataset_download")
 def download_job(context: jobs.JobContext, params: dict) -> dict:
-    """params: source_id"""
+    """params: source_id, limit? (sample only that many recordings), language?"""
     def progress(fraction: float, name: str) -> None:
         context.check()  # pause/cancel keeps the .part file, so a retry resumes
         context.progress(fraction, "download", name)
 
-    result = catalog.download(params["source_id"], progress)
+    result = catalog.download(params["source_id"], progress, params.get("limit"),
+                              params.get("language", ""))
     context.log(f"Downloaded {params['source_id']} ({result['license']})")
     return result
 

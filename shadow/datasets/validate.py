@@ -14,15 +14,17 @@ from pathlib import Path
 import numpy as np
 import soundfile as sf
 
-from shadow import media
+from shadow import config, media
 from shadow.datasets import store
 from shadow.evaluation import translation_checks
 from shadow.text import chinese, khmer
 
 ERRORS = {"missing_zh", "missing_km", "missing_text", "missing_audio", "missing_source", "missing_license",
-          "missing_consent", "missing_speaker", "audio_unreadable", "audio_empty", "not_chinese", "not_khmer"}
+          "missing_consent", "missing_speaker", "audio_unreadable", "audio_empty", "not_chinese", "not_khmer",
+          "unsupported_language"}
 # Khmer orthographic clusters per Chinese character; far outside this usually means misaligned pairs.
 LENGTH_RATIO = (0.5, 6.0)
+MIN_KHMER = 0.2  # below this share of Khmer letters the text is in another language
 MIN_SECONDS, MAX_SECONDS, MIN_RATE = 0.5, 20.0, 16_000
 
 
@@ -76,10 +78,16 @@ def check_record(item: dict, kind: str, root: Path) -> dict:
         if not item[key].strip():
             issues.append(f"missing_{key}")
     text = item["km"].strip()
-    if text and khmer.khmer_ratio(text) < 0.6:
-        issues.append("not_khmer")
-    if kind == "voice":
-        issues += [f"missing_{k}" for k in ("consent", "speaker") if not item[k].strip()]
+    if text and (share := khmer.khmer_ratio(text)) < 0.6:
+        if kind == "asr":
+            if not chinese.cjk_count(text):
+                issues.append("unsupported_language")
+        else:
+            # Real Khmer news lines full of Latin names fall below 0.6, so those are only flagged.
+            issues.append("not_khmer" if share < MIN_KHMER else "much_non_khmer")
+    if kind != "translation":
+        if kind == "voice":
+            issues += [f"missing_{k}" for k in ("consent", "speaker") if not item[k].strip()]
         if not text:
             issues.append("missing_text")
         if item["audio"]:
@@ -97,7 +105,7 @@ def check_record(item: dict, kind: str, root: Path) -> dict:
             # Very short lines ("好" -> a polite phrase) swing widely, so only judge longer ones.
             if chinese.cjk_count(zh) >= 4 and not LENGTH_RATIO[0] <= ratio <= LENGTH_RATIO[1]:
                 issues.append("length_ratio")
-            issues += [flag for flag in translation_checks.check(zh, text) if flag not in issues and flag != "missing"]
+            issues += [flag for flag in translation_checks.check(zh, text) if flag not in issues and flag not in ("missing", "not_khmer")]  # judged above
     if any(i.startswith("near_duplicate") for i in item["issues"]):
         issues += [i for i in item["issues"] if i.startswith("near_duplicate")]
     errors = sum(i in ERRORS for i in issues)
@@ -184,7 +192,8 @@ def find_duplicates(name: str, threshold: float = 0.8, check=lambda: None) -> di
 def clean_record(item: dict, kind: str) -> dict:
     """Unicode and punctuation normalization; returns only the changed fields."""
     changes = {}
-    km = khmer.normalize(item["km"])
+    # A Chinese ASR transcript is left as published: rewriting it would change the reference.
+    km = item["km"] if kind == "asr" and chinese.cjk_count(item["km"]) else khmer.normalize(item["km"])
     zh = chinese.normalize(item["zh"]) if kind == "translation" and item["zh"].strip() else item["zh"]
     if km != item["km"]:
         changes["km"] = km
@@ -196,8 +205,4 @@ def clean_record(item: dict, kind: str) -> dict:
 
 
 def file_sha(path: Path) -> str:
-    digest = hashlib.sha256()
-    with path.open("rb") as handle:
-        for block in iter(lambda: handle.read(1 << 20), b""):
-            digest.update(block)
-    return digest.hexdigest()
+    return config.sha256_file(path)

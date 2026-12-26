@@ -1,0 +1,17 @@
+# LoRA on M2M100 418M. 6 GB GPU. The first method to try.
+name: zh-km-lora
+method: lora
+base_model: mt-m2m100-418m-base
+dataset: zh-km/v1
+epochs: 3
+max_source_length: 128
+max_target_length: 128
+precision: auto
+save_steps: 200
+eval_samples: 200
+batch_size: 4
+gradient_accumulation: 8
+learning_rate: 1.0e-4
+lora_r: 16
+lora_alpha: 32
+register_as: mt-zh-km-lora

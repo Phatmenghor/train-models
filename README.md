@@ -10,11 +10,12 @@ what is not, and which models may not be used commercially.
 Needs Docker Desktop (WSL2). The desktop window also needs Python 3.11+ on the host.
 
 ```powershell
-.\scripts\shadow.ps1 setup
-.\scripts\shadow.ps1 start
+.\scripts\shadow.ps1 setup          # add -Gpu for NVIDIA CUDA 12.6 worker
+.\scripts\shadow.ps1 start          # add -Gpu for NVIDIA GPU profile
 .\scripts\shadow.ps1 health
+.\scripts\shadow.ps1 gpu-check      # verify PyTorch CUDA computation in Docker
 .\scripts\shadow.ps1 cli models download asr-whisper-small mt-nllb-600m tts-mms-khm spk-diarization sep-spleeter
-.\scripts\shadow.ps1 ui
+.\scripts\shadow.ps1 ui             # Shadow Translator-styled PySide6 dark desktop console
 ```
 
 Linux/macOS: the same commands with `scripts/shadow.sh`. On an NVIDIA Linux or WSL2 host add

@@ -42,11 +42,13 @@ def probe(path: Path) -> dict:
         "duration": float(raw.get("format", {}).get("duration", 0) or 0),
         "size_bytes": path.stat().st_size,
         "video": [{"index": s["index"], "codec": s.get("codec_name"), "width": s.get("width"),
-                   "height": s.get("height")} for s in streams
+                   "height": s.get("height"), "duration": s.get("duration"),
+                   "start_time": s.get("start_time")} for s in streams
                   if s.get("codec_type") == "video" and not s.get("disposition", {}).get("attached_pic")],
         "audio": [{"index": s["index"], "codec": s.get("codec_name"), "channels": s.get("channels", 0),
                    "layout": s.get("channel_layout", ""), "language": s.get("tags", {}).get("language", ""),
-                   "title": s.get("tags", {}).get("title", "")} for s in streams if s.get("codec_type") == "audio"],
+                   "title": s.get("tags", {}).get("title", ""), "duration": s.get("duration"),
+                   "start_time": s.get("start_time")} for s in streams if s.get("codec_type") == "audio"],
         "subtitles": [{"index": s["index"], "codec": s.get("codec_name"),
                        "language": s.get("tags", {}).get("language", "")}
                       for s in streams if s.get("codec_type") == "subtitle"],
@@ -60,7 +62,8 @@ def probe(path: Path) -> dict:
 
 def check_integrity(path: Path) -> list[str]:
     """Decode the whole file and return decoder errors (empty list: clean)."""
-    result = subprocess.run(["ffmpeg", "-nostdin", "-v", "error", "-i", str(path), "-f", "null", "-"],
+    result = subprocess.run(["ffmpeg", "-nostdin", "-v", "error", "-protocol_whitelist", "file,pipe,crypto,data",
+                             "-i", str(path), "-map", "0:v?", "-map", "0:a?", "-f", "null", "-"],
                             capture_output=True, text=True, errors="replace")
     errors = [line for line in result.stderr.splitlines() if line.strip()]
     if result.returncode and not errors:
@@ -79,7 +82,9 @@ def choose_tracks(info: dict) -> dict:
 
 
 def extract_audio(source: Path, target: Path, stream: int, rate: int, channels: int) -> Path:
-    ffmpeg("-i", str(source), "-map", f"0:{stream}", "-vn", "-ac", str(channels), "-ar", str(rate),
+    # WAV has no packet timestamps. Preserve initial delays and discontinuities as PCM silence.
+    ffmpeg("-i", str(source), "-map", f"0:{stream}", "-vn", "-af", "aresample=async=1:first_pts=0",
+           "-ac", str(channels), "-ar", str(rate),
            "-c:a", "pcm_s16le", str(target))
     return target
 
@@ -88,7 +93,8 @@ def extract_surround_background(source: Path, target: Path, stream: int) -> Path
     """Downmix 5.1+ without the centre channel, where film dialogue is normally mixed."""
     ffmpeg("-i", str(source), "-map", f"0:{stream}", "-af",
            # aformat first: 5.1(side) and 7.1 name their surrounds differently from 5.1(back).
-           "aformat=channel_layouts=5.1,pan=stereo|FL=FL+0.7*BL+0.5*LFE|FR=FR+0.7*BR+0.5*LFE", "-ar", str(MIX_RATE),
+           "aresample=async=1:first_pts=0,aformat=channel_layouts=5.1,"
+           "pan=stereo|FL=FL+0.7*BL+0.5*LFE|FR=FR+0.7*BR+0.5*LFE", "-ar", str(MIX_RATE),
            "-c:a", "pcm_s16le", str(target))
     return target
 
@@ -100,21 +106,15 @@ def extract_subtitle(source: Path, target: Path, stream: int) -> Path:
 
 def detect_scenes(source: Path, threshold: float = 0.35) -> list[float]:
     """Scene-change times in seconds (first scene starts at 0)."""
-    result = run(["ffmpeg", "-nostdin", "-hide_banner", "-i", str(source), "-an", "-sn", "-vf",
-                  f"scale=320:-2,select='gt(scene,{threshold})',showinfo", "-f", "null", "-"])
+    result = ffmpeg("-i", str(source), "-an", "-sn", "-vf",
+                    f"scale=320:-2,select='gt(scene,{threshold})',showinfo", "-f", "null", "-")
     return [0.0] + [float(t) for t in re.findall(r"pts_time:([\d.]+)", result.stderr)]
-
-
-def detect_silence(audio: Path, noise_db: float = -38, min_seconds: float = 0.6) -> list[tuple[float, float]]:
-    result = run(["ffmpeg", "-nostdin", "-hide_banner", "-i", str(audio), "-af",
-                  f"silencedetect=noise={noise_db}dB:d={min_seconds}", "-f", "null", "-"])
-    starts = [float(v) for v in re.findall(r"silence_start: (-?[\d.]+)", result.stderr)]
-    ends = [float(v) for v in re.findall(r"silence_end: ([\d.]+)", result.stderr)]
-    return list(zip(starts, ends))
 
 
 def atempo_chain(factor: float) -> str:
     """atempo only accepts 0.5-2.0 per instance, so chain them for larger changes."""
+    if not np.isfinite(factor) or factor <= 0:
+        raise ValueError("Tempo must be positive and finite")
     parts = []
     while factor > 2.0:
         parts.append("atempo=2.0")
@@ -144,7 +144,7 @@ def shape_speech(source: Path, target: Path, *, speed: float = 1.0, semitones: f
 
 def place_clips(target: Path, clips: list[tuple[float, Path]], duration: float, rate: int = MIX_RATE) -> Path:
     """Write each clip at its start time into a silent mono track, one clip in memory at a time."""
-    total = int(duration * rate) + 1
+    total = round(duration * rate)
     with sf.SoundFile(target, "w", rate, 1, "PCM_16") as out:
         block = np.zeros(rate * 10, dtype="int16")
         for offset in range(0, total, len(block)):
@@ -165,7 +165,9 @@ def place_clips(target: Path, clips: list[tuple[float, Path]], duration: float, 
             out.seek(position)
             existing = out.read(len(data), dtype="float32")
             out.seek(position)
-            out.write(np.clip(existing + data[: len(existing)], -1.0, 1.0))
+            mixed = existing + data[: len(existing)]
+            peak = float(np.max(np.abs(mixed)))
+            out.write(mixed / max(1.0, peak / 0.97))
     return target
 
 
@@ -175,11 +177,13 @@ def mix(dialogue: Path, background: Path, target: Path, *, duck: bool, loudness:
         graph = ("[0:a]aformat=channel_layouts=stereo,asplit=2[voice][key];"
                  "[1:a]aformat=channel_layouts=stereo,volume=0.6[bed];"
                  "[bed][key]sidechaincompress=threshold=0.015:ratio=20:attack=15:release=250:level_sc=3[ducked];"
-                 "[ducked][voice]amix=inputs=2:duration=first:normalize=0[mixed];")
+                 "[ducked][voice]amix=inputs=2:duration=longest:normalize=0[mixed];")
     else:
         graph = ("[0:a]aformat=channel_layouts=stereo[voice];[1:a]aformat=channel_layouts=stereo[bed];"
-                 "[bed][voice]amix=inputs=2:duration=first:normalize=0[mixed];")
-    graph += f"[mixed]loudnorm=I={loudness}:TP=-1.5:LRA=11,alimiter=limit=0.95[out]"
+                 "[bed][voice]amix=inputs=2:duration=longest:normalize=0[mixed];")
+    # A short soundtrack (or a separator dropping tail samples) must never truncate the dub.
+    seconds = sf.info(str(dialogue)).duration
+    graph += f"[mixed]atrim=duration={seconds:.6f},loudnorm=I={loudness}:TP=-1.5:LRA=11,alimiter=limit=0.95[out]"
     ffmpeg("-i", str(dialogue), "-i", str(background), "-filter_complex", graph, "-map", "[out]",
            "-ar", str(MIX_RATE), "-c:a", "pcm_s16le", str(target))
     return target

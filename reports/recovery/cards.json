@@ -1,0 +1,110 @@
+{
+  "asr-whisper-base": {
+    "url": "https://huggingface.co/Systran/faster-whisper-base",
+    "license": "mit",
+    "visible": true,
+    "khmer": false
+  },
+  "asr-whisper-small": {
+    "url": "https://huggingface.co/Systran/faster-whisper-small",
+    "license": "mit",
+    "visible": true,
+    "khmer": false
+  },
+  "asr-whisper-medium": {
+    "url": "https://huggingface.co/Systran/faster-whisper-medium",
+    "license": "mit",
+    "visible": true,
+    "khmer": false
+  },
+  "asr-whisper-large-v3": {
+    "url": "https://huggingface.co/Systran/faster-whisper-large-v3",
+    "license": null,
+    "visible": false,
+    "khmer": false
+  },
+  "asr-whisper-large-v3-turbo": {
+    "url": "https://huggingface.co/deepdml/faster-whisper-large-v3-turbo-ct2",
+    "license": "mit",
+    "visible": true,
+    "khmer": false
+  },
+  "mt-m2m100-418m": {
+    "url": "https://huggingface.co/michaelfeil/ct2fast-m2m100_418M",
+    "license": "mit",
+    "visible": true,
+    "khmer": true
+  },
+  "mt-nllb-600m": {
+    "url": "https://huggingface.co/JustFrederik/nllb-200-distilled-600M-ct2-int8",
+    "license": "cc-by-nc-4.0",
+    "visible": true,
+    "khmer": false
+  },
+  "mt-m2m100-418m-base": {
+    "url": "https://huggingface.co/facebook/m2m100_418M",
+    "license": "mit",
+    "visible": true,
+    "khmer": true
+  },
+  "mt-nllb-600m-base": {
+    "url": "https://huggingface.co/facebook/nllb-200-distilled-600M",
+    "license": "cc-by-nc-4.0",
+    "visible": true,
+    "khmer": false
+  },
+  "mt-hymt2-1.8b-gguf": {
+    "url": "https://huggingface.co/tencent/Hy-MT2-1.8B-GGUF",
+    "license": "apache-2.0",
+    "visible": true,
+    "khmer": false
+  },
+  "tts-mms-khm": {
+    "url": "https://huggingface.co/facebook/mms-tts-khm",
+    "license": "cc-by-nc-4.0",
+    "visible": true,
+    "khmer": true
+  },
+  "mt-nllb-1.3b-base": {
+    "url": "https://huggingface.co/facebook/nllb-200-distilled-1.3B",
+    "license": "cc-by-nc-4.0",
+    "visible": true,
+    "khmer": false
+  },
+  "tts-khm-female-vits": {
+    "url": "https://huggingface.co/sengtha/khmer-tts-female-v2",
+    "license": "cc-by-sa-4.0",
+    "visible": true,
+    "khmer": true
+  },
+  "asr-whisper-small-base": {
+    "url": "https://huggingface.co/openai/whisper-small",
+    "license": "apache-2.0",
+    "visible": true,
+    "khmer": false
+  },
+  "tts-khm-male-vits": {
+    "url": "https://huggingface.co/sengtha/khmer-tts-male-v2",
+    "license": null,
+    "visible": false,
+    "khmer": true
+  },
+  "tts-khm-multispeaker-vits": {
+    "url": "https://huggingface.co/Lykheang/khmer_vits_tts_v1",
+    "license": "cc-by-sa-4.0",
+    "visible": true,
+    "khmer": true
+  },
+  "tts-khm-voxpocket": {
+    "url": "https://huggingface.co/muyleanging/VoxPocket-TTS-Khmer",
+    "license": "apache-2.0",
+    "visible": true,
+    "khmer": true
+  },
+  "tts-khm-voxcpm2": {
+    "url": "https://huggingface.co/openbmb/VoxCPM2",
+    "license": "apache-2.0",
+    "visible": true,
+    "khmer": true
+  }
+}

@@ -2,16 +2,40 @@
 from __future__ import annotations
 
 import gc
+import os
 import time
 
 import psutil
 
 
+def resolve_device(requested: str = "auto") -> str:
+    """`auto` follows SHADOW_DEVICE, then uses the GPU when CTranslate2 and the driver can see one."""
+    if requested == "auto":
+        requested = os.environ.get("SHADOW_DEVICE") or "auto"
+    if requested not in ("auto", "cpu", "cuda"):
+        raise ValueError(f"Device must be auto, cpu or cuda, not {requested!r}")
+    if requested == "cpu":
+        return "cpu"
+    try:
+        import torch
+
+        available = torch.cuda.is_available()
+    except ImportError:
+        available = False
+    if requested == "cuda" and not available:
+        raise RuntimeError("SHADOW_DEVICE=cuda but no CUDA GPU is visible to this process")
+    return "cuda" if available else "cpu"
+
+
 class Component:
-    def __init__(self, model_id: str, device: str = "cpu", threads: int = 4, compute_type: str = "int8"):
+    gpu_capable = True  # False: the installed runtime has no CUDA build
+
+    def __init__(self, model_id: str, device: str = "auto", threads: int = 4, compute_type: str = "int8"):
         self.model_id = model_id
-        self.device = device
+        self.device = resolve_device(device) if self.gpu_capable else "cpu"
         self.threads = threads
+        if self.device == "cuda" and compute_type == "int8":
+            compute_type = os.environ.get("SHADOW_GPU_COMPUTE") or "int8_float16"
         self.compute_type = compute_type
         self.load_seconds: float | None = None
         self._model = None

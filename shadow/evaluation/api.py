@@ -4,8 +4,8 @@ from __future__ import annotations
 from fastapi import APIRouter
 from pydantic import BaseModel
 
-from shadow import registry
-from shadow.evaluation import report
+from shadow import config, registry
+from shadow.evaluation import report, sheets
 
 router = APIRouter(prefix="/evaluation")
 
@@ -34,6 +34,28 @@ def get_report(report_id: str):
 @router.post("/reports/{report_id}/ratings")
 def add_ratings(report_id: str, ratings: Ratings):
     return report.rate(report_id, ratings.reviewer, ratings.scores, ratings.comment)
+
+
+class SheetRequest(BaseModel):
+    limit: int = 50
+    seed: int = 13
+    show_reference: bool = False
+
+
+class SheetUpload(BaseModel):
+    reviewer: str
+    path: str
+
+
+@router.post("/reports/{report_id}/sheet")
+def export_sheet(report_id: str, request: SheetRequest):
+    path = sheets.export(report_id, **request.model_dump())
+    return {"path": path.relative_to(config.DATA).as_posix()}
+
+
+@router.post("/reports/{report_id}/sheet/ratings")
+def import_sheet(report_id: str, upload: SheetUpload):
+    return sheets.import_ratings(report_id, upload.reviewer, config.safe_path(upload.path))
 
 
 @router.post("/reports/{report_id}/approve")

@@ -18,6 +18,8 @@ if "torch" not in missing:
         properties = torch.cuda.get_device_properties(0)
         report["gpu"] = properties.name
         report["vram_gb"] = round(properties.total_memory / 2**30, 1)
-        report["bf16"] = torch.cuda.is_bf16_supported()
+        report["compute_capability"] = f"{properties.major}.{properties.minor}"
+        # is_bf16_supported() also counts emulation; native bf16 starts at 8.0.
+        report["native_bf16"] = properties.major >= 8
 print(json.dumps(report, indent=2))
 sys.exit(0 if report["cuda"] and not missing else 1)

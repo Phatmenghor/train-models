@@ -4,7 +4,6 @@
 ARG TORCH_INDEX=https://download.pytorch.org/whl/cpu
 
 FROM python:3.12-slim-bookworm AS base
-ARG TORCH_INDEX
 ENV PYTHONDONTWRITEBYTECODE=1 PYTHONUNBUFFERED=1 PIP_NO_CACHE_DIR=0 PIP_DISABLE_PIP_VERSION_CHECK=1 \
     SHADOW_DATA=/data HF_HOME=/data/cache/huggingface HF_HUB_DISABLE_TELEMETRY=1 \
     MALLOC_TRIM_THRESHOLD_=100000
@@ -13,6 +12,8 @@ ARG APT_MIRROR=
 RUN if [ -n "$APT_MIRROR" ]; then sed -i "s#http://deb.debian.org#$APT_MIRROR#g" /etc/apt/sources.list.d/debian.sources; fi \
     && apt-get update && apt-get install -y --no-install-recommends ffmpeg fonts-khmeros libgomp1 \
     && rm -rf /var/lib/apt/lists/*
+# Declared after the apt layer so CPU and GPU images share it.
+ARG TORCH_INDEX
 WORKDIR /app
 COPY docker/pip-retry /usr/local/bin/pip-retry
 RUN sed -i 's/\r$//' /usr/local/bin/pip-retry && chmod 755 /usr/local/bin/pip-retry
@@ -35,9 +36,16 @@ USER studio
 CMD ["python", "-m", "uvicorn", "shadow.api:app", "--host", "0.0.0.0", "--port", "8600"]
 
 FROM base AS training-deps
+ARG TORCH_INDEX
 COPY requirements/train.txt /app/requirements/
 RUN --mount=type=cache,target=/root/.cache/pip \
     pip-retry -r requirements/train.txt $(test -f requirements/constraints.txt && echo "-c requirements/constraints.txt")
+# QLoRA needs bitsandbytes, which is only useful in a CUDA build.
+COPY requirements/train-gpu.txt /app/requirements/
+RUN --mount=type=cache,target=/root/.cache/pip \
+    case "$TORCH_INDEX" in *cu1*) pip-retry -r requirements/train-gpu.txt ;; esac
+# CTranslate2 loads cuBLAS and cuDNN from the wheels torch installed (absent in CPU images).
+ENV LD_LIBRARY_PATH=/usr/local/lib/python3.12/site-packages/nvidia/cublas/lib:/usr/local/lib/python3.12/site-packages/nvidia/cudnn/lib
 
 FROM training-deps AS training
 COPY --chown=studio:studio shadow /app/shadow

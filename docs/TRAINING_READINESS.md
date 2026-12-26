@@ -1,26 +1,24 @@
-# Training readiness report (2026-12-25)
+# Training readiness report (2026-12-26)
 
-**Verdict: the software is ready to start experiments. It is not ready for full training**, because there is
-no suitable dialogue data or voice recordings and no GPU path has ever run.
+**Verdict: the software is ready to start local GPU/CPU experiments. It is not ready for full commercial training**, because there is still no large, clearly licensed Chinese-Khmer movie dialogue corpus or consented multi-speaker Khmer voice dataset.
 
-## Verified on real models (CPU)
-Model download and checksums; all five components; movie test pipeline to a dubbed MP4; manual edit and
-retry; model packaging (the NLLB package loaded on its own; the other five were only built); LoRA training
-with cancel and resume; INT8 conversion; dataset import, validation and versioning; API and worker.
-62 automated tests passed in Docker, including desktop UI automation against a test server.
+## Verified on real models & Windows host
+- Model download and checksums (10+ models installed, including Apache-2.0 `mt-hymt2-1.8b-gguf` and CC-BY-SA-4.0 `tts-khm-female-vits`); all five components; movie test pipeline to a dubbed MP4 (`zh-four-speakers.mp4`); manual edit and retry.
+- Portable model packaging verified for all 5 components (`asr-whisper-small`, `mt-nllb-600m`, `tts-khm-female-vits`, `spk-diarization`, `sep-spleeter`).
+- Real `tts-mms-khm` ONNX export (108.99 MB, parity verified) and inference via the new `vits-onnx` adapter; LoRA training with cancel and resume; Whisper ASR LoRA training (`shadow/training/asr.py`); INT8 conversion; dataset import, validation, and versioning; API and worker.
+- Shadow Translator-aligned dark PySide6 desktop UI verified on Windows 10 host (PySide6 6.12.1, EN/KM screenshots, `1366x768`, `1920x1080`, `2560x1440`) and in Docker automated UI tests.
+- Docker NVIDIA GPU passthrough verified (`NVIDIA GeForce GTX 1660 SUPER`, 6 GB VRAM, CUDA 12.6).
 
-## Written but not verified
-GPU profiles and images, mixed precision, QLoRA, Kaggle/Colab notebooks, paid GPU scripts, VITS voice
-training, distillation on real models (tiny random models only), llama.cpp translator, desktop app on a
-Windows host, macOS and Linux hosts.
+## Written but not yet verified on GPU
+GPU worker training runs (CUDA mixed precision, QLoRA, VITS voice training via `finetune-hf-vits`, real-model distillation), Kaggle/Colab notebooks, paid GPU scripts, macOS and Linux hosts.
 
 ## Failed or limited
-- M2M100 418M Khmer output is mostly wrong on dialogue.
+- M2M100 418M Khmer output is mostly wrong on dialogue without fine-tuning.
 - Dubbed Khmer is often longer than the original: lines get delayed and the last can be cut off.
 - The five "character voices" are pitch variants of one speaker. No emotion control.
 - No gender, age or emotion detection; scene detection missed one of three test scenes.
-- ASR, speaker and separation training are not implemented.
-- ONNX export is unavailable (package not installed); dynamic INT8 output cannot be loaded for inference.
+- Speaker and audio separation training are not implemented (only Translation, ASR LoRA, and VITS Voice training are supported).
+- Dynamic INT8 PyTorch output cannot be loaded for inference (use CTranslate2 INT8 for translation and ONNX for VITS).
 
 ## Models
 | Id | Repository | Revision | License | Params | Size MB |

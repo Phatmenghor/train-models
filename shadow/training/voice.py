@@ -12,6 +12,7 @@ import hashlib
 import json
 import os
 import shutil
+import signal
 import subprocess
 import sys
 import time
@@ -19,13 +20,14 @@ from pathlib import Path
 
 from shadow import config, registry
 from shadow.training import data
-from shadow.training.config import TrainConfig
+from shadow.training.config import TrainConfig, recommend_batch_size, resolve_precision
 
 RECIPE_URL = "https://github.com/ylacombe/finetune-hf-vits"
 RECIPE_COMMIT = "6f3f51f4d667f5c3eef89484d151ffd39d2c2b89"
 
 
-def prepare_dataset(dataset: Path, destination: Path, speaker: str | None = None) -> dict:
+def prepare_dataset(dataset: Path, destination: Path, speaker: str | None = None,
+                    max_seconds: float = 20.0) -> dict:
     """Turn voice JSONL splits into an `audiofolder` dataset. Refuses clips without consent and license."""
     import soundfile
 
@@ -36,7 +38,8 @@ def prepare_dataset(dataset: Path, destination: Path, speaker: str | None = None
             raise ValueError(f"The voice model has one speaker; choose `speaker` from {speakers}")
         speaker = speakers[0]
     # Copied clips are reused on resume, so refuse to continue if the dataset changed underneath.
-    digest = hashlib.sha256(json.dumps([speaker, splits], sort_keys=True, ensure_ascii=False).encode()).hexdigest()
+    digest = hashlib.sha256(json.dumps([speaker, max_seconds, splits], sort_keys=True,
+                                       ensure_ascii=False).encode()).hexdigest()
     marker = destination / "dataset.sha256"
     if marker.exists() and marker.read_text() != digest:
         raise ValueError("The dataset or speaker changed since this run started; use a new run name")
@@ -55,7 +58,7 @@ def prepare_dataset(dataset: Path, destination: Path, speaker: str | None = None
                     raise ValueError(f"{split}.jsonl line {number}: {key!r} is required for voice training")
             source = config.safe_path(dataset / record["audio"], roots=(dataset,))
             duration = soundfile.info(str(source)).duration
-            if not 1.0 <= duration <= 20.0:
+            if not 1.0 <= duration <= max_seconds:
                 continue
             name = f"{number:07d}{source.suffix.lower()}"
             if not (folder / name).exists():
@@ -64,7 +67,7 @@ def prepare_dataset(dataset: Path, destination: Path, speaker: str | None = None
             seconds += duration
             summary["licenses"].add(record["license"])
         if not rows:
-            raise ValueError(f"No usable {split} clips (1-20 s) for speaker {speaker!r}")
+            raise ValueError(f"No usable {split} clips (1-{max_seconds:g} s) for speaker {speaker!r}")
         with (folder / "metadata.csv").open("w", encoding="utf-8", newline="") as handle:
             writer = csv.writer(handle)
             writer.writerow(["file_name", "text"])
@@ -75,15 +78,30 @@ def prepare_dataset(dataset: Path, destination: Path, speaker: str | None = None
     return summary
 
 
+def recipe_precision(cfg: TrainConfig) -> str:
+    """The recipe only knows fp16 on or off. Off on CPU and on chips where fp16 yields NaN (GTX 16xx)."""
+    if cfg.precision != "auto":
+        return cfg.precision
+    import torch
+
+    if not torch.cuda.is_available():
+        return "fp32"
+    properties = torch.cuda.get_device_properties(0)
+    resolved = resolve_precision("auto", "cuda", (properties.name, properties.major))
+    return "fp32" if resolved == "fp32" else "fp16"
+
+
 def recipe_config(cfg: TrainConfig, checkpoint: Path, dataset: Path, output: Path) -> dict:
     """Keys follow the recipe's training_config_examples/finetune_mms.json."""
-    batch = 16 if cfg.batch_size == "auto" else cfg.batch_size
+    precision = recipe_precision(cfg)
+    batch = (recommend_batch_size("full", task="voice", precision=precision)["batch_size"]
+             if cfg.batch_size == "auto" else cfg.batch_size)
     values = {
         "project_name": cfg.name, "push_to_hub": False, "report_to": ["tensorboard"],
         "overwrite_output_dir": True, "output_dir": str(output),
         "dataset_name": str(dataset), "audio_column_name": "audio", "text_column_name": "text",
         "train_split_name": "train", "eval_split_name": "validation",
-        "max_duration_in_seconds": 20, "min_duration_in_seconds": 1.0, "max_tokens_length": 500,
+        "max_duration_in_seconds": cfg.max_clip_seconds, "min_duration_in_seconds": 1.0, "max_tokens_length": 500,
         "model_name_or_path": str(checkpoint), "preprocessing_num_workers": 2,
         "do_train": True, "do_eval": True, "num_train_epochs": cfg.epochs,
         "gradient_accumulation_steps": cfg.gradient_accumulation,
@@ -93,7 +111,7 @@ def recipe_config(cfg: TrainConfig, checkpoint: Path, dataset: Path, output: Pat
         "eval_steps": cfg.eval_steps or 50, "max_eval_samples": min(cfg.eval_samples, 25),
         "save_steps": cfg.save_steps, "save_total_limit": cfg.keep_checkpoints,
         "do_step_schedule_per_epoch": True, "weight_disc": 3, "weight_fmaps": 1, "weight_gen": 1,
-        "weight_kl": 1.5, "weight_duration": 1, "weight_mel": 35, "fp16": cfg.precision != "fp32",
+        "weight_kl": 1.5, "weight_duration": 1, "weight_mel": 35, "fp16": precision == "fp16",
         "seed": cfg.seed,
     }
     if cfg.max_steps:
@@ -119,11 +137,23 @@ def recipe_problem(recipe: Path | None) -> str | None:
     return None
 
 
+def _stop(process: subprocess.Popen) -> None:
+    """End the launcher and the training process it started, which would otherwise keep the GPU."""
+    group = hasattr(os, "killpg")
+    try:
+        os.killpg(process.pid, signal.SIGTERM) if group else process.terminate()
+        process.wait(60)
+    except subprocess.TimeoutExpired:
+        os.killpg(process.pid, signal.SIGKILL) if group else process.kill()
+    except ProcessLookupError:
+        pass
+
+
 def train_voice(cfg: TrainConfig, ctx, run: Path) -> dict:
     """base_model must be the converted checkpoint (generator + discriminator) made by the setup script."""
     run.mkdir(parents=True, exist_ok=True)
     ctx.progress(0.02, "prepare", "Preparing the voice dataset")
-    summary = prepare_dataset(data.dataset_dir(cfg.dataset), run / "data", cfg.speaker)
+    summary = prepare_dataset(data.dataset_dir(cfg.dataset), run / "data", cfg.speaker, cfg.max_clip_seconds)
     checkpoint = data.model_dir(cfg.base_model)
     output = run / "output"
     config_file = run / "recipe_config.json"
@@ -140,7 +170,8 @@ def train_voice(cfg: TrainConfig, ctx, run: Path) -> dict:
     started = time.monotonic()
     status = "completed"
     with (run / "recipe.log").open("a", encoding="utf-8") as log:
-        process = subprocess.Popen(command, cwd=recipe, env=environment, stdout=log, stderr=subprocess.STDOUT)
+        process = subprocess.Popen(command, cwd=recipe, env=environment, stdout=log, stderr=subprocess.STDOUT,
+                                   start_new_session=True)
         try:
             while process.poll() is None:
                 ctx.check()
@@ -152,11 +183,7 @@ def train_voice(cfg: TrainConfig, ctx, run: Path) -> dict:
                 time.sleep(5)
         finally:
             if process.poll() is None:
-                process.terminate()  # progress since the recipe's last save_steps checkpoint is lost
-                try:
-                    process.wait(60)
-                except subprocess.TimeoutExpired:
-                    process.kill()
+                _stop(process)  # progress since the recipe's last save_steps checkpoint is lost
     if status == "completed" and process.returncode != 0:
         tail = (run / "recipe.log").read_text(encoding="utf-8", errors="replace")[-1500:]
         raise RuntimeError(f"The VITS recipe failed (exit {process.returncode}):\n{tail}")

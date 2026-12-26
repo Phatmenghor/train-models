@@ -18,6 +18,8 @@ OVERLAP_SECONDS = 1.0
 
 
 class SherpaSeparator(Component):
+    gpu_capable = False
+
     def _load(self):
         import sherpa_onnx
 

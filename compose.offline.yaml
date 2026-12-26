@@ -1,0 +1,22 @@
+# The worker communicates through SQLite and the mounted data directory.
+services:
+  api:
+    environment:
+      SHADOW_OFFLINE: "1"
+      HF_HUB_OFFLINE: "1"
+  worker:
+    volumes:
+      - ./shadow:/app/shadow:ro
+    network_mode: none
+    environment:
+      SHADOW_OFFLINE: "1"
+      HF_HUB_OFFLINE: "1"
+      TRANSFORMERS_OFFLINE: "1"
+  worker-gpu:
+    volumes:
+      - ./shadow:/app/shadow:ro
+    network_mode: none
+    environment:
+      SHADOW_OFFLINE: "1"
+      HF_HUB_OFFLINE: "1"
+      TRANSFORMERS_OFFLINE: "1"

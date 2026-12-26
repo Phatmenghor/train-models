@@ -11,7 +11,7 @@ import soundfile as sf
 from fastapi.testclient import TestClient
 
 from shadow import config, jobs
-from shadow.datasets import catalog, importers, store, versions
+from shadow.datasets import catalog, importers, store, validate, versions
 from shadow.datasets import jobs as dataset_jobs  # noqa: F401  registers handlers
 
 ZH = ["你今天要去哪里？", "我明天回家看妈妈。", "他已经离开这个城市了。", "请把门关上好吗？", "我们没有时间了。"]
@@ -206,3 +206,118 @@ def test_api():
     assert client.post("/datasets/apiset/versions", json={}).status_code == 201
     assert client.post("/datasets/apiset/versions/v1/export", params={"format": "jsonl"}).status_code == 200
     assert client.get("/datasets/apiset/versions/..%2F..%2Fx/verify").status_code in (400, 404)
+
+
+def test_alt_zip_is_joined_by_sentence_id():
+    config.INPUTS.mkdir(parents=True, exist_ok=True)
+    with zipfile.ZipFile(config.INPUTS / "alt.zip", "w") as bundle:
+        # Orders differ between languages and SNT.7.3 has no Khmer line.
+        bundle.writestr("ALT/data_zh.txt", "SNT.9.1\t他走了\nSNT.7.2\t再见\nSNT.7.3\t没有翻译\nSNT.7.1\t你好\n")
+        bundle.writestr("ALT/data_khm.txt", "SNT.7.1\tសួស្តី\nSNT.7.2\tលាហើយ\nSNT.9.1\tគាត់ទៅហើយ\n")
+    assert run("dataset_import", dataset="alt", path="inputs/alt.zip", license="CC-BY-4.0")["imported"] == 3
+    items = store.search("alt")["items"]
+    assert [(i["zh"], i["source"]) for i in items] == [("你好", "alt-7"), ("再见", "alt-7"), ("他走了", "alt-9")]
+    assert run("dataset_import", dataset="alt1", path="inputs/alt.zip", license="x", articles=1)["imported"] == 2
+
+
+def test_holdout_keeps_test_lines_out_of_training():
+    write("held.jsonl", json.dumps({"zh": ZH[0], "km": KM[0]}, ensure_ascii=False))
+    run("dataset_import", dataset="heldout", path="inputs/held.jsonl", license="x", source="t")
+    run("dataset_validate", dataset="heldout")
+    versions.create_version("heldout", ratios=(0, 0, 1))
+    rows = [{"zh": ZH[0].rstrip("？"), "km": KM[2], "source": "a"},  # same Chinese, punctuation aside
+            {"zh": ZH[3], "km": KM[0], "source": "b"},              # same Khmer
+            {"zh": ZH[1], "km": KM[1], "source": "c"}]
+    write("cand.jsonl", "\n".join(json.dumps(r, ensure_ascii=False) for r in rows))
+    run("dataset_import", dataset="candidates", path="inputs/cand.jsonl", license="x")
+    run("dataset_validate", dataset="candidates")
+    manifest = versions.create_version("candidates", holdout=["heldout/v1"])
+    assert manifest["excluded"]["holdout"] == 2 and sum(manifest["counts"].values()) == 1
+
+
+def test_duplicate_of_a_rejected_line_is_kept():
+    line = json.dumps({"zh": ZH[0], "km": KM[0], "license": "x", "source": "s"}, ensure_ascii=False)
+    write("twice.jsonl", f"{line}\n{line}")
+    run("dataset_import", dataset="twice", path="inputs/twice.jsonl")
+    run("dataset_validate", dataset="twice")
+    store.review(store.search("twice")["items"][0]["id"], "dara", status="rejected")
+    assert sum(versions.create_version("twice")["counts"].values()) == 1
+
+
+def test_asr_dataset_needs_no_speaker():
+    folder = config.INPUTS / "asr"
+    folder.mkdir(parents=True, exist_ok=True)
+    tone = (0.3 * np.sin(2 * np.pi * 220 * np.arange(16_000) / 16_000)).astype("float32")
+    quiet = np.zeros(4_000, dtype="float32")
+    meta = []
+    for index, text in enumerate(("我们走吧。", KM[0], "hello")):
+        sf.write(folder / f"{index}.wav", np.concatenate([quiet, tone * (1 - index * 0.1), quiet]), 16_000)
+        meta.append({"audio": f"{index}.wav", "text": text, "source": f"s{index}", "license": "test-only"})
+    (folder / "metadata.jsonl").write_text("\n".join(json.dumps(m, ensure_ascii=False) for m in meta), "utf-8")
+    run("dataset_import", dataset="asr", kind="asr", path="inputs/asr")
+    assert run("dataset_validate", dataset="asr")["issues"] == {"unsupported_language": 1}
+    manifest = versions.create_version("asr", ratios=(0, 0, 1))
+    assert manifest["counts"]["test"] == 2
+    lines = (versions.version_dir("asr", "v1") / "test.jsonl").read_text("utf-8").splitlines()
+    assert {json.loads(line)["text"] for line in lines} == {"我们走吧。", KM[0]}
+
+
+def test_sample_download(monkeypatch):
+    import io
+    import tarfile
+
+    from shadow.datasets import samples
+
+    archive = io.BytesIO()
+    with tarfile.open(fileobj=archive, mode="w:gz") as tar:
+        for name in ("a.wav", "b.wav", "c.wav"):
+            info = tarfile.TarInfo(f"dev/{name}")
+            info.size = 4
+            tar.addfile(info, io.BytesIO(b"RIFF"))
+    table = "".join(f"{n}\t{name}\t文本{n}\tx\tx\t4\tMALE\n" for n, name in enumerate(("a.wav", "b.wav", "c.wav")))
+    monkeypatch.setattr(samples, "_open", lambda url, headers=None: io.BytesIO(
+        table.encode() if url.endswith(".tsv") else archive.getvalue()))
+    spec = {"reader": "fleurs", "license": "CC-BY-4.0", "base": "https://example.org", "revision": "r",
+            "split": "dev", "languages": ["cmn_hans_cn"]}
+    result = samples.fetch(spec, config.INPUTS / "sampled", 2, "cmn_hans_cn")
+    rows = list(importers.rows(result["folder"] / "metadata.jsonl"))
+    assert result["clips"] == 2 and [r["audio"] for r in rows] == ["a.wav", "b.wav"]
+    assert rows[0]["text"] == "文本0" and (result["folder"] / "wavs" / "b.wav").is_file()
+    for bad in ({"limit": 0, "language": "cmn_hans_cn"}, {"limit": 1, "language": "xx"}):
+        with pytest.raises(ValueError):
+            samples.fetch(spec, config.INPUTS / "sampled", **bad)
+    with pytest.raises(ValueError, match="cannot be sampled"):
+        catalog.download("alt-parallel", limit=3)
+
+
+def test_khmer_with_latin_names_is_flagged_not_dropped(tmp_path):
+    item = {"zh": "他在球场。", "km": "លោក Alasdair Lamont មកពីទូរទស្សន៍ BBC ស្កុតឡេននៅឯសង្វៀន Tony Macaroni Arena", "source": "s", "license": "x",
+            "issues": []}
+    assert "much_non_khmer" in validate.check_record(item, "translation", tmp_path)["issues"]
+    assert not validate.blocking(validate.check_record(item, "translation", tmp_path) | {})
+    assert "not_khmer" in validate.check_record({**item, "km": "Dundee Stars Belfast"}, "translation",
+                                                tmp_path)["issues"]
+
+
+def test_commercial_review_is_explicit_and_version_bound():
+    from shadow.datasets import rights
+    name = "rights-example"
+    write("rights-example.jsonl", "\n".join(json.dumps(
+        {"zh": z, "km": k, "source": f"sample{i}", "license": "CC-BY-4.0"})
+        for i, (z, k) in enumerate(zip(ZH, KM))))
+    run("dataset_import", dataset=name, path="inputs/rights-example.jsonl")
+    run("dataset_validate", dataset=name)
+    versions.create_version(name)
+    declaration = rights.Attestation(reviewer="test", evidence="test-only fixture", commercial_training=True,
+                                     dialogue_zh_km=True)
+    with pytest.raises(ValueError, match="reviewed-only"):
+        rights.record(name, "v1", declaration)
+    for row in store.search(name)["items"]:
+        store.review(row["id"], "test", status="approved")
+    versions.create_version(name, require_review=True)
+    assert not rights.summary(name)["commercial_use"]
+    assert rights.record(name, "v2", declaration)["commercial_use"]
+    assert not rights.record(name, "v2", declaration.model_copy(update={"commercial_training": False}))["commercial_use"]
+    rights.record(name, "v2", declaration)
+    versions.create_version(name, require_review=True)
+    assert not rights.summary(name)["commercial_use"]

@@ -1,0 +1,17 @@
+# Khmer VITS through the external recipe (scripts/gpu/setup_vits_recipe.sh first). 6 GB GPU.
+# On GTX 16xx precision auto trains in fp32. Output is CC BY-NC 4.0. Not verified end to end.
+name: km-voice
+task: voice
+method: full
+base_model: models/mms-tts-khm-train
+dataset: km-voice/v1
+epochs: 100
+batch_size: 2
+gradient_accumulation: 1
+max_clip_seconds: 10
+learning_rate: 2.0e-5
+precision: auto
+save_steps: 200
+eval_steps: 200
+eval_samples: 10
+register_as: tts-km-finetuned

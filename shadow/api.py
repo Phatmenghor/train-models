@@ -6,6 +6,7 @@ import importlib
 import logging
 import os
 import re
+import time
 
 from fastapi import FastAPI, HTTPException, Request, UploadFile
 from fastapi.responses import FileResponse, JSONResponse
@@ -54,19 +55,27 @@ async def conflict(_: Request, error: RuntimeError):
 @app.get("/health")
 def health():
     jobs.list_jobs(limit=1)
-    return {"status": "ok", "worker_alive": jobs.worker_alive()}
+    return {
+        "status": "ok",
+        "worker_alive": jobs.worker_alive(),
+        "offline": config.is_offline(),
+        "offline_inference": config.is_offline_inference(),
+    }
 
 
 @app.get("/hardware")
 def get_hardware():
-    info = hardware.detect()
+    info = hardware.from_worker("hardware") or hardware.detect()
     return {"hardware": info, "recommended": hardware.recommend(info),
-            "profiles": {name: profile.to_dict() for name, profile in config.PROFILES.items()}}
+            "profiles": {name: profile.to_dict() for name, profile in config.PROFILES.items()},
+            "storage": hardware.recent_storage(int(time.monotonic() // 60))}
 
 
 @app.get("/usage")
 def get_usage():
-    return hardware.usage()
+    data = dict(hardware.from_worker("usage") or hardware.usage())
+    data.setdefault("storage", hardware.storage_usage())
+    return data
 
 
 class JobRequest(BaseModel):

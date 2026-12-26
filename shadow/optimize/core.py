@@ -10,6 +10,7 @@ from pathlib import Path
 
 from shadow.components import ADAPTERS
 from shadow import config, registry
+from shadow.text import khmer
 from shadow.training import data
 
 CT2 = {"ct2_int8": "int8", "ct2_int8_float16": "int8_float16", "ct2_float16": "float16"}
@@ -29,6 +30,9 @@ def check_operation(operation: str, model_type: str) -> None:
         raise ValueError(UNSUPPORTED[operation])
     if operation not in OPERATIONS:
         raise ValueError(f"Unknown operation {operation!r}. Choose one of {', '.join(OPERATIONS)}.")
+    if model_type not in ("m2m_100", "vits"):
+        raise ValueError(f"Optimisation supports M2M100, NLLB and VITS, not {model_type!r}. Whisper fine-tunes "
+                         "are converted to CTranslate2 by ASR training itself.")
     if operation in CT2 and model_type != "m2m_100":
         raise ValueError("CTranslate2 conversion here supports the M2M100/NLLB translation models only")
     if operation == "onnx" and model_type != "vits":
@@ -160,8 +164,10 @@ def optimize(params: dict, ctx) -> dict:
     if references:
         from sacrebleu.metrics import CHRF
 
+        norm_refs = [khmer.normalize(t) for t in references]
         for side in (before, after):
-            side["chrf"] = round(CHRF().corpus_score(side["outputs"], [references]).score, 3)
+            norm_outs = [khmer.normalize(t) for t in side["outputs"]]
+            side["chrf"] = round(CHRF().corpus_score(norm_outs, [norm_refs]).score, 3)
         report["samples"] = len(references)
         drop = before["chrf"] - after["chrf"]
         floor = params.get("min_chrf")
@@ -187,6 +193,8 @@ def optimize(params: dict, ctx) -> dict:
                    else "vits-dynamic-int8" if voice and operation == "dynamic_int8"
                    else "translation-dynamic-int8" if operation == "dynamic_int8"
                    else "vits" if voice else "hf-translation")
+        if operation == "onnx":
+            meta = {**meta, "format": "ONNX", "model_files": {"onnx": "model.onnx"}}
         if not voice:
             from shadow.components.translate import load_tokenizer
             from shadow.training.adapters import set_languages

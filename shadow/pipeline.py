@@ -6,15 +6,18 @@ skips stages that finished with the same parameters; `from_stage` and `segment_i
 """
 from __future__ import annotations
 
+import gc
 import hashlib
 import json
 import shutil
 import time
+from contextlib import ExitStack
 from pathlib import Path
 
+import numpy as np
 import soundfile as sf
 
-from shadow import config, jobs, media, subtitles
+from shadow import config, jobs, media, registry, subtitles
 from shadow.components import create
 from shadow.components.base import rss_mb
 from shadow.evaluation import translation_checks as checks
@@ -30,8 +33,91 @@ MODE_STAGES = {
     "full": STAGES,
 }
 MAX_SPEEDUP = 1.35
+MAX_BOUNDARY_SPEEDUP = 1.45
+MAX_BOUNDARY_SHIFT = 0.35
+MAX_GAP_ADVANCE = 1.5
+DUAL_VOICES = ("tts-khm-female-vits", "tts-khm-male-vits")
+TRAILING_SILENCE_MIN_SECONDS = 0.08
+TRAILING_SILENCE_DBFS = -45.0
+HEAVY_AI_STAGES = frozenset({"separate", "transcribe", "speakers", "translate", "synthesize"})
 RETRY_SETTINGS = ({"num_beams": 4, "no_repeat_ngram_size": 3},
                   {"num_beams": 6, "no_repeat_ngram_size": 2, "repetition_penalty": 1.3})
+
+
+def _release_memory() -> None:
+    """Run garbage collection and release cached CUDA VRAM between heavy AI stages."""
+    gc.collect()
+    try:
+        import torch
+
+        if torch.cuda.is_available():
+            torch.cuda.empty_cache()
+    except ImportError:
+        pass
+
+
+def _model_revision(model_id: str | None) -> str | None:
+    if not model_id:
+        return None
+    try:
+        return registry.get(model_id)["revision"]
+    except registry.ModelNotInstalled:
+        return None
+
+
+def _voice_models(run: "Run") -> tuple[str, ...]:
+    overrides = run.params.get("speaker_models", {})
+    if not isinstance(overrides, dict) or any(not isinstance(v, str) or not v for v in overrides.values()):
+        raise ValueError("speaker_models must map speaker IDs to voice model IDs")
+    defaults = DUAL_VOICES if run.params.get("dual_voice") else (run.models["voice"],)
+    return tuple(dict.fromkeys((*defaults, *overrides.values())))
+
+
+def _voice_for(run: "Run", speaker: str) -> str:
+    """Stable casting by cluster ID. Cluster numbers provide no evidence of gender."""
+    override = run.params.get("speaker_models", {}).get(speaker)
+    if override:
+        return override
+    if run.params.get("dual_voice"):
+        number = int(speaker[1:]) if speaker.startswith("S") and speaker[1:].isdecimal() else 1
+        return DUAL_VOICES[(number - 1) % len(DUAL_VOICES)]
+    return run.models["voice"]
+
+
+def _required_models(run: "Run", order: tuple[str, ...]) -> list[str]:
+    """Return the deduplicated list of model IDs required for the pipeline stages in `order`."""
+    stage_model_keys = {
+        "separate": "audio",
+        "transcribe": "asr",
+        "speakers": "speaker",
+        "translate": "translate",
+        "synthesize": "voice",
+    }
+    redo = run.params.get("from_stage")
+    if run.params.get("segment_ids") and not redo:
+        redo = "translate"
+    redo_index = order.index(redo) if redo in order else None
+
+    required: list[str] = []
+    upstream_invalidated = False
+    for index, stage_name in enumerate(order):
+        if redo_index is not None and index >= redo_index:
+            upstream_invalidated = True
+        done = run.state.get("done", {}).get(stage_name)
+        if not upstream_invalidated and done and done.get("fingerprint") == fingerprint(run, stage_name):
+            continue
+        upstream_invalidated = True
+
+        key = stage_model_keys.get(stage_name)
+        if not key:
+            continue
+        if stage_name == "transcribe" and run.params.get("subtitles"):
+            continue
+        candidates = _voice_models(run) if key == "voice" else (run.models.get(key),)
+        for model_id in candidates:
+            if model_id and model_id not in required:
+                required.append(model_id)
+    return required
 
 
 def read_json(path: Path, default=None):
@@ -76,18 +162,39 @@ class Run:
 MANUAL = ("zh_manual", "km_manual", "speaker_manual")
 
 
+def _extract_version(run: Run) -> list[str]:
+    """Keep legacy WAV checkpoints whose runtime still matches the media clock."""
+    previous = run.state["done"].get("extract")
+    if previous and not previous.get("preserves_pts"):
+        duration = read_json(run.path("media.json"), {}).get("duration", 0)
+        try:
+            if all(abs(sf.info(str(run.path(f))).duration - duration) < 0.25
+                   for f in ("original.wav", "speech_16k.wav")):
+                return []
+        except (OSError, RuntimeError):
+            pass
+    return ["preserve-audio-pts-v2"]
+
+
 def fingerprint(run: "Run", stage: str) -> str:
     """Digest of everything that changes a stage's result, besides the outputs of earlier stages."""
     params, profile = run.params, run.profile
     inputs: dict = {
         "probe": lambda: [str(run.source), run.source.stat().st_size, run.source.stat().st_mtime_ns,
                           params.get("check_integrity", True)],
-        "separate": lambda: [run.models["audio"]],
-        "transcribe": lambda: [run.models["asr"], profile.beam_size, profile.compute_type, params.get("subtitles"),
-                               params.get("use_embedded_subtitles", True)],
-        "speakers": lambda: [run.models["speaker"], params.get("num_speakers")],
-        "translate": lambda: [run.models["translate"], profile.beam_size, params.get("glossary")],
-        "synthesize": lambda: [run.models["voice"], params.get("pronunciations")],
+        "extract": lambda: _extract_version(run),
+        "separate": lambda: [run.models["audio"], _model_revision(run.models["audio"])],
+        "transcribe": lambda: [run.models["asr"], _model_revision(run.models["asr"]), profile.beam_size,
+                               profile.compute_type, params.get("subtitles"),
+                               params.get("use_embedded_subtitles", True), params.get("language")],
+        "speakers": lambda: [run.models["speaker"], _model_revision(run.models["speaker"]),
+                             params.get("num_speakers")],
+        "translate": lambda: [run.models["translate"], _model_revision(run.models["translate"]), profile.beam_size,
+                              profile.context_lines, params.get("glossary"), params.get("characters")],
+        "synthesize": lambda: [{m: _model_revision(m) for m in _voice_models(run)},
+                               params.get("dual_voice"), params.get("speaker_models"), params.get("pronunciations")],
+        "mix": lambda: ["gap-fit-v2"],
+        "validate": lambda: ["drift-v2"],
         "render": lambda: [params.get("container", "mp4")],
     }
     value = json.dumps(inputs.get(stage, lambda: [])(), sort_keys=True, default=str)
@@ -132,7 +239,7 @@ def extract(run: Run) -> dict:
     tracks = info["tracks"]
     media.extract_audio(run.source, run.path("speech_16k.wav"), tracks["dialogue"], 16_000, 1)
     media.extract_audio(run.source, run.path("original.wav"), tracks["dialogue"], media.MIX_RATE, 2)
-    return {"tracks": tracks}
+    return {"tracks": tracks, "preserves_pts": True}
 
 
 def scenes(run: Run) -> dict:
@@ -178,7 +285,8 @@ def transcribe(run: Run) -> dict:
     else:
         with run.component("asr") as asr:
             segments = asr.transcribe(run.path("speech_16k.wav"), beam_size=run.profile.beam_size,
-                                      progress=lambda f: _tick(run, "transcribe", f))
+                                      progress=lambda f: _tick(run, "transcribe", f),
+                                      language=run.params.get("language"))
         origin = run.models["asr"]
     if not segments:
         raise RuntimeError("No Chinese speech or subtitles were found")
@@ -217,29 +325,81 @@ def speakers(run: Run) -> dict:
     return {"speakers": len(names), "turns": len(turns)}
 
 
+def _batch_context(segments: list[dict], first_index: int, limit: int) -> list[str]:
+    if limit <= 0 or first_index <= 0:
+        return []
+    scene = segments[first_index].get("scene")
+    lines = []
+    for prev in segments[max(0, first_index - limit):first_index]:
+        if scene is not None and prev.get("scene") != scene:
+            continue
+        speaker = f"{prev['speaker']}: " if prev.get("speaker") else ""
+        lines.append(f"{speaker}{prev['zh']} -> {prev['km']}" if prev.get("km") else f"{speaker}{prev['zh']}")
+    return lines
+
+
+def _batch_characters(batch: list[dict], profiles: dict[str, dict], notes: str | None = None) -> str | None:
+    parts = [str(notes).strip()] if notes else []
+    seen: list[str] = []
+    for segment in batch:
+        speaker = segment.get("speaker")
+        if speaker and speaker not in seen:
+            seen.append(speaker)
+    if seen:
+        labels = []
+        for speaker in seen:
+            display = (profiles.get(speaker) or {}).get("name")
+            labels.append(f"{speaker} ({display})" if display and display != speaker else speaker)
+        parts.append("Speakers: " + ", ".join(labels))
+    return "; ".join(parts) if parts else None
+
+
 def translate(run: Run) -> dict:
     segments = run.segments()
     wanted = set(run.params.get("segment_ids") or [])
     pending = [s for s in segments
                if not s.get("km_manual") and (not s.get("km") or s["id"] in wanted)]
     glossary = run.params.get("glossary") or {}
+    speaker_profiles = read_json(run.path("speakers.json"), {})
+    character_notes = run.params.get("characters")
     scene_times = read_json(run.path("scenes.json"), [0.0])
     for segment in segments:
         segment["scene"] = sum(t <= segment["start"] + 0.2 for t in scene_times)
+    positions = {segment["id"]: index for index, segment in enumerate(segments)}
     with run.component("translate") as translator:
+        supports_context = bool(getattr(translator, "supports_context", False))
         for offset in range(0, len(pending), 8):
             run.context.check()
             batch = pending[offset:offset + 8]
+            extra: dict = {}
+            if supports_context:
+                if run.profile.context_lines > 0:
+                    extra["context"] = _batch_context(segments, positions[batch[0]["id"]], run.profile.context_lines)
+                characters = _batch_characters(batch, speaker_profiles, character_notes)
+                if characters:
+                    extra["characters"] = characters
             outputs = translator.translate([s["zh"] for s in batch], glossary=glossary,
-                                           num_beams=run.profile.beam_size)
-            for segment, output in zip(batch, outputs):
+                                           num_beams=run.profile.beam_size, **extra)
+            if len(outputs) != len(batch):
+                raise RuntimeError(f"Translation returned {len(outputs)} results for {len(batch)} lines")
+            batch_flags = list(getattr(translator, "last_flags", []) or [[] for _ in outputs])
+            for segment, output, generation_flags in zip(batch, outputs, batch_flags, strict=True):
                 duration = segment["end"] - segment["start"]
-                flags = checks.check(segment["zh"], output, duration)
+                flags = checks.check(segment["zh"], output, duration) + generation_flags
                 for settings in RETRY_SETTINGS:
                     if not flags:
                         break
-                    candidate = translator.translate([segment["zh"]], glossary=glossary, **settings)[0]
+                    retry_extra: dict = {}
+                    if supports_context:
+                        if run.profile.context_lines > 0:
+                            retry_extra["context"] = _batch_context(segments, positions[segment["id"]],
+                                                                    run.profile.context_lines)
+                        retry_chars = _batch_characters([segment], speaker_profiles, character_notes)
+                        if retry_chars:
+                            retry_extra["characters"] = retry_chars
+                    candidate = translator.translate([segment["zh"]], glossary=glossary, **retry_extra, **settings)[0]
                     candidate_flags = checks.check(segment["zh"], candidate, duration)
+                    candidate_flags += (getattr(translator, "last_flags", None) or [[]])[0]
                     if len(candidate_flags) < len(flags):
                         output, flags = candidate, candidate_flags
                 segment["km"], segment["translation_flags"] = khmer.normalize(output), flags
@@ -252,37 +412,112 @@ def translate(run: Run) -> dict:
     return {"translated": len(pending), "flagged": sum(bool(s.get("translation_flags")) for s in segments)}
 
 
+def _trim_trailing_silence(path: Path, *, threshold_dbfs: float = TRAILING_SILENCE_DBFS,
+                           min_silence_s: float = TRAILING_SILENCE_MIN_SECONDS,
+                           keep_tail_s: float = 0.02) -> bool:
+    """Trim trailing near-silence (> min_silence_s below threshold_dbfs) from a WAV clip in place."""
+    if not path.is_file():
+        return False
+    try:
+        info = sf.info(str(path))
+        data, rate = sf.read(path, dtype="float32", always_2d=False)
+    except Exception:
+        return False
+    if rate <= 0 or data.size == 0:
+        return False
+    amp = np.abs(data) if data.ndim == 1 else np.max(np.abs(data), axis=1)
+    min_silence_samples = int(round(min_silence_s * rate))
+    if len(amp) <= min_silence_samples:
+        return False
+    threshold = 10.0 ** (threshold_dbfs / 20.0)
+    active = np.flatnonzero(amp >= threshold)
+    if active.size == 0:
+        return False
+    last_active = int(active[-1])
+    trailing_samples = len(amp) - 1 - last_active
+    if trailing_samples <= min_silence_samples:
+        return False
+    keep_samples = min(len(amp), last_active + 1 + min(trailing_samples, int(round(keep_tail_s * rate))))
+    if keep_samples <= 0 or keep_samples >= len(amp):
+        return False
+    trimmed = data[:keep_samples].copy()
+    fade = min(int(round(0.005 * rate)), len(trimmed) // 4)
+    if fade > 1:
+        ramp = np.linspace(1.0, 0.0, fade, dtype="float32")
+        if trimmed.ndim == 1:
+            trimmed[-fade:] *= ramp
+        else:
+            trimmed[-fade:] *= ramp[:, None]
+    temporary = path.with_name(f"{path.stem}.trim{path.suffix}")
+    try:
+        sf.write(temporary, trimmed, rate, subtype=info.subtype)
+        temporary.replace(path)
+        return True
+    except Exception:
+        temporary.unlink(missing_ok=True)
+        return False
+
+
 def synthesize(run: Run) -> dict:
     segments, profiles = run.segments(), read_json(run.path("speakers.json"), {})
+    media_duration = float((read_json(run.path("media.json"), {}) or {}).get("duration") or 0.0)
     wanted = set(run.params.get("segment_ids") or [])
     folder = run.path("clips")
     folder.mkdir(exist_ok=True)
     failed = []
-    with run.component("voice") as voice:
-        for index, segment in enumerate(segments):
+    revisions = {m: _model_revision(m) for m in _voice_models(run)}
+    for segment in segments:
+        speaker = segment.get("speaker", "S1")
+        profile = profiles.setdefault(speaker, {"name": speaker, "voice": "neutral"})
+        profile["model_id"] = _voice_for(run, speaker)
+    write_json(run.path("speakers.json"), profiles)
+    # Group clips so that even a large cast needs just one loaded voice at a time.
+    def model_at(index):
+        return profiles[segments[index].get("speaker", "S1")]["model_id"]
+
+    active_model = None
+    with ExitStack() as stack:
+        for count, index in enumerate(sorted(range(len(segments)), key=model_at), 1):
+            segment = segments[index]
             run.context.check()
             target = folder / f"{segment['id']:05d}.wav"
-            if target.exists() and segment.get("audio") and segment["id"] not in wanted:
+            profile = profiles[segment.get("speaker", "S1")]
+            model_id = profile["model_id"]
+            inputs = [model_id, revisions[model_id], profile, segment.get("km"), run.params.get("pronunciations")]
+            signature = hashlib.sha256(json.dumps(inputs, sort_keys=True).encode()).hexdigest()[:16]
+            if (target.exists() and segment.get("audio", {}).get("signature") == signature
+                    and segment["id"] not in wanted):
                 continue
+            segment.pop("audio", None)
             if not segment.get("km"):
                 failed.append(segment["id"])
                 continue
-            profile = profiles.get(segment.get("speaker", "S1"), {})
+            if active_model != model_id:
+                stack.close()
+                voice = stack.enter_context(create(model_id, threads=run.profile.threads,
+                                                   compute_type=run.profile.compute_type))
+                active_model = model_id
             raw = folder / f"{segment['id']:05d}.raw.wav"
             try:
                 voice.synthesize(segment["km"], raw, pronunciations=run.params.get("pronunciations"))
+                _trim_trailing_silence(raw)
                 # The next line's start is the real deadline: a line may use the pause after it.
                 following = segments[index + 1]["start"] if index + 1 < len(segments) else None
                 slot = max(segment["end"] - segment["start"], (following or segment["end"]) - segment["start"] - 0.05)
                 natural = sf.info(str(raw)).duration
-                base_speed = float(profile.get("speed", 1.0))
+                base_speed = max(0.5, min(float(profile.get("speed", 1.0)), MAX_SPEEDUP))
                 speed = max(base_speed, min(natural / max(slot, 0.3), MAX_SPEEDUP))
+                if media_duration > 0 and segment["start"] + (natural / max(speed, 0.1)) > media_duration:
+                    remaining = max(media_duration - segment["start"] - 0.02, 0.1)
+                    speed = max(speed, min(natural / remaining, MAX_BOUNDARY_SPEEDUP))
                 media.shape_speech(raw, target, speed=speed, semitones=voice.pitch_of(profile),
                                    gain_db=float(profile.get("gain_db", 0)))
+                _trim_trailing_silence(target)
                 length = sf.info(str(target)).duration
                 if length < 0.1 or media.audio_stats(target)["peak_dbfs"] < -45:
                     raise RuntimeError("synthesized audio is empty or silent")
                 segment["audio"] = {"file": f"clips/{target.name}", "seconds": round(length, 3),
+                                    "model": model_id, "signature": signature,
                                     "speed": round(speed, 3), "overrun_seconds": round(max(0, length - slot), 3)}
             except Exception as error:
                 run.context.log(f"Segment {segment['id']}: speech failed: {error}", "warning")
@@ -292,10 +527,11 @@ def synthesize(run: Run) -> dict:
             finally:
                 raw.unlink(missing_ok=True)
             run.save_segments(segments)
-            _tick(run, "synthesize", (index + 1) / len(segments))
+            _tick(run, "synthesize", count / len(segments))
+    run.save_segments(segments)
     if failed and len(failed) == len(segments):
         raise RuntimeError("Speech synthesis failed for every line")
-    return {"failed_segments": failed}
+    return {"failed_segments": failed, "speaker_models": {s: p.get("model_id") for s, p in profiles.items()}}
 
 
 def schedule(segments: list[dict]) -> list[tuple[float, str]]:
@@ -316,15 +552,90 @@ def schedule(segments: list[dict]) -> list[tuple[float, str]]:
     return starts
 
 
+def fit_boundary_clips(segments: list[dict], base_dir: Path, media_duration: float) -> list[tuple[float, Path]]:
+    """Fit near-end clips cleanly inside `media_duration` via silence trim, bounded shift, and bounded speedup."""
+    if media_duration <= 0:
+        return [(start, base_dir / file) for start, file in schedule(segments)]
+
+    clips: list[tuple[float, Path]] = []
+    spoken_until, original_until = 0.0, 0.0
+    for segment in segments:
+        audio = segment.get("audio")
+        if not audio:
+            continue
+        prev_end = spoken_until
+        start = segment["start"]
+        if start >= original_until:
+            start = max(start, spoken_until)
+        length = float(audio["seconds"])
+        clip_path = base_dir / audio["file"]
+        if start >= original_until and start + length <= media_duration:
+            # Spend a little of the unused preceding pause before accumulating a delay.
+            start -= min(MAX_BOUNDARY_SHIFT, audio.get("overrun_seconds", 0), start - prev_end)
+
+        if start + length > media_duration:
+            old_length = length
+            if _trim_trailing_silence(clip_path):
+                length = round(sf.info(str(clip_path)).duration, 3)
+                audio["seconds"] = length
+
+            overflow = (start + length) - media_duration
+            if overflow > 0:
+                earliest = max(0.0, prev_end, start - MAX_BOUNDARY_SHIFT)
+                shift = min(overflow, max(0.0, start - earliest))
+                if shift > 0:
+                    start = round(start - shift, 3)
+                    overflow = (start + length) - media_duration
+
+            if overflow > 0 and clip_path.is_file():
+                current_speed = float(audio.get("speed", 1.0))
+                headroom = MAX_BOUNDARY_SPEEDUP / max(current_speed, 0.5)
+                target_length = media_duration - start
+                if headroom > 1.005 and target_length >= 0.1:
+                    factor = min(length / max(target_length - 0.01, 0.1), headroom)
+                    if factor > 1.005:
+                        temporary = clip_path.with_name(f"{clip_path.stem}.fit{clip_path.suffix}")
+                        try:
+                            clip_rate = sf.info(str(clip_path)).samplerate
+                            media.shape_speech(clip_path, temporary, speed=factor, rate=clip_rate)
+                            _trim_trailing_silence(temporary)
+                            new_length = round(sf.info(str(temporary)).duration, 3)
+                            if new_length >= 0.1 and new_length < length:
+                                temporary.replace(clip_path)
+                                length = new_length
+                                audio["seconds"] = length
+                                audio["speed"] = round(current_speed * factor, 3)
+                        except (RuntimeError, OSError, ValueError) as exc:
+                            audio["fit_error"] = str(exc)
+                        finally:
+                            temporary.unlink(missing_ok=True)
+
+            if length < old_length and "overrun_seconds" in audio:
+                audio["overrun_seconds"] = round(max(0.0, float(audio["overrun_seconds"]) - (old_length - length)), 3)
+            # Last resort for a short final line after a real pause. Never push earlier
+            # than the previous line or advance a line that still cannot fit in full.
+            candidate = media_duration - length - 0.002
+            if (start + length > media_duration and candidate >= max(0, prev_end, original_until)
+                    and segment["start"] - candidate <= MAX_GAP_ADVANCE):
+                start = candidate
+
+        audio["delay_seconds"] = round(start - segment["start"], 3)
+        spoken_until = max(spoken_until, start + length)
+        original_until = max(original_until, segment["end"])
+        clips.append((start, clip_path))
+    return clips
+
+
 def mix(run: Run) -> dict:
     info, separation = read_json(run.path("media.json")), read_json(run.path("separation.json"))
     segments = run.segments()
-    clips = [(start, run.path(file)) for start, file in schedule(segments)]
+    clips = fit_boundary_clips(segments, run.directory, float(info["duration"]))
     run.save_segments(segments)
     dialogue = media.place_clips(run.path("khmer_dialogue.wav"), clips, info["duration"])
     media.mix(dialogue, run.path("background.wav"), run.path("movie_khmer_audio.wav"), duck=separation["duck"])
     delays = [s["audio"]["delay_seconds"] for s in segments if s.get("audio")]
-    return {"lines": len(clips), "delayed_lines": sum(d > 0.05 for d in delays), "max_delay_seconds": max(delays, default=0)}
+    return {"lines": len(clips), "delayed_lines": sum(d > 0.05 for d in delays),
+            "max_delay_seconds": max([0.0, *delays])}
 
 
 def write_subtitles(run: Run) -> dict:
@@ -352,6 +663,20 @@ def validate(run: Run) -> dict:
     info, segments = read_json(run.path("media.json")), run.segments()
     problems = []
     report: dict = {"kind": "automatic_checks", "human_reviewed": False, "segments": len(segments)}
+    report["invalid_timestamps"] = [s["id"] for i, s in enumerate(segments)
+                                    if not 0 <= s["start"] < s["end"] <= info["duration"] + 0.001
+                                    or (i and s["start"] < segments[i - 1]["start"])]
+    seen = set()
+    report["duplicate_subtitles"] = []
+    for line in segments:
+        key = (line["start"], line["end"], line.get("zh"), line.get("km"))
+        if key in seen:
+            report["duplicate_subtitles"].append(line["id"])
+        seen.add(key)
+    if report["invalid_timestamps"]:
+        problems.append("subtitle timestamps are invalid or outside the recording")
+    if report["duplicate_subtitles"]:
+        problems.append("duplicate subtitle cues")
     report["missing_translation"] = [s["id"] for s in segments if not s.get("km")]
     report["flagged_translation"] = {s["id"]: s["translation_flags"] for s in segments if s.get("translation_flags")}
     report["flagged_transcription"] = {s["id"]: s["flags"] for s in segments if s.get("flags")}
@@ -360,27 +685,55 @@ def validate(run: Run) -> dict:
         report["timing_overruns"] = [s["id"] for s in segments if s.get("audio", {}).get("overrun_seconds", 0) > 0.25]
         report["delayed_lines"] = {s["id"]: s["audio"]["delay_seconds"] for s in segments
                                    if s.get("audio", {}).get("delay_seconds", 0) > 0.25}
+        report["early_lines"] = {s["id"]: s["audio"]["delay_seconds"] for s in segments
+                                 if s.get("audio", {}).get("delay_seconds", 0) < -0.25}
+        report["accelerated_lines"] = [s["id"] for s in segments if s.get("audio", {}).get("speed", 1) > MAX_SPEEDUP]
+        report["voice_mismatches"] = [s["id"] for s in segments if s.get("audio") and
+                                      s["audio"].get("model") != _voice_for(run, s.get("speaker", "S1"))]
+        if report["voice_mismatches"]:
+            problems.append("voice model differs from assignment or is unrecorded")
         report["cut_off_lines"] = [s["id"] for s in segments if s.get("audio")
                                    and s["start"] + s["audio"].get("delay_seconds", 0) + s["audio"]["seconds"]
-                                   > info["duration"] + 0.05]
+                                   > info["duration"] + 0.002]
         report["audio"] = media.audio_stats(run.path("movie_khmer_audio.wav"))
-        if report["audio"]["clipped_ratio"] > 0.001:
+        report["dialogue"] = media.audio_stats(run.path("khmer_dialogue.wav"))
+        if min(report["audio"]["peak_dbfs"], report["dialogue"]["peak_dbfs"]) < -60:
+            problems.append("empty or silent audio")
+        if max(report["audio"]["clipped_ratio"], report["dialogue"]["clipped_ratio"]) > 0.001:
             problems.append("output audio is clipping")
+        report["background_method"] = read_json(run.path("separation.json"), {}).get("method")
+        report["original_speech_review"] = "original retained" if report["background_method"] == "ducked_original" else "listen for residual speech"
     if report.get("cut_off_lines"):
         problems.append("speech is cut off at the end of the recording")
     if report.get("missing_speech"):
         problems.append("some lines have no speech")
-    movie = next(iter(run.directory.glob("movie_khmer.m??")), None)
-    if movie:
-        result = media.probe(movie)
-        if abs(result["duration"] - info["duration"]) > 1.0:
-            problems.append("rendered duration differs from the source")
-        problems += media.check_integrity(movie)
+    if run.mode == "full" and info["video"]:
+        movie = run.path(f"movie_khmer.{run.params.get('container', 'mp4')}")
+        try:
+            result = media.probe(movie)
+            if abs(result["duration"] - info["duration"]) > 0.25:
+                problems.append("rendered duration differs from the source")
+            if not result["video"]:
+                problems.append("rendered movie has no video")
+            else:
+                video, audio = result["video"][0], result["audio"][0]
+                for field in ("start_time", "duration"):
+                    if video.get(field) is not None and audio.get(field) is not None:
+                        delta = round(float(audio[field]) - float(video[field]), 4)
+                        report[f"av_{field}_delta"] = delta
+                        if abs(delta) > 0.25:
+                            problems.append(f"audio/video {field} differs by {delta}s")
+            problems += media.check_integrity(movie)
+        except media.MediaError as exc:
+            problems.append(f"invalid render: {exc}")
     if report["missing_translation"]:
         problems.append("some lines have no translation")
     report["problems"] = problems
+    report["review_counts"] = {key: len(report[key]) for key in (
+        "flagged_translation", "flagged_transcription", "timing_overruns", "delayed_lines",
+        "early_lines", "accelerated_lines") if report.get(key)}
     write_json(run.path("quality_report.json"), report)
-    return {"problems": problems}
+    return {"problems": problems, "review_counts": report["review_counts"]}
 
 
 FUNCTIONS = {"probe": probe, "extract": extract, "scenes": scenes, "separate": separate, "transcribe": transcribe,
@@ -398,6 +751,9 @@ def _tick(run: Run, stage: str, fraction: float) -> None:
 def movie(context: jobs.JobContext, params: dict) -> dict:
     run = Run(context, params)
     order = MODE_STAGES[run.mode]
+    required_models = _required_models(run, order)
+    if required_models:
+        registry.preflight_models(required_models, strict=True)
     redo = params.get("from_stage")
     if params.get("segment_ids") and not redo:
         redo = "translate"
@@ -430,7 +786,8 @@ def movie(context: jobs.JobContext, params: dict) -> dict:
         # Redo per-line results only when this stage's own settings changed; after a manual edit
         # or an upstream rerun, the lines that are still valid are kept.
         fingerprints = run.state.setdefault("fingerprints", {})
-        if name in ("translate", "synthesize") and fingerprints.get(name) not in (None, digest):
+        # Synthesis checks each line's signature so changing one voice preserves other clips.
+        if name == "translate" and fingerprints.get(name) not in (None, digest):
             segments = run.segments()
             for segment in segments:
                 if name == "translate" and not segment.get("km_manual"):
@@ -440,7 +797,11 @@ def movie(context: jobs.JobContext, params: dict) -> dict:
         context.check()
         context.progress(position / len(order), name, f"Running {name}")
         started = time.perf_counter()
-        summary = FUNCTIONS[name](run)
+        try:
+            summary = FUNCTIONS[name](run)
+        finally:
+            if name in HEAVY_AI_STAGES:
+                _release_memory()
         fingerprints[name] = digest
         run.state["done"][name] = {"seconds": round(time.perf_counter() - started, 2), "rss_mb": rss_mb(),
                                    "fingerprint": digest, **(summary or {})}

@@ -1,0 +1,24 @@
+# Logit distillation into a 4-layer student. Teacher and student share the M2M100 vocabulary.
+# teacher_model is the output of translation_lora.yaml: distilling the untuned model is pointless.
+# The tightest fit on 6 GB (teacher and student are both on the GPU); if it runs out of memory, use
+# distill_sequence.yaml, where the teacher is not loaded during training.
+name: zh-km-distill-logits
+method: distill_logits
+base_model: mt-m2m100-418m-base
+student_layers: 4
+teacher_model: mt-zh-km-lora
+dataset: zh-km/v1
+epochs: 3
+max_source_length: 128
+max_target_length: 128
+precision: auto
+save_steps: 200
+eval_samples: 200
+batch_size: 2
+gradient_accumulation: 16
+optimizer: adafactor
+gradient_checkpointing: true
+learning_rate: 5.0e-5
+distill_temperature: 2.0
+distill_alpha: 0.5
+register_as: mt-zh-km-small-kd

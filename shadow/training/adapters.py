@@ -8,7 +8,7 @@ import copy
 import importlib.util
 from pathlib import Path
 
-from shadow.training.config import TrainConfig
+from shadow.training.config import FP16_UNRELIABLE, TrainConfig
 
 LORA_TARGETS = ["q_proj", "k_proj", "v_proj", "out_proj"]
 
@@ -56,10 +56,12 @@ class Seq2Seq:
         return {"input_ids": encoded["input_ids"].to(device), "attention_mask": encoded["attention_mask"].to(device),
                 "decoder_input_ids": shifted.to(device), "labels": labels.to(device)}
 
-    def translate(self, model, texts: list[str], beams: int = 1, max_length: int = 128) -> list[str]:
+    def translate(self, model, texts: list[str], beams: int = 1, max_length: int = 128,
+                  source_length: int | None = None) -> list[str]:
         import torch
 
-        encoded = self.tokenizer(texts, padding=True, truncation=True, max_length=max_length,
+        encoded = self.tokenizer(texts, padding=True, truncation=True,
+                                 max_length=source_length or max_length,
                                  return_tensors="pt").to(next(model.parameters()).device)
         with torch.no_grad():
             output = model.generate(**encoded, forced_bos_token_id=self.target_id, num_beams=beams,
@@ -106,16 +108,25 @@ def require_qlora() -> None:
         raise ValueError("QLoRA needs the bitsandbytes package, which is not installed. Use method: lora.")
 
 
+def qlora_compute_dtype():
+    """4-bit layers compute in this type. Not fp16 on GTX 16xx (NaN)."""
+    import torch
+
+    properties = torch.cuda.get_device_properties(0)
+    if properties.major >= 8:
+        return torch.bfloat16
+    return torch.float32 if FP16_UNRELIABLE.search(properties.name) else torch.float16
+
+
 def build_model(cfg: TrainConfig, directory: Path, device: str):
     """The model to be trained, with trainable parameters selected according to cfg.method."""
     if cfg.method == "qlora":
         require_qlora()
-        import torch
         from peft import LoraConfig, get_peft_model, prepare_model_for_kbit_training
         from transformers import AutoModelForSeq2SeqLM, BitsAndBytesConfig
 
         quantization = BitsAndBytesConfig(load_in_4bit=True, bnb_4bit_quant_type="nf4",
-                                          bnb_4bit_compute_dtype=torch.float16)
+                                          bnb_4bit_compute_dtype=qlora_compute_dtype())
         model = AutoModelForSeq2SeqLM.from_pretrained(directory, quantization_config=quantization,
                                                       device_map={"": 0})
         model = prepare_model_for_kbit_training(model, use_gradient_checkpointing=cfg.gradient_checkpointing)
@@ -143,7 +154,15 @@ def trainable_state(model, method: str) -> dict:
     """What a checkpoint must hold: the adapter for (Q)LoRA, otherwise the whole model."""
     if method in ("lora", "qlora"):
         return {n: p.detach().cpu() for n, p in model.named_parameters() if p.requires_grad}
-    return {n: t.detach().cpu() for n, t in model.state_dict().items()}
+    # Tied weights (the shared embedding appears under four names) are copied off the GPU once, not each time.
+    copies: dict = {}
+    state = {}
+    for name, tensor in model.state_dict().items():
+        key = (tensor.data_ptr(), tensor.shape, tensor.dtype)
+        if key not in copies:
+            copies[key] = tensor.detach().cpu()
+        state[name] = copies[key]
+    return state
 
 
 def load_trainable_state(model, state: dict, method: str) -> None:

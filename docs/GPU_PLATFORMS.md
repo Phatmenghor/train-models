@@ -3,6 +3,17 @@
 Notebooks and scripts run the same `shadow` code. None has been executed on a GPU yet.
 Quotas and prices change: read the current ones on the provider's pages. No keep-alive tricks.
 
+## This host: Docker Desktop, GTX 1660 SUPER 6 GB
+
+Use the `worker-gpu` service (image `shadow-ai-studio:gpu`, CUDA torch and bitsandbytes). Keep
+`precision: auto` (fp32 on this chip) and close other GPU programs; Windows already holds part of the 6 GB.
+
+```bash
+docker compose --profile gpu run --rm worker-gpu python -c "import torch; p=torch.cuda.get_device_properties(0); print(torch.__version__, p.name, p.total_memory)"
+docker compose --profile gpu run --rm worker-gpu python -m shadow.cli models download mt-m2m100-418m-base
+docker compose --profile gpu run --rm worker-gpu python -m shadow.training config/training/translation_lora_smoke.yaml
+```
+
 ## Kaggle (`notebooks/kaggle_translation.ipynb`, `kaggle_voice.ipynb`)
 
 Attach three inputs: the project source, your dataset, and (from the second session) the previous output.

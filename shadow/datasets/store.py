@@ -1,6 +1,7 @@
 """SQLite storage for working datasets: records, search, statistics and human review.
 
-The `km` column holds the Khmer translation for translation datasets and the transcript for voice datasets.
+The `km` column holds the Khmer translation for translation datasets and the transcript (Khmer, or also
+Chinese for asr) for audio datasets.
 """
 from __future__ import annotations
 
@@ -11,7 +12,8 @@ from collections import Counter
 
 from shadow import config, db
 
-KINDS = ("translation", "voice")
+# asr: recordings with transcripts for speech recognition tests; unlike voice it needs no speaker or consent.
+KINDS = ("translation", "voice", "asr")
 STATUSES = ("new", "approved", "corrected", "rejected")
 _NAME = re.compile(r"[A-Za-z0-9][A-Za-z0-9_.-]{0,63}")
 

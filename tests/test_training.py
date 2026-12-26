@@ -10,8 +10,8 @@ from pathlib import Path
 import pytest
 
 from shadow import config, jobs, registry
-from shadow.training import adapters, smoke, trainer, voice
-from shadow.training.config import load_config
+from shadow.training import adapters, asr, data, estimate, smoke, trainer, voice
+from shadow.training.config import load_config, recommend_batch_size, resolve_precision
 
 torch = pytest.importorskip("torch")
 pytest.importorskip("peft")
@@ -239,6 +239,17 @@ def test_optimize_voice(setup):
     if not importlib.util.find_spec("onnx"):
         with pytest.raises(ValueError, match="`onnx` package"):
             core.optimize({"model": model, "operation": "onnx"}, Context(config.JOBS / "voice-onnx"))
+    else:
+        from shadow.components import create
+
+        report = core.optimize({"model": model, "operation": "onnx", "register_as": "v-onnx",
+                                "accept_unverified": True}, Context(config.JOBS / "voice-onnx"))
+        assert report["status"] == "needs_listening_review" and report["registered"]["id"] == "v-onnx"
+        assert registry.get("v-onnx")["meta"]["adapter"] == "vits-onnx"
+        sample = config.JOBS / "voice-onnx" / "sample.wav"
+        with create("v-onnx", device="cpu") as voice_component:
+            voice_component.synthesize("សួស្តី", sample)
+        assert sample.is_file() and sample.stat().st_size > 44
 
 
 def test_voice_preparation_needs_consent_and_recipe(monkeypatch):
@@ -284,3 +295,244 @@ def test_api_routes(setup):
     assert client.get("/training/runs/whole-lora").json()["history"]
     assert client.get("/training/runs/nope").status_code == 404
     assert client.post("/optimize/jobs", json={"model": "m", "operation": "gguf"}).status_code == 400
+
+
+# ---- 6 GB GTX 16xx behaviour (pure logic: no GPU needed)
+
+
+def _gpu(name="NVIDIA GeForce GTX 1660 SUPER", vram=6144):
+    return {"gpus": [{"name": name, "vram_total_mb": vram}], "ram_total_gb": 32}
+
+
+def test_precision_auto_follows_the_chip():
+    assert resolve_precision("auto", "cuda", ("NVIDIA GeForce GTX 1660 SUPER", 7)) == "fp32"
+    assert resolve_precision("auto", "cuda", ("Quadro T1000", 7)) == "fp32"
+    assert resolve_precision("auto", "cuda", ("Tesla T4", 7)) == "fp16"  # Turing, but not a 16-series part
+    assert resolve_precision("auto", "cuda", ("Tesla P100-PCIE-16GB", 6)) == "fp16"
+    assert resolve_precision("auto", "cuda", ("NVIDIA GeForce RTX 3060", 8)) == "bf16"
+    assert resolve_precision("auto", "cpu") == "fp32"
+    assert resolve_precision("fp16", "cuda", ("NVIDIA GeForce GTX 1650", 7)) == "fp16"  # explicit choice kept
+    with pytest.raises(ValueError, match="no native bf16"):
+        resolve_precision("bf16", "cuda", ("NVIDIA GeForce GTX 1660", 7))
+    with pytest.raises(ValueError, match="CUDA"):
+        resolve_precision("fp16", "cpu")
+
+
+def test_batch_and_memory_limits_for_six_gigabytes():
+    assert recommend_batch_size("lora", _gpu())["batch_size"] == 4
+    assert recommend_batch_size("full", _gpu())["batch_size"] == 2
+    assert recommend_batch_size("lora", _gpu("Tesla T4", 15360))["batch_size"] == 15
+    # 483.9M parameters (measured, docs/TRAINING_READINESS.md) on a 6 GB card.
+    with pytest.raises(ValueError, match="adafactor"):
+        trainer.check_full_weight_memory(483_900_000, "adamw", 6 * 2**30)
+    trainer.check_full_weight_memory(483_900_000, "adafactor", 6 * 2**30)
+    with pytest.raises(ValueError, match="batch_size"):
+        load_config({"name": "x", "base_model": "m", "dataset": "d", "batch_size": 0})
+    with pytest.raises(ValueError, match="student_layers"):
+        load_config({"name": "x", "base_model": "m", "dataset": "d", "method": "lora", "student_layers": 2})
+
+
+def test_shipped_configs_load():
+    folder = config.ROOT / "config" / "training"
+    files = sorted(folder.glob("*.yaml"))
+    loaded = {path.stem: load_config(path) for path in files}
+    assert len(files) == 14
+    for name, cfg in loaded.items():
+        if not name.endswith("_smoke"):
+            small = loaded[f"{name}_smoke"]
+            assert small.register_as is None and small.max_steps <= 6
+            # The estimator only carries a measurement over between configs that agree on these.
+            for key in ("task", "method", "batch_size", "gradient_accumulation", "optimizer",
+                        "gradient_checkpointing", "student_layers"):
+                assert getattr(small, key) == getattr(cfg, key), (name, key)
+
+
+def test_checkpoint_stores_tied_weights_once(setup):
+    model = adapters.load_model(setup["student"])
+    state = adapters.trainable_state(model, "full")
+    assert state["model.shared.weight"] is state["model.encoder.embed_tokens.weight"]
+    assert state.keys() == model.state_dict().keys()
+
+
+def test_adafactor_resume_and_memory_retry(setup):
+    run = config.CHECKPOINTS / "ada"
+    options = dict(method="full", optimizer="adafactor", gradient_checkpointing=True, learning_rate=1e-3)
+    # Stop before the first optimizer step, then retry with a smaller batch in the same run folder.
+    with pytest.raises(jobs.JobPaused):
+        trainer.train(_config(setup, "ada", **options), Context(run, pause_after=0), run)
+    with pytest.raises(jobs.JobPaused):
+        trainer.train(_config(setup, "ada", batch_size=1, **options), Context(run, pause_after=8), run)
+    assert json.loads((run / "locked.json").read_text())["resolved_batch_size"] == 1
+    report = trainer.train(_config(setup, "ada", batch_size=1, **options), Context(run), run)
+    assert report["status"] == "completed" and report["precision"] == "fp32" and report["peak_vram_mb"] is None
+
+
+def test_estimate_uses_only_measured_figures(setup):
+    run = config.CHECKPOINTS / "est"
+    cfg = _config(setup, "est", epochs=2)
+    report = trainer.train(cfg, Context(run), run)
+    projected = report["estimate"]
+    assert projected["total_steps"] == 6 and projected["seconds_per_step"] > 0
+    assert projected["checkpoint_mb"] > 0 and projected["peak_storage_mb"] > projected["checkpoint_mb"]
+    longer = estimate.estimate_run(run, _config(setup, "full-run", epochs=10))
+    assert longer["total_steps"] == 30
+    assert longer["training_hours"] == pytest.approx(longer["seconds_per_step"] * 30 / 3600, abs=1e-3)
+    with pytest.raises(ValueError, match="batch_size"):
+        estimate.estimate_run(run, _config(setup, "other", batch_size=4))
+    with pytest.raises(ValueError, match="no measurements"):
+        estimate.estimate_run(config.CHECKPOINTS / "nothing-here")
+
+
+def test_interrupted_teacher_file_is_repaired(setup):
+    run = config.CHECKPOINTS / "teacher-partial"
+    run.mkdir(parents=True)
+    records = [{"zh": zh, "km": km} for zh, km in PAIRS[:3]]
+    (run / "teacher.jsonl").write_bytes(json.dumps(records[0]).encode() + b"\n" + b'{"zh": "cut of')
+    cfg = _config(setup, "tp", method="distill_sequence", teacher_model=str(setup["teacher"]))
+    assert len(trainer.pseudo_labels(cfg, records, run, "cpu", Context(run))) <= 3
+    assert len((run / "teacher.jsonl").read_text(encoding="utf-8").splitlines()) == 3
+
+
+def test_voice_recipe_settings_for_small_gpu(monkeypatch):
+    monkeypatch.setattr(voice, "recipe_precision", lambda cfg: "fp32")  # what auto gives on a GTX 16xx
+    monkeypatch.setattr("shadow.hardware.detect", lambda: _gpu())
+    cfg = load_config({"name": "v", "task": "voice", "method": "full", "base_model": "m", "dataset": "d",
+                       "max_clip_seconds": 10})
+    values = voice.recipe_config(cfg, Path("m"), Path("d"), Path("o"))
+    assert values["fp16"] is False and values["per_device_train_batch_size"] == 2
+    assert values["max_duration_in_seconds"] == 10
+
+
+# ---- Whisper ASR (tiny random model, byte-level tokenizer, generated tones)
+
+
+def _tiny_whisper(target: Path) -> Path:
+    from transformers import WhisperConfig, WhisperFeatureExtractor, WhisperForConditionalGeneration, WhisperTokenizer
+
+    target.mkdir(parents=True)
+    # The byte-to-character table of GPT-2 style byte-level BPE.
+    printable = [*range(33, 127), *range(161, 173), *range(174, 256)]
+    rest = [b for b in range(256) if b not in printable]
+    characters = [chr(b) for b in printable] + [chr(256 + i) for i in range(len(rest))]
+    vocabulary = {token: index for index, token in enumerate(characters)}
+    (target / "vocab.json").write_text(json.dumps(vocabulary, ensure_ascii=False), encoding="utf-8")
+    (target / "merges.txt").write_text("#version: 0.2\n", encoding="utf-8")
+    tokenizer = WhisperTokenizer(str(target / "vocab.json"), str(target / "merges.txt"))
+    names = ["<|endoftext|>", "<|startoftranscript|>", "<|en|>", "<|zh|>", "<|translate|>", "<|transcribe|>",
+             "<|startoflm|>", "<|startofprev|>", "<|nospeech|>", "<|notimestamps|>"]
+    tokenizer.add_tokens(names + [f"<|{i * 0.02:.2f}|>" for i in range(1501)], special_tokens=True)
+    tokenizer.save_pretrained(target)
+    WhisperFeatureExtractor(feature_size=80).save_pretrained(target)
+    ids = {name: tokenizer.convert_tokens_to_ids(name) for name in names}
+    end, start = ids["<|endoftext|>"], ids["<|startoftranscript|>"]
+    torch.manual_seed(0)
+    model = WhisperForConditionalGeneration(WhisperConfig(
+        vocab_size=len(vocabulary) + len(names) + 1501, num_mel_bins=80, d_model=16, encoder_layers=1,
+        decoder_layers=1, encoder_attention_heads=2, decoder_attention_heads=2, encoder_ffn_dim=32,
+        decoder_ffn_dim=32, pad_token_id=end, bos_token_id=end, eos_token_id=end, decoder_start_token_id=start,
+        suppress_tokens=None, begin_suppress_tokens=None))
+    generation = model.generation_config
+    generation.is_multilingual = True
+    generation.lang_to_id = {"<|en|>": ids["<|en|>"], "<|zh|>": ids["<|zh|>"]}
+    generation.task_to_id = {"transcribe": ids["<|transcribe|>"], "translate": ids["<|translate|>"]}
+    generation.no_timestamps_token_id = ids["<|notimestamps|>"]
+    generation.suppress_tokens = generation.begin_suppress_tokens = None
+    generation.alignment_heads = [[0, 0]]
+    generation.max_initial_timestamp_index = 50
+    generation.max_length = 448
+    generation._from_model_config = False  # otherwise reloading rebuilds it and drops the language tables
+    model.save_pretrained(target)
+    return target
+
+
+@pytest.fixture(scope="module")
+def whisper() -> Path:
+    import numpy as np
+    import soundfile
+
+    config.ensure_dirs()
+    folder = config.DATASETS / "tones" / "1"
+    (folder / "audio").mkdir(parents=True)
+    rows = []
+    for index, (zh, _) in enumerate(PAIRS[:8]):
+        wave_data = 0.2 * np.sin(2 * np.pi * (200 + 40 * index) * np.arange(16000) / 16000)
+        soundfile.write(folder / "audio" / f"{index}.wav", wave_data.astype("float32"), 16000)
+        rows.append({"audio": f"audio/{index}.wav", "text": zh, "speaker": "tone", "consent": "generated",
+                     "license": "test-only"})
+    for split, part in (("train", rows), ("validation", rows[:3])):
+        (folder / f"{split}.jsonl").write_text(
+            "".join(json.dumps(r, ensure_ascii=False) + "\n" for r in part), encoding="utf-8")
+    return _tiny_whisper(config.MODELS / "tiny-whisper" / "1")
+
+
+def _asr_config(whisper, name, **extra):
+    values = {"name": name, "task": "asr", "method": "lora", "base_model": str(whisper), "dataset": "tones/1",
+              "batch_size": 2, "gradient_accumulation": 2, "epochs": 2, "save_steps": 1, "lora_r": 4,
+              "lora_alpha": 8, "max_target_length": 24, "early_stopping_patience": 0, "device": "cpu",
+              "learning_rate": 1e-2, "gradient_checkpointing": True}
+    return load_config({**values, **extra})
+
+
+def test_asr_config_rules(whisper):
+    assert _asr_config(whisper, "a").metric == "cer"
+    with pytest.raises(ValueError, match="only method: lora"):
+        _asr_config(whisper, "a", method="full")
+    with pytest.raises(ValueError, match="does not apply"):
+        _asr_config(whisper, "a", metric="chrf")
+    with pytest.raises(ValueError, match="'license'"):
+        bad = config.DATASETS / "tones" / "bad.jsonl"
+        bad.write_text(json.dumps({"audio": "x.wav", "text": "a", "consent": "c"}) + "\n", encoding="utf-8")
+        asr.asr_records(bad)
+
+
+def test_asr_audio_is_resampled(whisper):
+    import numpy as np
+    import soundfile
+
+    clip = config.DATA / "stereo44k.wav"
+    soundfile.write(clip, np.zeros((44100, 2), dtype="float32"), 44100)
+    loaded = asr.load_audio(str(clip))
+    assert loaded.dtype == np.float32 and loaded.ndim == 1 and abs(len(loaded) - 16000) <= 1
+
+
+def test_asr_training_resumes_and_converts_for_faster_whisper(whisper):
+    whole, parts = config.CHECKPOINTS / "asr-whole", config.CHECKPOINTS / "asr-parts"
+    report = trainer.train(_asr_config(whisper, "asr", register_as="tiny-asr"), Context(whole), whole)
+    pause = 3
+    while True:
+        try:
+            resumed = trainer.train(_asr_config(whisper, "asr"), Context(parts, pause_after=pause), parts)
+            break
+        except jobs.JobPaused:
+            pause += 2
+    first, second = trainer.load_latest(whole), trainer.load_latest(parts)
+    assert report["steps"] == resumed["steps"] == 4
+    for name in first["model"]:
+        assert torch.equal(first["model"][name], second["model"][name]), name
+    assert {"baseline_cer", "best_cer", "exported_cer", "exported_base_cer"} <= report.keys()
+    assert report["improved"] == (report["exported_cer"] < report["exported_base_cer"])
+    assert ("registered" in report) == report["improved"]
+    converted = Path(report["ct2_folder"])
+    assert all((converted / n).is_file() for n in ("model.bin", "tokenizer.json", "preprocessor_config.json"))
+
+
+def test_asr_registers_only_when_cer_improves(whisper, monkeypatch):
+    from shadow.components import create
+
+    def fake(self, folder, ctx):
+        truth = [r["text"] for r in self.validation]
+        return truth if folder.name == "ct2" else ["" for _ in truth]
+
+    monkeypatch.setattr(asr.AsrTask, "transcribe_ct2", fake)  # test the gate, not the tiny model's accuracy
+    run = config.CHECKPOINTS / "asr-gate"
+    report = trainer.train(_asr_config(whisper, "gate", epochs=1, register_as="tiny-asr-gated"), Context(run), run)
+    assert report["improved"] and registry.get("tiny-asr-gated")["meta"]["adapter"] == "faster-whisper"
+    with create("tiny-asr-gated", device="cpu") as component:  # the studio's own ASR adapter loads it
+        assert component.model is not None
+
+
+def test_smoke_datasets_are_readable_by_the_trainers():
+    smoke.make_data()
+    assert len(data.translation_records(config.DATASETS / "smoke" / "1" / "train.jsonl")) == 66
+    records, skipped = asr.asr_records(config.DATASETS / "smoke-asr" / "1" / "train.jsonl")
+    assert len(records) == 66 and skipped == 0

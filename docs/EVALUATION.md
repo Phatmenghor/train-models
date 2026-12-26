@@ -6,7 +6,7 @@ Code: `shadow/evaluation/`. Reports are JSON in `data/reports/evaluations/`.
 | metric | tool | note |
 |---|---|---|
 | chrF, BLEU | sacrebleu | character-level BLEU, because Khmer word boundaries are unreliable |
-| CER | jiwer | spaces and punctuation ignored |
+| CER | jiwer | spaces, punctuation and zero-width characters ignored |
 | DER | own code | missed + false alarm + confusion over reference speech, optimal speaker mapping, no collar |
 | audio | `media.audio_stats` + frame levels | peak, RMS, clipping, noise floor and SNR estimate |
 | rule checks | `translation_checks` | broken output, not wrong meaning |
@@ -23,7 +23,8 @@ Automatic metrics are reported as they are and **never converted into score poin
 - `diarization`: `{"reference": file, "hypothesis": file}` (RTTM or `start,end,speaker` records).
 - `audio`: list of WAV files.
 
-Inputs must be inside the data folder.
+Inputs must be inside the data folder. A report records the `split` it was scored on (from `split`, or from a
+file named `train.jsonl`/`validation.jsonl`/`test.jsonl`); a training-split score cannot pass.
 
 ## Human score (100 points)
 | item | points |
@@ -37,6 +38,23 @@ Inputs must be inside the data folder.
 | speaker_consistency | 5 |
 | sync | 5 |
 | background | 5 |
+
+### Rating sheets (line by line)
+For a native Khmer reviewer who works in a spreadsheet:
+
+1. `POST /evaluation/reports/{id}/sheet` with `{"limit": 50, "seed": 13, "show_reference": false}` writes
+   `outputs/ratings-<id>.csv` (UTF-8): one row per line with Chinese, the Khmer being judged, speaker, times
+   and the audio/movie paths under the data folder. Long reports are sampled. The reference translation is
+   hidden unless asked for.
+2. Fill the columns `<item> (0-<max>)`. Each line is rated on the items of the report's scope;
+   `speaker_consistency` and `background` are rated once, on the `overall` row. Listen to the listed files:
+   the sheet does not embed audio.
+3. `POST /evaluation/reports/{id}/sheet/ratings` with `{"reviewer": "...", "path": "inputs/filled.csv"}`.
+
+The reviewer's score for an item is the mean over all lines and counts only when **every** exported line has
+it; otherwise it is listed in `partly_rated` and ignored. Line scores and comments are kept in the database.
+Items that need sound are left out when the report has no audio, so a movie-scope report needs `segments`
+from a dubbing job to be completed. Lines come from `test_set`/`dataset`, `segments`, or `audio`.
 
 `POST /evaluation/reports/{id}/ratings` with `{"reviewer": "...", "scores": {"translation": 16}}`.
 Several reviewers are averaged; a reviewer resubmitting replaces their own value. The `translation` scope

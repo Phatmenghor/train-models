@@ -1,15 +1,28 @@
 """Review and correction routes for test runs: transcript, translation, speakers and voices."""
 from __future__ import annotations
 
-from fastapi import APIRouter
-from pydantic import BaseModel
+from functools import wraps
 
-from shadow import config, jobs
+from fastapi import APIRouter
+from pydantic import BaseModel, ConfigDict, Field
+
+from shadow import config, db, jobs
 from shadow.components.voice import VOICE_PROFILES
+from shadow.evaluation import translation_checks
 from shadow.pipeline import invalidate, read_json, write_json
 from shadow.text import khmer
 
 router = APIRouter(prefix="/movie")
+
+
+def _exclusive_edit(function):
+    """Serialize read-modify-write with other edits and queue transitions."""
+    @wraps(function)
+    def locked(*args, **kwargs):
+        with db.session() as connection:
+            connection.execute("BEGIN IMMEDIATE")
+            return function(*args, **kwargs)
+    return locked
 
 
 def _folder(job_id: str):
@@ -23,21 +36,28 @@ def _folder(job_id: str):
 
 @router.get("/{job_id}")
 def details(job_id: str):
-    jobs.get(job_id)
+    if jobs.get(job_id)["type"] != "movie":
+        raise ValueError(f"Job {job_id} is not a movie test run")
     folder = config.JOBS / job_id
+    state = read_json(folder / "state.json")
+    stale = state is not None and "validate" not in state.get("done", {})
     return {"segments": read_json(folder / "segments.json", []), "speakers": read_json(folder / "speakers.json", {}),
-            "quality": read_json(folder / "quality_report.json"),
-            "processing": read_json(folder / "processing_report.json")}
+            "quality": None if stale else read_json(folder / "quality_report.json"),
+            "processing": None if stale else read_json(folder / "processing_report.json")}
 
 
 class SegmentEdit(BaseModel):
-    zh: str | None = None
-    km: str | None = None
-    speaker: str | None = None
+    model_config = ConfigDict(str_strip_whitespace=True, extra="forbid")
+    zh: str | None = Field(None, min_length=1)
+    km: str | None = Field(None, min_length=1)
+    speaker: str | None = Field(None, min_length=1, max_length=100, pattern=r"^[^/\\]+$")
 
 
 @router.patch("/{job_id}/segments/{segment_id}")
+@_exclusive_edit
 def edit_segment(job_id: str, segment_id: int, edit: SegmentEdit):
+    if not edit.model_dump(exclude_none=True):
+        raise ValueError("Provide Chinese, Khmer or a speaker ID")
     folder = _folder(job_id)
     segments = read_json(folder / "segments.json", [])
     segment = next((s for s in segments if s["id"] == segment_id), None)
@@ -50,7 +70,8 @@ def edit_segment(job_id: str, segment_id: int, edit: SegmentEdit):
             segment.pop("km_manual", None)
     if edit.km is not None:
         segment["km"], segment["km_manual"] = khmer.normalize(edit.km), True
-        segment["translation_flags"] = []
+        segment["translation_flags"] = translation_checks.check(
+            segment["zh"], segment["km"], segment["end"] - segment["start"])
     if edit.speaker is not None:
         segment["speaker"], segment["speaker_manual"] = edit.speaker, True
         profiles = read_json(folder / "speakers.json", {})
@@ -63,17 +84,22 @@ def edit_segment(job_id: str, segment_id: int, edit: SegmentEdit):
 
 
 class SpeakerEdit(BaseModel):
-    name: str | None = None
+    model_config = ConfigDict(str_strip_whitespace=True, extra="forbid", allow_inf_nan=False)
+    name: str | None = Field(None, min_length=1)
     voice: str | None = None
-    speed: float | None = None
-    gain_db: float | None = None
-    merge_into: str | None = None
+    speed: float | None = Field(None, ge=0.5, le=1.35)
+    gain_db: float | None = Field(None, ge=-60, le=24)
+    merge_into: str | None = Field(None, min_length=1)
 
 
 @router.patch("/{job_id}/speakers/{speaker_id}")
+@_exclusive_edit
 def edit_speaker(job_id: str, speaker_id: str, edit: SpeakerEdit):
     """Rename, re-voice or merge a detected speaker. Splitting is done per segment."""
     folder = _folder(job_id)
+    fields = edit.model_dump(exclude_none=True)
+    if not fields or (edit.merge_into and len(fields) > 1):
+        raise ValueError("Provide profile changes or a single merge target")
     profiles = read_json(folder / "speakers.json", {})
     if speaker_id not in profiles:
         raise KeyError(f"No speaker {speaker_id}")

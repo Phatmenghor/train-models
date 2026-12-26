@@ -11,6 +11,7 @@ from pathlib import Path
 
 from shadow import config
 from shadow.datasets import store, validate
+from shadow.datasets.policy import check_training_source
 
 SPLITS = ("train", "validation", "test")
 
@@ -49,7 +50,7 @@ def split_groups(items: list[dict], ratios=(0.8, 0.1, 0.1), seed: int = 13) -> d
 
 
 def _public(item: dict, kind: str) -> dict:
-    if kind == "voice":
+    if kind != "translation":
         return {"audio": item["audio"], "text": item["km"], "speaker": item["speaker"],
                 "consent": item["consent"], "license": item["license"], "source": item["source"]}
     record = {"zh": item["zh"], "km": item["km"], "source": item["source"], "license": item["license"]}
@@ -60,19 +61,47 @@ def _public(item: dict, kind: str) -> dict:
     return record
 
 
+def _keys(item: dict) -> list[str]:
+    """What identifies a line across datasets: each language's text without spacing and punctuation."""
+    return [f"{field}:{text}" for field in ("zh", "km") if (text := validate._strip(item.get(field) or ""))]
+
+
+def _held_lines(holdout: list[str]) -> set[str]:
+    held: set[str] = set()
+    for reference in holdout:
+        name, _, version = reference.partition("/")
+        folder = version_dir(name, version)
+        for split in SPLITS:
+            with (folder / f"{split}.jsonl").open(encoding="utf-8") as handle:
+                for line in handle:
+                    row = json.loads(line)
+                    held.update(_keys({"zh": row.get("zh"), "km": row.get("km", row.get("text"))}))
+    return held
+
+
 def create_version(name: str, ratios=(0.8, 0.1, 0.1), seed: int = 13, require_review: bool = False,
-                   include_near_duplicates: bool = True) -> dict:
+                   include_near_duplicates: bool = True, holdout: list[str] | None = None) -> dict:
+    """`holdout`: "<name>/<version>" test sets whose lines (either language) must not enter this version."""
     kind = store.get(name)["kind"]
     if len(ratios) != 3 or min(ratios) < 0 or abs(sum(ratios) - 1) > 1e-6:
         raise ValueError("ratios must be three non-negative numbers adding up to 1")
     wanted = ("approved", "corrected") if require_review else ("approved", "corrected", "new")
     included, excluded = [], {"status": 0, "duplicate": 0, "errors": 0}
+    held = _held_lines(holdout or [])
+    if holdout:
+        excluded["holdout"] = 0
+    rejected: set[int] = set()
     for item in store.iter_records(name):
         if item["score"] is None:
             raise RuntimeError("Some records are not validated yet; run dataset_validate first")
+        if item["status"] == "rejected":
+            rejected.add(item["id"])
         if item["status"] not in wanted:
             excluded["status"] += 1
-        elif item["dup_of"] or (not include_near_duplicates
+        elif held and any(k in held for k in _keys(item)):
+            excluded["holdout"] += 1
+        # The copy of a line that a reviewer has since rejected is no longer a duplicate.
+        elif (item["dup_of"] and item["dup_of"] not in rejected) or (not include_near_duplicates
                                 and any(i.startswith("near_duplicate") for i in item["issues"])):
             excluded["duplicate"] += 1
         elif validate.blocking(item):
@@ -81,6 +110,10 @@ def create_version(name: str, ratios=(0.8, 0.1, 0.1), seed: int = 13, require_re
             included.append(item)
     if not included:
         raise ValueError(f"No usable records (excluded: {excluded})")
+    if ratios[0] or ratios[1]:
+        check_training_source(name)
+        for row in included:
+            check_training_source(row["source"])
     splits = split_groups(included, tuple(ratios), seed)
 
     root = store.directory(name)
@@ -93,7 +126,7 @@ def create_version(name: str, ratios=(0.8, 0.1, 0.1), seed: int = 13, require_re
             with (staging / f"{split}.jsonl").open("w", encoding="utf-8", newline="\n") as handle:
                 for item in items:
                     handle.write(json.dumps(_public(item, kind), ensure_ascii=False) + "\n")
-        if kind == "voice":
+        if kind != "translation":
             (staging / "audio").mkdir()
             for audio in {i["audio"] for i in included}:
                 shutil.copy2(root / audio, staging / audio)
@@ -102,7 +135,7 @@ def create_version(name: str, ratios=(0.8, 0.1, 0.1), seed: int = 13, require_re
         warnings = [f"{split} is empty: too few separate sources/speakers" for split, n in zip(SPLITS, ratios)
                     if n and not splits[split]]
         manifest = {"dataset": name, "version": version, "kind": kind, "created_at": time.time(), "seed": seed,
-                    "ratios": list(ratios), "require_review": require_review,
+                    "ratios": list(ratios), "require_review": require_review, "holdout": holdout or [],
                     "counts": {s: len(v) for s, v in splits.items()},
                     "sources": {s: sorted({i["source"] for i in v}) for s, v in splits.items()},
                     "licenses": sorted({i["license"] for i in included}), "excluded": excluded,

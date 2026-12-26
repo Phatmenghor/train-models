@@ -6,6 +6,7 @@ import json
 import re
 import shutil
 import time
+import zipfile
 from itertools import islice
 from pathlib import Path
 from typing import Iterator
@@ -110,6 +111,34 @@ def parallel_lines(zh_path: Path, km_path: Path) -> Iterator[dict]:
             yield {"zh": a.strip(), "km": b.strip()}
 
 
+def _alt_files(archive: Path, work: Path) -> tuple[Path, Path] | None:
+    """The ALT parallel corpus zip: one `data_<lang>.txt` per language, lines keyed by sentence id."""
+    with zipfile.ZipFile(archive) as bundle:
+        names = {Path(n).name for n in bundle.namelist()}
+    if not {"data_zh.txt", "data_khm.txt"} <= names:
+        return None
+    if not work.exists():
+        registry.safe_extract(archive, work)
+    return tuple(next(work.rglob(name)) for name in ("data_zh.txt", "data_khm.txt"))
+
+
+def alt_rows(zh_path: Path, km_path: Path, articles: int | None = None) -> list[dict]:
+    """Join on the sentence id `SNT.<article>.<number>`; each article is one source, so it stays in one split.
+    `articles` keeps only the first N articles (by number), for a small set."""
+    def read(path: Path) -> dict[str, str]:
+        lines = (line.split("\t", 1) for line in path.read_text(encoding="utf-8-sig").split("\n"))
+        return {p[0]: p[1].strip() for p in lines if len(p) == 2}
+
+    zh, km = read(zh_path), read(km_path)
+    order = sorted((k for k in zh if k in km), key=lambda k: [int(n) for n in re.findall(r"\d+", k)])
+    if not order:
+        raise ValueError("No sentence ids are shared by the Chinese and Khmer files")
+    keep = list(dict.fromkeys(k.split(".")[1] for k in order))[:int(articles) if articles else None]
+    wanted = set(keep)
+    return [{"zh": zh[k], "km": km[k], "source": f"alt-{k.split('.')[1]}"} for k in order
+            if k.split(".")[1] in wanted]
+
+
 def _moses_pair(archive: Path, work: Path) -> tuple[Path, Path]:
     if not work.exists():
         registry.safe_extract(archive, work)
@@ -131,7 +160,7 @@ def _source_rows(path: Path, kind: str, params: dict, work: Path) -> tuple[Itera
             raise ValueError("A dataset folder needs exactly one metadata table (jsonl, json, csv, tsv)")
         path = found[0]
     suffix = path.suffix.lower()
-    if kind == "voice":
+    if kind != "translation":
         if suffix == ".wav":
             return iter([{"audio": path.name, "text": params.get("text", "")}]), path.parent
         return rows(path, params.get("columns")), path.parent
@@ -141,6 +170,8 @@ def _source_rows(path: Path, kind: str, params: dict, work: Path) -> tuple[Itera
             return iter(pair_subtitles(path, other, float(params.get("min_overlap", 0.5)))), path.parent
         return parallel_lines(path, other), path.parent
     if suffix == ".zip":
+        if alt := _alt_files(path, work):
+            return iter(alt_rows(*alt, params.get("articles"))), work
         return parallel_lines(*_moses_pair(path, work)), work
     if suffix in SUBTITLE_SUFFIXES:
         raise ValueError("Subtitle import needs both files: path (Chinese) and km_path (Khmer)")
@@ -166,7 +197,7 @@ def _convert(row: dict, kind: str, params: dict, base: Path, dataset: str) -> di
         item[name] = (item[name] or str(params.get(name, ""))).strip()
     item["context"] = json.dumps(item["context"], ensure_ascii=False) if item["context"] else None
     item.update(audio="", audio_sha=None)
-    if kind != "voice":
+    if kind == "translation":
         return item
     item["zh"] = ""
     name = _field(row, "audio", fields)
@@ -210,7 +241,8 @@ def run_import(params: dict, job_id: str, work: Path, check=lambda: None, progre
     dataset = store.create(params["dataset"], kind)["name"]
     path = config.safe_path(params["path"])
     source, base = _source_rows(path, kind, params, work / "extracted")
-    params = {**params, "source": params.get("source") or ("" if kind == "voice" else path.stem)}
+    # Audio tables and ALT name their own sources; a file name would hide a missing one.
+    params = {**params, "source": params.get("source") or ("" if kind != "translation" else path.stem)}
     with db.session() as c:
         row = c.execute("SELECT done FROM dataset_imports WHERE job_id=?", (job_id,)).fetchone()
     done = row["done"] if row else 0

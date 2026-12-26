@@ -5,8 +5,15 @@ one receives the surrounding lines, the glossary and character notes in its prom
 """
 from __future__ import annotations
 
+import os
+import re
+
 from shadow import registry
 from shadow.components.base import Component
+
+STOP_SEQUENCES = ["\n\n", "Chinese:", "中文:"]
+_PREFIX_RE = re.compile(r"^(?:khmer(?:\s+translation)?|translation|output|ភាសាខ្មែរ)\s*[:：]\s*", re.IGNORECASE)
+_QUOTE_PAIRS = (('"', '"'), ("'", "'"), ("“", "”"), ("「", "」"), ("`", "`"))
 
 
 def build_prompt(text: str, glossary: dict[str, str] | None, context: list[str] | None,
@@ -23,9 +30,45 @@ def build_prompt(text: str, glossary: dict[str, str] | None, context: list[str] 
     return "\n\n".join(parts)
 
 
+def estimate_max_tokens(text: str, max_length: int = 200) -> int:
+    """Scale output token budget tightly to source Chinese line length."""
+    budget = min(256, max(48, len(text.strip()) * 4))
+    return min(max_length, budget)
+
+
+def sanitize_output(text: str) -> str:
+    """Strip wrapper quotes and common model label prefixes from translated output."""
+    cleaned = text.strip()
+    cleaned = _PREFIX_RE.sub("", cleaned).strip()
+    while len(cleaned) >= 2:
+        unwrapped = False
+        for left, right in _QUOTE_PAIRS:
+            if cleaned.startswith(left) and cleaned.endswith(right):
+                cleaned = cleaned[len(left):-len(right)].strip()
+                unwrapped = True
+                break
+        if not unwrapped:
+            break
+    return cleaned
+
+
+def _resolve_gpu_layers(device: str) -> int:
+    if device != "cuda":
+        return 0
+    raw = os.environ.get("SHADOW_LLM_GPU_LAYERS")
+    if raw is None or not raw.strip():
+        return -1
+    return int(raw)
+
+
 class LlamaTranslator(Component):
     supports_context = True
-    context_window = 2048
+    context_window = 1024
+
+    def __init__(self, model_id: str, **options):
+        super().__init__(model_id, **options)
+        self._cache: dict[tuple, tuple[str, bool]] = {}
+        self.last_flags: list[list[str]] = []
 
     def _load(self):
         try:
@@ -33,17 +76,59 @@ class LlamaTranslator(Component):
         except ImportError as error:
             raise RuntimeError("llama-cpp-python is not installed; rebuild with INSTALL_LLM=1") from error
         files = registry.get(self.model_id)["meta"]["model_files"]
-        return Llama(model_path=str(registry.path_of(self.model_id) / files["gguf"]), n_ctx=self.context_window,
-                     n_threads=self.threads, n_gpu_layers=-1 if self.device == "cuda" else 0, verbose=False)
+        model_path = str(registry.path_of(self.model_id) / files["gguf"])
+        default_window = 2048 if self.model_id == "mt-hymt2-1.8b-gguf" else self.context_window
+        n_ctx = int(os.environ.get("SHADOW_LLM_CTX") or default_window)
+        gpu_layers = _resolve_gpu_layers(self.device)
+        if gpu_layers != 0:
+            try:
+                return Llama(model_path=model_path, n_ctx=n_ctx, n_threads=self.threads,
+                             n_gpu_layers=gpu_layers, verbose=False)
+            except (RuntimeError, MemoryError, ValueError):
+                pass
+        return Llama(model_path=model_path, n_ctx=n_ctx, n_threads=self.threads,
+                     n_gpu_layers=0, verbose=False)
 
     def translate(self, texts: list[str], *, glossary: dict[str, str] | None = None, context: list[str] | None = None,
-                  characters: str | None = None, repetition_penalty: float = 1.05, max_length: int = 200,
+                  characters: str | None = None, repetition_penalty: float = 1.05, max_length: int | None = None,
                   **_unused) -> list[str]:
+        self.last_flags = []
+        if max_length is not None and max_length <= 0:
+            raise ValueError("max_length must be positive")
+        glossary_tuple = tuple(sorted((glossary or {}).items()))
         outputs = []
         for index, text in enumerate(texts):
             nearby = context if context is not None else texts[max(0, index - 3):index] + texts[index + 1:index + 3]
-            reply = self.model.create_chat_completion(
-                messages=[{"role": "user", "content": build_prompt(text, glossary, nearby, characters)}],
-                temperature=0.2, max_tokens=max_length, repeat_penalty=repetition_penalty)
-            outputs.append(reply["choices"][0]["message"]["content"].strip())
+            context_tuple = tuple(nearby)
+            # Khmer often needs far more than four tokens per Chinese character on Hy-MT2.
+            hymt = self.model_id == "mt-hymt2-1.8b-gguf"
+            if hymt:
+                token_budget = min(1024, max_length or 1024)
+            else:
+                token_budget = estimate_max_tokens(text, max_length or 200)
+            cache_key = (text, context_tuple, glossary_tuple, characters or "", repetition_penalty, token_budget)
+            cached = self._cache.get(cache_key)
+            if cached is None:
+                prompt = build_prompt(text, glossary, nearby, characters)
+                if hymt:
+                    # Reserve room for role markers and the chat template as well as the raw prompt.
+                    available = self.model.n_ctx() - len(self.model.tokenize(prompt.encode("utf-8"))) - 32
+                    if available < 1:
+                        raise ValueError("Hy-MT2 context is full. Shorten the line or context, or increase SHADOW_LLM_CTX.")
+                    token_budget = min(token_budget, available)
+                # A larger allowance is only useful after a length stop. Keep the same
+                # sampling seed to minimize changes to previously generated content.
+                budgets = (384, token_budget) if hymt and token_budget > 384 else (token_budget,)
+                for budget in budgets:
+                    reply = self.model.create_chat_completion(
+                        messages=[{"role": "user", "content": prompt}],
+                        temperature=0.2, max_tokens=budget, repeat_penalty=repetition_penalty,
+                        stop=STOP_SEQUENCES, **({"seed": 193} if hymt else {}))
+                    choice = reply["choices"][0]
+                    if choice.get("finish_reason") != "length":
+                        break
+                cached = (sanitize_output(choice["message"]["content"]), choice.get("finish_reason") == "length")
+                self._cache[cache_key] = cached
+            outputs.append(cached[0])
+            self.last_flags.append(["token_limit"] if cached[1] else [])
         return outputs

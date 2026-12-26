@@ -59,11 +59,12 @@ Khmer OS but may lack a Chinese font, in which case Chinese shows as boxes in sc
 
 | File | Content |
 |---|---|
+| `desktop/theme.py` | Shadow Translator-aligned dark QSS palette (`#121417`/`#1a1d23`/`#6947d6`), status colors, Khmer wrapping, secret redaction |
 | `desktop/client.py` | threaded HTTP client, streamed upload and download |
-| `desktop/widgets.py` | table with loading/empty/error states, result tree, schema-driven form, job table, log view |
-| `desktop/pages.py` | the pages |
-| `desktop/app.py` | window, sidebar, settings, refresh |
-| `desktop/i18n.py` | all interface text in both languages |
+| `desktop/widgets.py` | `DataTable`, `MetricCard` + `TraceSparkline`, `LossChartWidget`, `LogViewer`, `ChoiceBox`, `ResultView`, `Form`, `JobTable` |
+| `desktop/pages.py` | grouped pages, `ModelDetailsDialog`, `JobMonitorDialog`, quick actions |
+| `desktop/app.py` | window (`1310x820`, persisted geometry), top header bar, grouped sidebar, settings, refresh |
+| `desktop/i18n.py` | all interface text in both English and Khmer |
 
 Server field names, job stages, messages and error texts are shown as the server sends them (English).
 

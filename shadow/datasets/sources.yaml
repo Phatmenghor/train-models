@@ -52,10 +52,14 @@ sources:
     license_verified: true
     verified: true
     size_note: about 20000 sentences, 21 MB download
-    notes: Per-language files keyed by sentence id; join km and zh on the id before importing (not automated).
+    notes: >-
+      NICT translations of English Wikinews (CC BY 2.5); README in the package states CC BY 4.0, cite
+      Riza et al. 2016. Import the zip directly; sentences are joined by id and each article is one source.
+      `articles` limits the import to the first N articles. News domain, not dialogue.
     files:
       - name: ALT-Parallel-Corpus-20191206.zip
         url: https://www2.nict.go.jp/astrec-att/member/mutiyama/ALT/ALT-Parallel-Corpus-20191206.zip
+        sha256: 05f7b31b517d4c4e074bb7fb57277758c0e3e15d1ad9cfc5727e9bce79b07bbd
   flores-plus:
     name: FLORES+ evaluation set (khm_Khmr, cmn_Hans)
     component: translate
@@ -80,7 +84,16 @@ sources:
     license_verified: true
     verified: true
     size_note: 826 MB (866086951 bytes)
-    notes: Unzip, then import line_index.tsv as a voice dataset with columns and speaker_pattern (see docs/DATASETS.md).
+    notes: >-
+      With `limit`, a few clips per speaker are read from the remote zip and are ready to import as a voice
+      dataset. Full archive: unzip, then import line_index.tsv with columns and speaker_pattern (docs/DATASETS.md).
+      No per-speaker consent forms are distributed.
+    sample:
+      reader: openslr42
+      url: https://openslr.org/resources/42/km_kh_male.zip
+      speaker_pattern: "(kh[a-z]_\\d+)_"
+      speakers: 4
+      consent: "Recorded and published by Google for speech research under CC-BY-SA-4.0 (openslr.org/42); no per-speaker consent form distributed; not permission to clone an identifiable voice"
     files:
       - name: km_kh_male.zip
         url: https://openslr.org/resources/42/km_kh_male.zip
@@ -90,8 +103,16 @@ sources:
     url: https://huggingface.co/datasets/google/fleurs
     license: CC-BY-4.0
     license_verified: true
-    verified: false
-    notes: Fetch with the Hugging Face tooling; per-language files were not inspected here.
+    verified: true
+    notes: >-
+      Read speech of FLoRes sentences, no speaker ids (import as kind asr). With `limit` and `language`, only
+      the first recordings of the dev split are streamed; the test split is not touched.
+    sample:
+      reader: fleurs
+      base: https://huggingface.co/datasets/google/fleurs/resolve
+      revision: 70bb2e84b976b7e960aa89f1c648e09c59f894dd
+      split: dev
+      languages: [cmn_hans_cn, km_kh]
   aishell1:
     name: AISHELL-1 Mandarin read speech
     component: asr

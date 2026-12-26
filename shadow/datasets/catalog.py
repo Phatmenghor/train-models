@@ -6,7 +6,7 @@ from pathlib import Path
 import yaml
 
 from shadow import config, registry
-from shadow.datasets import validate
+from shadow.datasets import samples, validate
 
 SOURCES = Path(__file__).with_name("sources.yaml")
 
@@ -16,10 +16,23 @@ def sources() -> dict[str, dict]:
         return yaml.safe_load(handle)["sources"]
 
 
-def download(source_id: str, progress=lambda fraction, name: None) -> dict:
+def download(source_id: str, progress=lambda fraction, name: None, limit: int | None = None,
+             language: str = "") -> dict:
+    """Download the whole source, or with `limit` only that many recordings (sources with `sample`)."""
+    if config.is_offline():
+        raise RuntimeError(
+            f"Offline mode is active (SHADOW_OFFLINE=1); refusing dataset download for {source_id}"
+        )
     entry = sources().get(source_id)
     if entry is None:
         raise KeyError(f"{source_id} is not in the dataset catalog")
+    if limit is not None:
+        if "sample" not in entry:
+            raise ValueError(f"{source_id} cannot be sampled; download it without limit")
+        result = samples.fetch({"license": entry["license"], **entry["sample"]},
+                               config.INPUTS / "sources" / source_id, int(limit), language, progress)
+        return {"source_id": source_id, "license": entry["license"], "license_verified": entry["license_verified"],
+                "path": result["folder"].relative_to(config.DATA).as_posix(), "clips": result["clips"]}
     if not entry.get("files"):
         raise ValueError(f"{source_id} has no direct download; see {entry['url']}. {entry.get('notes', '')}")
     directory = config.INPUTS / "sources" / source_id

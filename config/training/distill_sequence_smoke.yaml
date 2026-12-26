@@ -1,0 +1,24 @@
+# Smoke variant of distill_sequence.yaml: same model, batch and accumulation, 6 steps, registers nothing.
+# A mechanical check only; the result says nothing about quality.
+name: zh-km-distill-seq-smoke
+method: distill_sequence
+base_model: mt-m2m100-418m-base
+student_layers: 6
+teacher_model: mt-nllb-600m-base
+dataset: smoke-zh-km/v1
+epochs: 3
+max_source_length: 128
+max_target_length: 128
+precision: auto
+save_steps: 3
+eval_samples: 4
+batch_size: 2
+gradient_accumulation: 16
+optimizer: adafactor
+gradient_checkpointing: true
+learning_rate: 5.0e-5
+teacher_beams: 4
+mix_gold: true
+max_steps: 6
+eval_steps: 1000
+early_stopping_patience: 0

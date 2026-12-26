@@ -183,7 +183,7 @@ def retry(job_id: str, params: dict | None = None) -> dict:
     if job["status"] not in (FAILED, CANCELLED, COMPLETED):
         raise ValueError(f"Job {job_id} is {job['status']}; only finished jobs can be retried")
     merged = {**{k: v for k, v in job["params"].items() if k not in ONE_SHOT}, **(params or {})}
-    return transition(job_id, QUEUED, params=json.dumps(merged), error=None, finished_at=None, progress=0)
+    return transition(job_id, QUEUED, params=json.dumps(merged), error=None, finished_at=None, progress=0, stage="", message="Queued for retry")
 
 
 def add_log(job_id: str, message: str, level: str = "info") -> None:
@@ -257,7 +257,7 @@ def run_job(job_id: str) -> dict:
         context.check()  # paused or cancelled while preparing
         transition(job_id, RUNNING)
         result = handlers[job["type"]](context, job["params"])
-        return transition(job_id, COMPLETED, progress=1.0, finished_at=time.time(),
+        return transition(job_id, COMPLETED, progress=1.0, finished_at=time.time(), message="Completed",
                           result=json.dumps(result, ensure_ascii=False, default=str))
     except JobCancelled:
         context.log("Cancelled by request")
@@ -301,20 +301,34 @@ def worker_alive(max_age: float = 30) -> bool:
         return False
 
 
+def _monitor_worker():
+    import multiprocessing
+    from shadow import hardware
+    parent = multiprocessing.parent_process()
+    heartbeat = config.DB_PATH.parent / "worker.heartbeat"
+    temporary = heartbeat.with_suffix(f".{os.getpid()}.tmp")
+    info = hardware.detect()
+    while parent.is_alive():
+        try:
+            temporary.write_text(str(time.time()))
+            temporary.replace(heartbeat)
+            hardware.publish(info)
+        except Exception:
+            log.exception("Could not publish worker heartbeat or hardware usage")
+        parent.join(timeout=5)
+
+
 def work(poll_seconds: float = 1.0, once: bool = False) -> None:
     """Single sequential worker: models are never loaded side by side on small machines."""
     config.ensure_dirs()
     recover_interrupted()
     load_handlers()
-    heartbeat = config.DB_PATH.parent / "worker.heartbeat"
-    import threading
-
-    def beat() -> None:
-        while True:
-            heartbeat.write_text(str(time.time()))
-            time.sleep(5)
-
-    threading.Thread(target=beat, daemon=True).start()
+    # Long native diarization calls retain the GIL, starving any heartbeat thread.
+    # One child monitors this worker's process lifetime independently of inference.
+    import multiprocessing
+    if not once:
+        monitor = multiprocessing.get_context("spawn").Process(target=_monitor_worker, daemon=True)
+        monitor.start()
     while True:
         job_id = claim_next()
         if job_id:

@@ -6,12 +6,17 @@ x-common: &common
     context: .
     dockerfile: docker/Dockerfile
     target: runtime
+    args: {APT_MIRROR: "${APT_MIRROR:-}"}
   environment: &env
     SHADOW_PROFILE: ${SHADOW_PROFILE:-lite}
     SHADOW_API_TOKEN: ${SHADOW_API_TOKEN:-}
     HF_TOKEN: ${HF_TOKEN:-}
     # Set to 1 after models are downloaded to forbid any Hugging Face network access.
     HF_HUB_OFFLINE: ${SHADOW_OFFLINE:-0}
+    SHADOW_LLM_GPU_LAYERS: ${SHADOW_LLM_GPU_LAYERS:-}
+    SHADOW_LLM_CTX: ${SHADOW_LLM_CTX:-}
+    SHADOW_DIARIZATION_THRESHOLD: ${SHADOW_DIARIZATION_THRESHOLD:-}
+    SHADOW_TEST_MEDIA_MAX_GB: ${SHADOW_TEST_MEDIA_MAX_GB:-}
   volumes:
     - ${SHADOW_DATA_DIR:-./data}:/data
     - db:/data/db
@@ -34,7 +39,7 @@ services:
   worker:
     <<: *common
     image: shadow-ai-studio:training
-    build: {context: ., dockerfile: docker/Dockerfile, target: training, args: {APT_MIRROR: "${APT_MIRROR:-}"}}
+    build: {context: ., dockerfile: docker/Dockerfile, target: training, args: {APT_MIRROR: "${APT_MIRROR:-}", INSTALL_LLM: "${INSTALL_LLM:-0}"}}
     command: ["python", "-m", "shadow.jobs"]
     mem_limit: ${SHADOW_WORKER_MEMORY:-5g}
     profiles: [cpu]
@@ -46,8 +51,10 @@ services:
       context: .
       dockerfile: docker/Dockerfile
       target: training
-      args: {TORCH_INDEX: "https://download.pytorch.org/whl/cu126", APT_MIRROR: "${APT_MIRROR:-}"}
+      args: {TORCH_INDEX: "https://download.pytorch.org/whl/cu126", APT_MIRROR: "${APT_MIRROR:-}", INSTALL_LLM: "${INSTALL_LLM:-0}"}
     command: ["python", "-m", "shadow.jobs"]
+    mem_limit: ${SHADOW_WORKER_MEMORY:-12g}
+    shm_size: 2g
     deploy:
       resources:
         reservations:
@@ -76,7 +83,7 @@ services:
     profiles: [dev]
 
   tensorboard:
-    image: shadow-ai-studio:training
+    image: ${SHADOW_TRAINING_IMAGE:-shadow-ai-studio:training}
     command: ["tensorboard", "--logdir", "/data/checkpoints", "--host", "0.0.0.0"]
     volumes: ["${SHADOW_DATA_DIR:-./data}:/data:ro"]
     ports: ["127.0.0.1:6006:6006"]

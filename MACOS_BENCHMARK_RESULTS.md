@@ -39,7 +39,14 @@ Measured via `python -m scripts.benchmark_apple` in isolated offline processes (
 
 \* `tts-khm-female-vits` has a stochastic VITS duration predictor in ONNX that varies slightly across repeated calls after a single `onnxruntime.set_seed()`.
 
-## 3. Automatic Runtime Selection Policy on macOS
+## 3. Paired NTREX-128 Evaluation (`ntrex128-zh-km/v1`, First 30 Test Rows, Native M1 Pro)
+
+| Model | Device / Runtime | chrF | Char BLEU | Time (s) | Lines/s |
+| --- | --- | --- | --- | --- | --- |
+| `mt-nllb-600m` | Native macOS CPU INT8 (`int8_float32`) | 36.82 | 41.48 | **16.93** | **1.77** |
+| `mt-hymt2-1.8b-gguf` | Native macOS Apple Metal (`33/33` layers) | **38.44** | **43.67** | 82.37 | 0.36 |
+
+## 4. Automatic Runtime Selection Policy on macOS
 
 Based on the measured results above:
 - **Docker backend (`api` + `worker`)**: Runs ARM64 CPU INT8 (`asr-whisper-small`, `mt-nllb-600m`), ONNX CPU (`spk-diarization`, `sep-spleeter`, `tts-khm-female-vits`), and PyTorch CPU (`tts-mms-khm`, `tts-khm-male-vits`). End-to-end 12 s full MP4 dubbing completed in **15.09 s** (selective 1-line regeneration in **4.04 s**).

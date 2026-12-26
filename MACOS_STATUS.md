@@ -44,7 +44,10 @@ Total model storage on macOS preview: **~2.68 GiB**.
 
 | Check | Windows Handover (`ad46f69`) | macOS ARM64 (Measured) |
 | --- | --- | --- |
-| Automated regression suite (`pytest`) | 163 passed in 179.44 s (Docker x86_64) | **184 passed** in 93.64 s (Docker ARM64 offline) · **184 passed** in 66.05 s (native macOS `.venv`) |
+| Automated regression suite (`pytest`) | 163 passed in 179.44 s (Docker x86_64) | **186 passed** in 92.65 s (Docker ARM64 offline) · **186 passed** in 67.86 s (native macOS `.venv`) |
+| Dashboard Readiness (macOS Preview) | 27/32 (84% Windows pre-shutdown) | **22/32 (69%)** — 6/10 groups 100%, 4 blocked (rights), 1 needs human review, 5 pending (movie clips/smoke) |
+| Exported Artifacts | 5 component ZIPs + lite bundle | **5/5 component ZIPs + `shadow-bundle-lite.zip` (1.23 GiB) + `tts-mms-khm-onnx/model.onnx` (114.3 MB)** |
+| Public Eval Dataset | 8 Windows dataset versions | `ntrex128-zh-km/v1` (1,996 test lines, CC-BY-SA-4.0, validated) |
 | Strict offline inference (`--network none`) | Verified | Verified (`mt-nllb-600m` + `tts-mms-khm` in ARM64 Docker) |
 | End-to-end movie dubbing (`mode=full`) | Verified on 15m/2m Spring clips | Verified on 12s `macos-preview.mp4` (`15.09 s` full render, `4.04 s` selective line regen, original preserved) |
 | Playback & Review UI (`verify_playback` / `verify_movie_ui`) | Verified on Windows | Verified on native macOS PySide6 Multimedia (5/5 tracks, zero errors; dual-voice UI workflow passed) |

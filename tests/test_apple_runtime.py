@@ -23,6 +23,10 @@ def test_resolve_device_mps_capability_gating(monkeypatch):
         assert base.resolve_device("auto", mps_capable=True) == "mps"
         assert base.resolve_device("mps", mps_capable=False) == "mps"
         assert base.resolve_device("cpu", mps_capable=True) == "cpu"
+        # Global SHADOW_DEVICE=mps must not force MPS onto CPU-policy adapters (e.g. CTranslate2)
+        monkeypatch.setenv("SHADOW_DEVICE", "mps")
+        assert base.resolve_device("auto", mps_capable=False) == "cpu"
+        assert base.resolve_device("auto", mps_capable=True) == "mps"
 
 
 def test_resolve_device_mps_unavailable_raises(monkeypatch):
@@ -35,11 +39,44 @@ def test_resolve_device_mps_unavailable_raises(monkeypatch):
 
 def test_llm_resolve_gpu_layers_apple_metal(monkeypatch):
     monkeypatch.delenv("SHADOW_LLM_GPU_LAYERS", raising=False)
+    monkeypatch.delenv("SHADOW_DEVICE", raising=False)
     with patch.object(llm_translate, "_apple_metal_available", return_value=True):
         assert llm_translate._resolve_gpu_layers("cpu", "auto") == -1
         assert llm_translate._resolve_gpu_layers("cpu", "cpu") == 0
+        monkeypatch.setenv("SHADOW_DEVICE", "cpu")
+        assert llm_translate._resolve_gpu_layers("cpu", "auto") == 0
+        monkeypatch.delenv("SHADOW_DEVICE", raising=False)
         monkeypatch.setenv("SHADOW_LLM_GPU_LAYERS", "12")
         assert llm_translate._resolve_gpu_layers("cpu", "auto") == 12
+
+
+def test_llm_sanitize_output_strips_quoted_prefix():
+    assert llm_translate.sanitize_output('"Khmer: សួស្តី"') == "សួស្តី"
+    assert llm_translate.sanitize_output('"Khmer": សួស្តី') == "សួស្តី"
+    assert llm_translate.sanitize_output('Khmer translation: "សួស្តី"') == "សួស្តី"
+
+
+def test_workflow_apple_gpu_reconciliation_not_cuda():
+    from desktop.workflow import reconcile_gpu_status
+
+    res = reconcile_gpu_status(
+        {"gpus": [{"vendor": "apple", "name": "Apple M1 Pro", "cores": 14, "unified_memory": True}], "mps": True},
+        {},
+        {},
+    )
+    assert res["worker_device"] == "apple"
+    assert res["gpu_runtime_status"] == "active"
+    assert "CUDA" not in res["detail"]
+    assert "Apple" in res["detail"]
+
+    # Without mps/metal_llama, Apple GPU inventory alone must not claim active runtime
+    res_no_accel = reconcile_gpu_status(
+        {"gpus": [{"vendor": "apple", "name": "Apple M1 Pro", "cores": 14, "unified_memory": True}]},
+        {},
+        {},
+    )
+    assert res_no_accel["worker_device"] == "apple"
+    assert res_no_accel["gpu_runtime_status"] == "unavailable"
 
 
 def test_hardware_detect_reports_apple_fields():

@@ -1,7 +1,17 @@
 # Development Progress
 
-Shadow AI Studio · 2026-12-26T16:53:19+07:00 · Generated from project_status.json
+Shadow AI Studio · 2026-12-26 · macOS Apple Silicon M1 Pro Milestone Log
 
-Recovered main with extensive pre-existing edits. Source snapshot C:/developer/shadow-source-20261226-161037.zip. Restored the packet timeline, added stream checks, per-speaker VITS routing, a native review player, selective corrections, protected test corpora, version-specific rights review and a longer Hy-MT output budget. Verified with local models and offline containers. See git show --stat for the change list. The two-minute and 15-minute review passes used 18 and 65 draft edits, respectively. See reports/recovery/editorial-*.json. Native speakers must check the name transliterations and compressed lines.
-
-The dashboard, Docker controls, Windows shortcut, progress monitoring, review workflow, model and dataset management, evaluation sheets, training adapters, optimization tools, notebooks and regression tests are in Git. Both editorial retries and both short clip experiments finished. Windows work is paused.
+- **Windows Handover Baseline (`ad46f69`)**: 163/163 Docker x86_64 tests passed, 13 verified models, 39 completed / 4 cancelled / 2 failed / 0 active jobs, 83 Khmer editorial drafts, 8 dataset versions, GTX 1660 SUPER CUDA benchmarks.
+- **macOS Migration Milestone 1 (`6970273`)**:
+  - Built native `linux/arm64` Docker images (`runtime` 931 MB, `training` 2.93 GB, `test` with `aarch64` `PySide6-Essentials==6.8.0.2`).
+  - Downloaded & SHA-256 verified all 8 required models (~2.68 GiB).
+  - Installed `llama-cpp-python 0.3.38` Apple Metal wheel in `.venv` and benchmarked all 8 models across ARM64 Docker CPU, native macOS CPU, PyTorch MPS, ONNX CoreML, and Apple Metal.
+  - Installed `~/Applications/Shadow AI Studio.app`, verified 5-track playback, dual-voice UI workflow, end-to-end 12 s MP4 dubbing (`15.09 s`), selective line regeneration (`4.04 s`), pause/resume/cancel, and strict `--network none` offline inference.
+- **macOS Migration Milestone 2 (Antigravity + OpenAI Codex CLI Collaboration)**:
+  - Connected `codex-cli 0.179.0` for independent architecture & dashboard progress audit.
+  - Resolved confirmed runtime, sanitization, GPU reconciliation, and dashboard refresh bugs.
+  - Imported & validated public `ntrex128-zh-km/v1` (1,996 test lines, CC-BY-SA-4.0) and ran paired NTREX-30 evaluation (`mt-hymt2-1.8b-gguf` Apple Metal `chrF 38.44` vs `mt-nllb-600m` CPU INT8 `chrF 36.82`).
+  - Exported `tts-mms-khm` ONNX (`114.3 MB`), all 5 component packages, and `shadow-bundle-lite.zip` (`1.23 GiB`).
+  - Added atomic evidence persistence (`scripts/record_evidence.py`) and updated live macOS preview dashboard readiness from `31% (10/32)` to **`69% (22/32)`** with zero fabricated items.
+  - Verified **186/186 tests passed** natively on macOS (67.86 s) and **186/186 tests passed** offline in ARM64 Docker (92.65 s).

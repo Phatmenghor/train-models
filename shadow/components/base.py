@@ -10,8 +10,9 @@ import psutil
 
 def resolve_device(requested: str = "auto", *, mps_capable: bool = False) -> str:
     """`auto` follows SHADOW_DEVICE, then uses CUDA (or MPS when the adapter supports it)."""
-    if requested == "auto":
-        requested = os.environ.get("SHADOW_DEVICE") or "auto"
+    from_env = requested == "auto"
+    if from_env:
+        requested = (os.environ.get("SHADOW_DEVICE") or "auto").strip().lower()
     if requested not in ("auto", "cpu", "cuda", "mps"):
         raise ValueError(f"Device must be auto, cpu, cuda or mps, not {requested!r}")
     if requested == "cpu":
@@ -29,6 +30,10 @@ def resolve_device(requested: str = "auto", *, mps_capable: bool = False) -> str
             raise RuntimeError("SHADOW_DEVICE=cuda but no CUDA GPU is visible to this process")
         return "cuda"
     if requested == "mps":
+        # A global SHADOW_DEVICE=mps preference must not force MPS onto adapters
+        # whose verified policy is CPU (e.g., CTranslate2 / faster-whisper).
+        if from_env and not mps_capable:
+            return "cpu"
         if not mps_available:
             raise RuntimeError("SHADOW_DEVICE=mps but Apple MPS is not available in this process")
         return "mps"

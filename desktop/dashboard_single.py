@@ -173,9 +173,10 @@ def reconcile_gpu_status(usage=None, docker_info=None, hardware=None, health=Non
     gpu.setdefault("vram_total_mb", gpu.get("memory_mb"))
     info["gpu"] = gpu
     state = workflow.reconcile_gpu_status(hardware, usage, info)
-    mode = "gpu" if state["worker_device"] == "cuda" else "cpu"
+    mode = "gpu" if state["worker_device"] == "cuda" else ("apple" if state["worker_device"] == "apple" else "cpu")
     if gpu.get("vendor") == "apple":
-        detail = [tr("docker_cpu_worker")]
+        native_apple = state["worker_device"] == "apple"
+        detail = ["Worker: Native Apple Silicon" if native_apple else tr("docker_cpu_worker")]
         utilization = gpu.get("utilization_pct")
         if utilization is not None:
             detail.append(f"{tr('gpu_host_load')} {utilization:.0f}%")
@@ -186,8 +187,9 @@ def reconcile_gpu_status(usage=None, docker_info=None, hardware=None, health=Non
         value = f"{gpu['name']} · {cores}" if cores else gpu["name"]
         if cores:
             value += tr("gpu_core_suffix")
-        return {"value": value, "detail": " · ".join(detail), "sample": utilization, "worker_mode": "cpu"}
-    detail = [f"Worker: {mode.upper()}"]
+        return {"value": value, "detail": " · ".join(detail), "sample": utilization,
+                "worker_mode": "apple" if native_apple else "cpu"}
+    detail = ["Worker: Native Apple Silicon" if mode == "apple" else f"Worker: {mode.upper()}"]
     if state["gpu_util"] is not None:
         detail.append(f"{state['gpu_util']:.0f}%")
     if state["vram_used_mb"] is not None:
@@ -209,6 +211,7 @@ def _discover_movie_outputs(outputs_root: Path | None = None) -> list[Path]:
                 continue
             markers = (
                 child / "movie_khmer.mp4",
+                child / "movie_khmer.mkv",
                 child / "processing_report.json",
                 child / "quality_report.json",
                 child / "translation.json",
@@ -462,7 +465,7 @@ class ResultReviewDialog(QDialog):
 
         actions = QHBoxLayout()
         actions.setSpacing(8)
-        self.btn_play_movie = button("play_khmer_movie", lambda: self._open_file("movie_khmer.mp4"), "btn_play_movie", primary=True)
+        self.btn_play_movie = button("play_khmer_movie", self._open_movie, "btn_play_movie", primary=True)
         self.btn_play_audio = button("play_khmer_audio", self._open_audio, "btn_play_audio")
         self.btn_open_subtitles = button("open_subtitles", self._open_subtitles, "btn_open_subtitles")
         self.btn_open_folder = button("open_output_folder", self._open_folder, "btn_open_output_folder")
@@ -596,7 +599,10 @@ class ResultReviewDialog(QDialog):
             return None
 
     def _load_run(self, run_dir: Path) -> None:
-        self.btn_play_movie.setEnabled(workflow.latest_output(run_dir, "movie_khmer.mp4").is_file())
+        self.btn_play_movie.setEnabled(
+            workflow.latest_output(run_dir, "movie_khmer.mp4").is_file()
+            or workflow.latest_output(run_dir, "movie_khmer.mkv").is_file()
+        )
         self.btn_play_audio.setEnabled(
             (workflow.latest_output(run_dir, "movie_khmer_audio.wav")).is_file() or (workflow.latest_output(run_dir, "khmer_dialogue.wav")).is_file()
         )
@@ -699,6 +705,16 @@ class ResultReviewDialog(QDialog):
         target = workflow.latest_output(run_dir, filename)
         if target.exists():
             QDesktopServices.openUrl(QUrl.fromLocalFile(str(target)))
+
+    def _open_movie(self) -> None:
+        run_dir = self._current_dir()
+        if not run_dir:
+            return
+        for name in ("movie_khmer.mp4", "movie_khmer.mkv"):
+            candidate = workflow.latest_output(run_dir, name)
+            if candidate.is_file():
+                QDesktopServices.openUrl(QUrl.fromLocalFile(str(candidate)))
+                return
 
     def _open_audio(self) -> None:
         run_dir = self._current_run_dir()
@@ -1131,39 +1147,53 @@ class SinglePageDashboard(QWidget):
                 self._rebuild_workflow()
 
         def _on_health(data):
-            self.apply_health(data)
-            _done()
+            try:
+                self.apply_health(data)
+            finally:
+                _done()
 
         def _on_usage(data):
-            self.apply_usage(data)
-            _done()
+            try:
+                self.apply_usage(data)
+            finally:
+                _done()
 
         def _on_jobs(data):
-            self._jobs_data = data if isinstance(data, list) else []
-            self._update_latest_results()
-            self._ingest_job_logs()
-            self._refresh_worker_logs()
-            _done()
+            try:
+                self._jobs_data = data if isinstance(data, list) else []
+                self._update_latest_results()
+                self._ingest_job_logs()
+                self._refresh_worker_logs()
+            finally:
+                _done()
 
         def _on_models(data):
-            if isinstance(data, list):
-                self._models_data = data
-            elif isinstance(data, dict) and isinstance(data.get("models"), list):
-                self._models_data = data["models"]
-            _done()
+            try:
+                if isinstance(data, list):
+                    self._models_data = data
+                elif isinstance(data, dict) and isinstance(data.get("models"), list):
+                    self._models_data = data["models"]
+            finally:
+                _done()
 
         def _on_datasets(data):
-            self._datasets_data = data if isinstance(data, list) else []
-            _done()
+            try:
+                self._datasets_data = data if isinstance(data, list) else []
+            finally:
+                _done()
 
         def _on_health_err(msg):
-            self._show_error(msg)
-            _done()
+            try:
+                self._show_error(msg)
+            finally:
+                _done()
 
         def _on_auth_err(msg):
-            self.problem.setText(f"{tr('error')}: {msg}")
-            self.problem.setVisible(True)
-            _done()
+            try:
+                self.problem.setText(f"{tr('error')}: {msg}")
+                self.problem.setVisible(True)
+            finally:
+                _done()
 
         def _on_silent_err(_msg):
             _done()

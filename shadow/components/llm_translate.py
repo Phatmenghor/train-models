@@ -13,7 +13,10 @@ from shadow import registry
 from shadow.components.base import Component
 
 STOP_SEQUENCES = ["\n\n", "Chinese:", "中文:"]
-_PREFIX_RE = re.compile(r"^(?:khmer(?:\s+translation)?|translation|output|ភាសាខ្មែរ)\s*[:：]\s*", re.IGNORECASE)
+_PREFIX_RE = re.compile(
+    r"""^(?:["'“「`](?:khmer(?:\s+translation)?|translation|output|ភាសាខ្មែរ)["'”」`]|(?:khmer(?:\s+translation)?|translation|output|ភាសាខ្មែរ))\s*[:：]\s*""",
+    re.IGNORECASE,
+)
 _QUOTE_PAIRS = (('"', '"'), ("'", "'"), ("“", "”"), ("「", "」"), ("`", "`"))
 
 
@@ -40,15 +43,15 @@ def estimate_max_tokens(text: str, max_length: int = 200) -> int:
 def sanitize_output(text: str) -> str:
     """Strip wrapper quotes and common model label prefixes from translated output."""
     cleaned = text.strip()
-    cleaned = _PREFIX_RE.sub("", cleaned).strip()
-    while len(cleaned) >= 2:
-        unwrapped = False
-        for left, right in _QUOTE_PAIRS:
-            if cleaned.startswith(left) and cleaned.endswith(right):
-                cleaned = cleaned[len(left):-len(right)].strip()
-                unwrapped = True
-                break
-        if not unwrapped:
+    while cleaned:
+        before = cleaned
+        if len(cleaned) >= 2:
+            for left, right in _QUOTE_PAIRS:
+                if cleaned.startswith(left) and cleaned.endswith(right):
+                    cleaned = cleaned[len(left):-len(right)].strip()
+                    break
+        cleaned = _PREFIX_RE.sub("", cleaned).strip()
+        if cleaned == before:
             break
     return cleaned
 
@@ -65,7 +68,10 @@ def _apple_metal_available() -> bool:
 
 
 def _resolve_gpu_layers(device: str, requested: str = "auto") -> int:
-    use_gpu = device in ("cuda", "mps") or (requested != "cpu" and _apple_metal_available())
+    effective = (os.environ.get("SHADOW_DEVICE") or "auto").strip().lower() if requested == "auto" else requested.strip().lower()
+    if effective == "cpu":
+        return 0
+    use_gpu = device in ("cuda", "mps") or _apple_metal_available()
     if not use_gpu:
         return 0
     raw = os.environ.get("SHADOW_LLM_GPU_LAYERS")

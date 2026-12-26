@@ -206,10 +206,12 @@ def reconcile_gpu_status(
             if nested:
                 host_gpu = nested
 
-    cuda_flag = bool(hw_inner.get("cuda_available")) or str(hw_inner.get("device", "")).lower() == "cuda"
+    cuda_flag = bool(hw_inner.get("cuda_available") or hw_inner.get("cuda")) or str(hw_inner.get("device", "")).lower() == "cuda"
     gpu_worker = any(isinstance(c, dict) and "worker-gpu" in str(c.get("name", ""))
                      and c.get("state") == "running" for c in docker_dict.get("containers", []))
-    container_has_gpu = container_gpu is not None or cuda_flag or gpu_worker
+    container_is_nvidia = container_gpu is not None and str(container_gpu.get("vendor", "")).lower() != "apple"
+    container_is_apple = container_gpu is not None and str(container_gpu.get("vendor", "")).lower() == "apple"
+    container_has_gpu = container_is_nvidia or cuda_flag or gpu_worker
 
     physical_gpu: str | None = None
     if host_gpu and host_gpu.get("name"):
@@ -256,6 +258,10 @@ def reconcile_gpu_status(
     if container_has_gpu:
         worker_device = "cuda"
         gpu_runtime_status = "active"
+    elif container_is_apple:
+        worker_device = "apple"
+        apple_accel = bool(hw_inner.get("mps") or hw_inner.get("metal_llama"))
+        gpu_runtime_status = "active" if apple_accel else "unavailable"
     elif host_gpu and host_gpu.get("vendor") == "apple":
         worker_device = "cpu"
         gpu_runtime_status = "unavailable"
@@ -273,7 +279,9 @@ def reconcile_gpu_status(
     else:
         headline = "Unavailable"
 
-    if gpu_runtime_status == "active":
+    if gpu_runtime_status == "active" and worker_device == "apple":
+        parts = ["Worker: Native Apple Silicon", "GPU Runtime: Metal/MPS Available"]
+    elif gpu_runtime_status == "active":
         parts = ["Worker: CUDA", "GPU Runtime: Active"]
     elif gpu_runtime_status == "pending":
         parts = ["Worker: CPU", "GPU Runtime: Pending"]
@@ -841,7 +849,7 @@ def build_workflow_state(
             status="completed",
             required=False,
             progress=100,
-            activity="CUDA active",
+            activity="Apple Metal/MPS active" if gpu["worker_device"] == "apple" else "CUDA active",
             result=gpu["detail"],
             action_key="gpu_setup",
         ))
@@ -1499,7 +1507,7 @@ def build_workflow_state(
         ),
     ]
 
-    smoke = _read_json(root / "reports" / "recovery" / "training.json") or {}
+    smoke = _read_json(data / "reports" / "training_smoke.json") or _read_json(root / "reports" / "recovery" / "training.json") or {}
     smoke_ok = smoke.get("verified") is True
     train_steps.insert(0, _make_item(
         item_id="07_framework", no="07.0", title="Training framework smoke test",
@@ -1556,8 +1564,11 @@ def build_workflow_state(
             action_key="open_models",
         ))
 
-    verified_int8 = {r["model"] for r in asr_evals + comp_evals
-                     if r.get("model") and str(r.get("compute_type", "")).lower() == "int8"}
+    verified_int8 = {
+        r["model"]
+        for r in asr_evals + comp_evals
+        if r.get("model") and re.match(r"^int8(?:_|$)", str(r.get("compute_type", "")).lower())
+    }
     if verified_int8:
         res = "INT8 benchmark · " + ", ".join(sorted(verified_int8))
         opt_steps.append(_make_item(
@@ -1654,7 +1665,17 @@ def build_workflow_state(
         if (data / "outputs").is_dir()
         else []
     )
-    if quality_reports or eval_by_comp:
+    all_quality_files = (
+        [
+            p
+            for p in (data / "outputs").glob("*/quality_report*.json")
+            if isinstance((doc := _read_json(p)), dict) and doc.get("kind") == "automatic_checks"
+        ]
+        if (data / "outputs").is_dir()
+        else []
+    )
+    if quality_reports or all_quality_files or eval_by_comp:
+        q_count = max(len(quality_reports), len({p.parent for p in all_quality_files}))
         qual_steps.append(_make_item(
             item_id="09_auto_quality",
             no="09.1",
@@ -1663,7 +1684,7 @@ def build_workflow_state(
             required=True,
             progress=100,
             activity="Verified",
-            result=f"{len(quality_reports)} movie quality report(s) · {len(eval_by_comp)}/5 component evals",
+            result=f"{q_count} movie quality report(s) · {len(eval_by_comp)}/5 component evals",
             action_key="open_evaluation",
         ))
     else:

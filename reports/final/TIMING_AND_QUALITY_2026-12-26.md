@@ -115,3 +115,12 @@ has not been listened to.
 4. Flat delivery, no per-character voices beyond pitch.
 5. Native Khmer review, commercial corpus and voice rights, and full training are still blocked.
 6. Not done: button-by-button UI audit, accessibility, Windows testing, 30 min and longer media.
+
+### Translation speed in Docker
+
+The generic ARM64 llama.cpp wheel had no dot-product kernels. The image now builds it from source on
+ARM64 (ARMv8.2 or newer). Same 5-minute clip through the app: translation 813 s before, about 375 s
+after. Docker is still far slower than native macOS, which uses the GPU. The `lite` profile uses 4
+CPU threads; 8 threads translated a test sentence in 3.4 s against 5.8 s.
+
+Docker ល្បឿនបកប្រែលឿនជាងមុនប្រហែលពីរដង ប៉ុន្តែនៅយឺតជាងដំណើរការផ្ទាល់លើ macOS ច្រើន។

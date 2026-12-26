@@ -40,9 +40,18 @@ RUN --mount=type=cache,target=/root/.cache/pip pip-retry --index-url "${TORCH_IN
 # Optional llama.cpp runtime for GGUF translation models.
 ARG INSTALL_LLM=1
 COPY requirements/llm.txt /app/requirements/
+# The generic ARM64 wheel is built without dot-product kernels and translates far slower, so ARM64 builds
+# from source for ARMv8.2 (Apple Silicon and other recent cores; not ARMv8.0 boards).
 RUN --mount=type=cache,target=/root/.cache/pip \
-    if [ "$INSTALL_LLM" = "1" ]; then pip-retry --prefer-binary \
-    --extra-index-url https://abetlen.github.io/llama-cpp-python/whl/cpu -r requirements/llm.txt; fi
+    if [ "$INSTALL_LLM" != "1" ]; then exit 0; fi; \
+    if [ "$(uname -m)" = "aarch64" ]; then \
+      apt-get update && apt-get install -y --no-install-recommends build-essential cmake \
+      && CMAKE_ARGS="-DGGML_NATIVE=OFF -DGGML_CPU_ARM_ARCH=armv8.2-a+dotprod+fp16" \
+         pip-retry --no-binary llama-cpp-python -r requirements/llm.txt \
+      && apt-get purge -y --auto-remove build-essential cmake && apt-get install -y --no-install-recommends libgomp1 \
+      && rm -rf /var/lib/apt/lists/*; \
+    else pip-retry --prefer-binary \
+      --extra-index-url https://abetlen.github.io/llama-cpp-python/whl/cpu -r requirements/llm.txt; fi
 COPY requirements/train.txt /app/requirements/
 RUN --mount=type=cache,target=/root/.cache/pip \
     pip-retry -r requirements/train.txt $(test -f requirements/constraints.txt && echo "-c requirements/constraints.txt")

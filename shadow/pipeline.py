@@ -23,6 +23,7 @@ from shadow import config, jobs, media, registry, subtitles
 from shadow.components import create
 from shadow.components.base import rss_mb
 from shadow.evaluation import translation_checks as checks
+from shadow.pitch import speaker_genders
 from shadow.text import khmer
 
 MODES = ("subtitle", "dub", "full")
@@ -39,7 +40,11 @@ MAX_BOUNDARY_SPEEDUP = 1.45
 SAFE_EARLY_SHIFT = 0.24
 MAX_BOUNDARY_SHIFT = 0.35
 MAX_GAP_ADVANCE = 1.5
-DUAL_VOICES = ("tts-khm-female-vits", "tts-khm-male-vits")
+# Dual-voice casting speaks everyone with the female Khmer VITS voice and lowers its pitch for men. In
+# listening checks that was far clearer (9/10) than the male VITS export (4/10) or MMS on film lines
+# (6/10), and it keeps a commercially usable licence.
+DUAL_VOICE = "tts-khm-female-vits"
+MALE_PROFILE = "low"
 TRAILING_SILENCE_MIN_SECONDS = 0.08
 TRAILING_SILENCE_DBFS = -45.0
 MIN_SPEECH_SECONDS = 0.1
@@ -74,19 +79,28 @@ def _voice_models(run: "Run") -> tuple[str, ...]:
     overrides = run.params.get("speaker_models", {})
     if not isinstance(overrides, dict) or any(not isinstance(v, str) or not v for v in overrides.values()):
         raise ValueError("speaker_models must map speaker IDs to voice model IDs")
-    defaults = DUAL_VOICES if run.params.get("dual_voice") else (run.models["voice"],)
+    defaults = (DUAL_VOICE,) if run.params.get("dual_voice") else (run.models["voice"],)
     return tuple(dict.fromkeys((*defaults, *overrides.values())))
 
 
 def _voice_for(run: "Run", speaker: str) -> str:
-    """Stable casting by cluster ID. Cluster numbers provide no evidence of gender."""
+    """An explicit choice, else the dubbing voice."""
     override = run.params.get("speaker_models", {}).get(speaker)
     if override:
         return override
-    if run.params.get("dual_voice"):
+    return DUAL_VOICE if run.params.get("dual_voice") else run.models["voice"]
+
+
+def _cast_profile(run: "Run", speaker: str, profile: dict) -> dict:
+    """The profile to voice with: a man's line is lowered unless the user chose a voice or pitch."""
+    if (not run.params.get("dual_voice") or speaker in run.params.get("speaker_models", {})
+            or profile.get("voice_manual") or profile.get("voice", "neutral") != "neutral"):
+        return profile
+    gender = profile.get("gender")
+    if not gender:  # no measurable pitch: alternate by cluster number
         number = int(speaker[1:]) if speaker.startswith("S") and speaker[1:].isdecimal() else 1
-        return DUAL_VOICES[(number - 1) % len(DUAL_VOICES)]
-    return run.models["voice"]
+        gender = "male" if number % 2 == 0 else "female"
+    return {**profile, "voice": MALE_PROFILE} if gender == "male" else profile
 
 
 def _required_models(run: "Run", order: tuple[str, ...]) -> list[str]:
@@ -191,9 +205,9 @@ def fingerprint(run: "Run", stage: str) -> str:
         "separate": lambda: [run.models["audio"], _model_revision(run.models["audio"])],
         "transcribe": lambda: [run.models["asr"], _model_revision(run.models["asr"]), profile.beam_size,
                                profile.compute_type, params.get("subtitles"),
-                               params.get("use_embedded_subtitles", True), params.get("language"), "word-timestamps-v3"],
+                               params.get("use_embedded_subtitles", True), params.get("language"), "word-timestamps-v4"],
         "speakers": lambda: [run.models["speaker"], _model_revision(run.models["speaker"]),
-                             params.get("num_speakers")],
+                             params.get("num_speakers"), "pitch-gender-v1"],
         "translate": lambda: [run.models["translate"], _model_revision(run.models["translate"]), profile.beam_size,
                               profile.context_lines, params.get("glossary"), params.get("characters")],
         "synthesize": lambda: [{m: _model_revision(m) for m in _voice_models(run)},
@@ -221,6 +235,18 @@ def keep_corrections(segments: list[dict], previous: list[dict]) -> list[dict]:
         shared = lambda s: min(s["end"], old["end"]) - max(s["start"], old["start"])
         alike = lambda s: SequenceMatcher(None, old.get("zh") or "", s.get("zh") or "").ratio() >= 0.6
         best = max((s for s in segments if shared(s) > 0), key=lambda s: (alike(s), shared(s)), default=None)
+        # A corrected line the recogniser now splits is joined again, or its text would be said twice.
+        pieces = [s for s in segments if shared(s) > 0.5 * (s["end"] - s["start"])]
+        adjoining = all(b["start"] - a["end"] < 1.0 for a, b in zip(pieces, pieces[1:]))
+        if (len(pieces) > 1 and adjoining and (old.get("zh_manual") or old.get("km_manual"))
+                and old["end"] - old["start"] <= 15):
+            pieces[0]["end"] = max(s["end"] for s in pieces)
+            pieces[0]["words"] = [w for s in pieces for w in s.get("words") or []]
+            pieces[0]["zh"] = "".join(s.get("zh") or "" for s in pieces)
+            extra = {id(s) for s in pieces[1:]}
+            segments[:] = [s for s in segments if id(s) not in extra]
+            for number, segment in enumerate(segments, 1):
+                segment["id"] = number
         # Half of the shorter line: a re-timed line can be far shorter than the one it replaces.
         if best is None or shared(best) < 0.5 * min(old["end"] - old["start"],
                                                                       best["end"] - best["start"]):
@@ -326,8 +352,11 @@ def speakers(run: Run) -> dict:
         segment["overlapping_speech"] = sum(v > 0.3 * length for v in overlap.values()) > 1
     run.save_segments(segments)
     previous = read_json(run.path("speakers.json"), {})
+    genders = speaker_genders(run.path("speech_16k.wav"), segments)
     write_json(run.path("speakers.json"), {
-        name: previous.get(name, {"name": name, "voice": "neutral"})
+        # A measurement from an earlier run may belong to different lines, so it is never carried over.
+        name: {**{k: v for k, v in previous.get(name, {"name": name, "voice": "neutral"}).items()
+                  if k not in ("gender", "pitch_hz")}, **genders.get(name, {})}
         for name in sorted({s["speaker"] for s in segments})})
     write_json(run.path("turns.json"), turns)
     return {"speakers": len(names), "turns": len(turns)}
@@ -414,7 +443,8 @@ def translate(run: Run) -> dict:
                         raise RuntimeError(f"Translation returned {len(outputs)} results for {len(group)} lines")
                     generation_flags = list(getattr(translator, "last_flags", []) or [[] for _ in outputs])
                     for segment, output, line_flags in zip(group, outputs, generation_flags, strict=True):
-                        duration = segment["end"] - segment["start"]
+                        # Judge length against the time the line really has, including the pause after it.
+                        duration = _dialogue_slot(segments, positions[segment["id"]])
                         flags = checks.check(segment["zh"], output, duration) + line_flags
                         for settings in retry_settings:
                             if not flags:
@@ -517,7 +547,8 @@ def synthesize(run: Run) -> dict:
             segment = segments[index]
             run.context.check()
             target = folder / f"{segment['id']:05d}.wav"
-            profile = profiles[segment.get("speaker", "S1")]
+            speaker = segment.get("speaker", "S1")
+            profile = _cast_profile(run, speaker, profiles[speaker])
             model_id = profile["model_id"]
             inputs = [model_id, revisions[model_id], profile, segment.get("km"), run.params.get("pronunciations")]
             if "ៗ" in (segment.get("km") or ""):

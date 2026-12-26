@@ -492,6 +492,11 @@ def _classify_movie_tier(name: str, media_seconds: float | None = None) -> str |
     return None
 
 
+NOT_EVIDENCE_MARKER = "NOT_PIPELINE_EVIDENCE"
+# Same pattern as shadow.text.chinese, repeated because this module stays free of shadow imports.
+_SUBTITLE_CREDIT = re.compile(r"^字幕\s*(?:by|[::：]|志愿者|由.{0,30}(?:提供|制作|社区|字幕组|amara))", re.IGNORECASE)
+
+
 def latest_output(folder: Path, filename: str) -> Path:
     """Resolve the latest numbered retry without confusing (10) with (2)."""
     original = folder / filename
@@ -571,6 +576,16 @@ def _movie_artifact_record(video: Path) -> dict[str, Any]:
         declared = source.get("warnings") or []
         warnings.extend(map(str, declared) if isinstance(declared, list) else [str(declared)])
 
+    # Renders made before credit lines were dropped can pass every check yet dub an invented subtitle credit.
+    try:
+        lines = json.loads(movie_attempt_artifact(video, "translation.json").read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        lines = None
+    credits = [line.get("id") for line in lines if isinstance(line, dict)
+               and _SUBTITLE_CREDIT.match(str(line.get("zh") or "").strip())] if isinstance(lines, list) else []
+    if credits:
+        warnings.append(f"invented subtitle credit dubbed ({', '.join(f'#{i}' for i in credits[:5])})")
+
     warning_counts = {}
     for field, label in _MOVIE_WARNING_LABELS.items():
         rows = quality.get(field)
@@ -609,6 +624,9 @@ def _scan_movie_artifacts(
     if outputs_dir.is_dir():
         for child in sorted(outputs_dir.iterdir()):
             if not child.is_dir() or child.name in ("packages", "verification", "component_tests"):
+                continue
+            # A folder marked as hand-edited is for review, not evidence of what the pipeline produces.
+            if (child / NOT_EVIDENCE_MARKER).exists():
                 continue
             if any(token in child.name.lower() for token in ("synthetic", "zh-four-speakers")):
                 continue

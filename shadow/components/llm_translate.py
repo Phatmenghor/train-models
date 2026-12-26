@@ -24,7 +24,7 @@ def build_prompt(text: str, glossary: dict[str, str] | None, context: list[str] 
                  characters: str | None, target_seconds: float | None = None) -> str:
     parts = ["Translate the following Chinese movie dialogue line into natural spoken Khmer."]
     if target_seconds is not None and target_seconds > 0:
-        max_syllables = max(4, int(round(target_seconds * 4.5)))
+        max_syllables = max(4, int(round(target_seconds * 3.5)))
         parts.append(
             f"Keep the spoken Khmer concise and natural so it can be spoken in about {target_seconds:.1f} seconds "
             f"(roughly {max_syllables} Khmer syllables or fewer) without omitting the core meaning or numbers."

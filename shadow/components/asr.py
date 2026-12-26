@@ -18,6 +18,9 @@ DISPLACED_GAP_SECONDS = 1.0
 DISPLACED_MAX_WORDS = 2
 DISPLACED_MAX_SPEECH = 0.5
 DISPLACED_MAX_SECONDS = 0.35
+MAX_LINE_SECONDS = 7.0
+MIN_LINE_SECONDS = 1.0
+SPLIT_PAUSE_SECONDS = 0.5
 
 
 def speech_regions(audio: np.ndarray, offset: float) -> list[tuple[float, float]]:
@@ -56,6 +59,36 @@ def move_displaced_words(segment: dict, speech: list[tuple[float, float]]) -> di
 
 def _bare(text: str) -> str:
     return "".join(ch for ch in text if ch.isalnum())
+
+
+def _break_rank(word: dict, following: dict) -> int:
+    """How natural a cut after `word` is: sentence end, then a pause, then a comma; 0 means none."""
+    text = word["word"].strip()
+    if text.endswith(("。", "？", "！", "?", "!", ".")):
+        return 3
+    if following["start"] - word["end"] >= SPLIT_PAUSE_SECONDS:
+        return 2
+    return 1 if text.endswith(("，", ",", "；", ";")) else 0
+
+
+def split_long_segment(segment: dict) -> list[dict]:
+    """Cut a monologue into dubbable lines at its own word timestamps; without a natural break it stays whole."""
+    words = segment.get("words") or []
+    if segment["end"] - segment["start"] <= MAX_LINE_SECONDS or len(words) < 2:
+        return [segment]
+    middle = (segment["start"] + segment["end"]) / 2
+    cuts = [(rank, -abs(words[i]["end"] - middle), i + 1) for i in range(len(words) - 1)
+            if (rank := _break_rank(words[i], words[i + 1]))
+            and words[i]["end"] - segment["start"] >= MIN_LINE_SECONDS
+            and segment["end"] - words[i + 1]["start"] >= MIN_LINE_SECONDS]
+    if not cuts:
+        return [segment]
+    index = max(cuts)[2]
+    parts = []
+    for part in (words[:index], words[index:]):
+        text = chinese.normalize("".join(w["word"] for w in part))
+        parts.append({**segment, "start": part[0]["start"], "end": part[-1]["end"], "words": part, "zh": text})
+    return [line for part in parts for line in split_long_segment(part)]
 
 
 def merge_degenerate_repeats(segments: list[dict], speech: list[tuple[float, float]]) -> list[dict]:
@@ -181,7 +214,8 @@ class WhisperASR(Component):
             chunk = merge_degenerate_repeats(chunk, speech)
             results.extend(chunk)
             results.extend(self._missed_speech(audio, offset, beam_size, results, language=lang))
-        results = [s for s in results if not chinese.is_subtitle_credit(s["zh"])]
+        results = [line for s in results if not chinese.is_subtitle_credit(s["zh"])
+                   for line in (split_long_segment(s) if lang == "zh" else [s])]
         results.sort(key=lambda s: s["start"])
         for number, segment in enumerate(results, 1):
             segment["id"] = number

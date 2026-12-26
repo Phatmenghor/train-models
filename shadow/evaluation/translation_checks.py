@@ -6,8 +6,9 @@ import re
 from shadow.text import chinese, khmer
 
 _DIGITS = str.maketrans("០១២៣៤៥៦៧៨៩", "0123456789")
-# Rough spoken rate used before any audio exists; the pipeline re-checks real clip lengths.
-CLUSTERS_PER_SECOND = 9.0
+# Spoken rate of the local Khmer voices, used before any audio exists: median of 160 synthesized movie
+# lines on 2026-12-26 was 5.8 clusters a second (9.0, assumed before, under-estimated length by 1.5x).
+CLUSTERS_PER_SECOND = 6.0
 
 
 def estimated_seconds(text: str) -> float:

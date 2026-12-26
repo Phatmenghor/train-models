@@ -116,6 +116,8 @@ def edit_speaker(job_id: str, speaker_id: str, edit: SpeakerEdit):
         if edit.voice is not None and edit.voice not in VOICE_PROFILES:
             raise ValueError(f"Unknown voice {edit.voice!r}. Choose one of {sorted(VOICE_PROFILES)}")
         profiles[speaker_id].update(edit.model_dump(exclude_none=True, exclude={"merge_into"}))
+        if edit.voice is not None:
+            profiles[speaker_id]["voice_manual"] = True  # "neutral" chosen by hand means no automatic lowering
         for segment in segments:
             if segment.get("speaker") == speaker_id:
                 segment.pop("audio", None)

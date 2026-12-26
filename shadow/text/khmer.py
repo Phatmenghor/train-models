@@ -34,7 +34,7 @@ _CURRENCY_RULES: tuple[tuple[re.Pattern[str], str], ...] = (
 
 # Words commonly doubled with the repetition sign ៗ; voices cannot pronounce the sign itself.
 _REPEATED_WORDS = ("ម្តង", "ម្ដង", "ខ្លះ", "ថ្ងៃ", "ផ្សេង", "តូច", "ធំ", "យូរ", "ញឹក", "ខ្លាំង", "ល្អ", "យឺត",
-                   "ច្រើន", "ឆាប់", "ស្រាល", "ដដែល", "រាល់")
+                   "ច្រើន", "ឆាប់", "ស្រាល", "ដដែល", "រាល់", "បន្តិច")
 
 
 def expand_repetition(text: str) -> str:

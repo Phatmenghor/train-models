@@ -64,3 +64,54 @@ and these two do not appear as jobs in the dashboard.
 - One 2-minute job through the rebuilt preview app (`c2b47ef67952`, lite profile): completed, 4 lines, 2 overruns, first line at 75.2 s (previously 1.8 s).
 - Dashboard: rendered off screen only; live hardware and runtime cards did not populate there, so the on-screen window is not verified.
 - Known dashboard gaps: the 30 s row still shows the old hallucinated result as Completed, and the 15 min row shows the local-only render's figures.
+
+## Second round (same day): better recognition, new default translator, voices
+
+This section replaces the "Outputs" and "Remaining" sections above.
+
+### ខ្មែរ (សង្ខេប)
+
+- **សំឡេងប្រុសដើមខូច**៖ ម៉ូដែល VITS ប្រុសបញ្ចេញសំឡេងច្របូកច្របល់ (4/10)។ ឥឡូវប្រើសំឡេងស្រីដែលបន្ថយកម្រិតសម្រាប់តួប្រុស ហើយជ្រើសភេទតាមកម្រិតសំឡេងដើមរបស់តួ។
+- **ការស្គាល់សំឡេងចិន**៖ Whisper large-v3-turbo ត្រឹមត្រូវ 16 ក្នុង 44 បន្ទាត់ដែលពិបាក (ម៉ូដែលចាស់ 5)។
+- **អ្នកបកប្រែលំនាំដើម**៖ Hy-MT2 ជំនួស NLLB។
+- **កំណែល្អបំផុត**៖ គ្មានការព្រមានស្វ័យប្រវត្តិ ប៉ុន្តែ **មិនទាន់មានជនជាតិខ្មែរស្តាប់ពិនិត្យ** ហើយនៅមានសំឡេងចិនដើមលេចចេញខ្លះ។
+- **ម៉ូដែលក្នុងម៉ាស៊ីនតែឯង** នៅបកប្រែវែងពេក (ប្រហែល 19 បន្ទាត់លើសពេល)។
+
+### What changed
+
+| Finding | Fix |
+|---|---|
+| Male VITS export is distorted (4/10 by ear, against 9 to 10 for the others) | Men are voiced by the female VITS lowered 4 semitones (9/10 on film lines; MMS scored 6/10) |
+| Voices were assigned by speaker number; the female narrator got a man's voice | Cast from the speaker's median pitch (`shadow/pitch.py`) |
+| Translator assumed speech 1.5x faster than the voices deliver | Calibrated to 5.8 clusters a second; length judged against the dubbing slot |
+| large-v3-turbo returned monologues of up to 35 s | Split at sentence ends and pauses |
+| Manual correction duplicated when a line was split | Split lines are joined again |
+| Dashboard counted an invented subtitle credit and hand-edited folders as evidence | Flagged; folders with `NOT_PIPELINE_EVIDENCE` are ignored |
+
+Defaults: Hy-MT2 for every profile except `ultralite`; `INSTALL_LLM=1`. Existing `.env` files
+need that line changed. The recogniser default is unchanged (`lite` uses whisper-small; `professional`
+uses large-v3-turbo).
+
+### 15-minute movie
+
+| Version | Lines | Delayed | Overrun | Sped up |
+|---|---|---|---|---|
+| Local models only, turbo + Hy-MT2 + glossary, honest length check | 162 | 19 | 19 | 21 |
+| AI-edited, final | 164 | 0 | 0 | 0 |
+
+The local-only figures are worse than the first round's 5/8/10 because turbo transcribes speech that
+whisper-small skipped, giving the translator far more text to fit.
+
+Final file: `data/macos-preview/outputs/spring_15min_best_final_ai_edited/movie_khmer.mp4`.
+Antigravity listened to 03:50-05:30 and 10:00-11:40 (7/10 and 8/10) and heard: original Mandarin
+leaking near 05:03, 05:26 and 10:45; a few slurred words; some rushed exchanges. The rest of the film
+has not been listened to.
+
+### Remaining
+
+1. Local translation is too wordy for short lines; this needs a better or fine-tuned model.
+2. Spleeter leaves some original voice; a stronger separator is not installed.
+3. Voice detection misses some shouting; two lines were added by hand in the final version.
+4. Flat delivery, no per-character voices beyond pitch.
+5. Native Khmer review, commercial corpus and voice rights, and full training are still blocked.
+6. Not done: button-by-button UI audit, accessibility, Windows testing, 30 min and longer media.

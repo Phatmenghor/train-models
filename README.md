@@ -6,6 +6,9 @@ translation models. It is not a production dubbing application.
 Read [docs/TRAINING_READINESS.md](docs/TRAINING_READINESS.md) first: it says what is verified,
 what is not, and which models may not be used commercially.
 
+**Upgrading:** the default translator is now Hy-MT2. Set `INSTALL_LLM=1` in an existing `.env`,
+rebuild, and download `mt-hymt2-1.8b-gguf`.
+
 ## Quick start (Windows)
 Needs Docker Desktop (WSL2). The desktop window also needs Python 3.11+ on the host.
 
@@ -14,7 +17,7 @@ Needs Docker Desktop (WSL2). The desktop window also needs Python 3.11+ on the h
 .\scripts\shadow.ps1 start          # add -Gpu for NVIDIA GPU profile
 .\scripts\shadow.ps1 health
 .\scripts\shadow.ps1 gpu-check      # verify PyTorch CUDA computation in Docker
-.\scripts\shadow.ps1 cli models download asr-whisper-small mt-nllb-600m tts-mms-khm spk-diarization sep-spleeter
+.\scripts\shadow.ps1 cli models download asr-whisper-small mt-hymt2-1.8b-gguf tts-mms-khm spk-diarization sep-spleeter
 .\scripts\shadow.ps1 ui             # Shadow Translator-styled PySide6 dark desktop console
 ```
 

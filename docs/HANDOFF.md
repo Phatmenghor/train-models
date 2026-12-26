@@ -29,7 +29,7 @@ Restore (put the zip in `data\backups` first):
 ```
 Models:
 ```powershell
-.\scripts\shadow.ps1 cli models download asr-whisper-small mt-nllb-600m mt-m2m100-418m-base tts-mms-khm spk-diarization sep-spleeter
+.\scripts\shadow.ps1 cli models download asr-whisper-small mt-hymt2-1.8b-gguf mt-m2m100-418m-base tts-mms-khm spk-diarization sep-spleeter
 ```
 Tests:
 ```powershell

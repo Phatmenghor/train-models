@@ -195,7 +195,7 @@ def test_context_translation_is_per_line_and_scene_bounded(tmp_path):
 
 
 @pytest.mark.parametrize(("next_start", "targets"), [(1.2, [1.15, 0.92]), (0.2, [0.2, 0.16])])
-def test_translate_retries_timing_with_tighter_target_and_prefers_shorter_tie(tmp_path, next_start, targets):
+def test_translate_retries_timing_with_tighter_target_and_prefers_shorter_line(tmp_path, next_start, targets):
     source = "我想和你一起去市场"
     original = "ខ្ញុំចង់ទៅផ្សារជាមួយអ្នកនៅព្រឹកស្អែក"
     shorter = "ខ្ញុំចង់ទៅផ្សារជាមួយអ្នក"
@@ -218,7 +218,8 @@ def test_translate_retries_timing_with_tighter_target_and_prefers_shorter_tie(tm
     ])
     assert translation_checks.check(source, original, 0.2) == ["too_long_for_timing"]
     assert translation_checks.check(source, shorter, 0.2) == ["too_long_for_timing"]
-    assert p.translate(run) == {"translated": 1, "flagged": 1}
+    # Length is judged against the dubbing slot: the shorter line fits 1.15s but not 0.2s.
+    assert p.translate(run) == {"translated": 1, "flagged": int(next_start < 1)}
     assert calls == targets
     assert run.segments()[0]["km"] == shorter
 
@@ -285,16 +286,20 @@ def test_dual_cast_stable_and_only_changed_model_regenerated(tmp_path, monkeypat
     run.save_segments([{"id": i, "start": i, "end": i + 1, "km": str(i), "speaker": speaker}
                        for i, speaker in enumerate(("S2", "S1", "S2"))])
     p.synthesize(run)
-    female, male = p.DUAL_VOICES
-    assert [s["audio"]["model"] for s in run.segments()] == [male, female, male]
-    assert all(0.1 <= s["audio"]["seconds"] < 0.25 for s in run.segments())
-    assert p.read_json(run.path("speakers.json"))["S2"]["model_id"] == male
+    voice, other = p.DUAL_VOICE, "tts-mms-khm"
+    assert [s["audio"]["model"] for s in run.segments()] == [voice] * 3
+    assert all(0.1 <= s["audio"]["seconds"] < 0.3 for s in run.segments())
+    # Without a measured pitch the even cluster is cast as a man: same model, lowered pitch.
+    assert p._cast_profile(run, "S2", {"voice": "neutral"})["voice"] == p.MALE_PROFILE
+    assert p._cast_profile(run, "S1", {"voice": "neutral"})["voice"] == "neutral"
+    assert p._cast_profile(run, "S2", {"voice": "neutral", "gender": "female"})["voice"] == "neutral"
+    assert p._cast_profile(run, "S1", {"voice": "high", "gender": "male"})["voice"] == "high"
     calls.clear()
     before = p.fingerprint(run, "synthesize")
-    run.params["speaker_models"] = {"S1": male}
+    run.params["speaker_models"] = {"S1": other}
     assert before != p.fingerprint(run, "synthesize")
     p.synthesize(run)
-    assert calls == [("1", male)]
+    assert calls == [("1", other)]
 
 
 def test_concurrent_corrections_and_stale_results():

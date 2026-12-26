@@ -107,3 +107,81 @@ def test_repetition_sign_is_spoken_not_sent_to_the_voice():
     assert verbalize("ជួសជុលបន្តិចម្តងៗបានតើ") == "ជួសជុលបន្តិចម្តងម្តងបានតើ"
     assert verbalize("ថ្ងៃៗ") == "ថ្ងៃថ្ងៃ"
     assert "ៗ" not in verbalize("ៗ គ្នា ៗ")
+
+
+def test_long_monologue_is_split_at_sentence_ends_with_word_timing():
+    from shadow.components.asr import split_long_segment
+
+    source = line("我回来了。你好吗？", word("我回来", 0.0, 2.0), word("了。", 2.0, 4.0),
+                  word("你好", 4.2, 7.0), word("吗？", 7.0, 9.0))
+    parts = split_long_segment(source)
+    assert [(p["start"], p["end"], p["zh"]) for p in parts] == [(0.0, 4.0, "我回来了。"), (4.2, 9.0, "你好吗？")]
+
+
+def test_long_line_without_a_natural_break_stays_whole():
+    from shadow.components.asr import split_long_segment
+
+    source = line("啊啊", word("啊", 0.0, 4.0), word("啊", 4.0, 9.0))
+    assert split_long_segment(source) == [source]
+
+
+def test_dashboard_flags_a_dubbed_credit_and_ignores_hand_edited_folders(tmp_path):
+    import json
+
+    from desktop.workflow import NOT_EVIDENCE_MARKER, _scan_movie_artifacts
+
+    for name, marked in (("clip_30s-a", False), ("edited_30s-b", True)):
+        folder = tmp_path / "outputs" / name
+        folder.mkdir(parents=True)
+        (folder / "movie_khmer.mp4").write_bytes(b"x")
+        (folder / "processing_report.json").write_text(json.dumps({"media_seconds": 30.0}))
+        (folder / "quality_report.json").write_text("{\"problems\": []}")
+        (folder / "translation.json").write_text(json.dumps([{"id": 1, "zh": "字幕by索兰娅。"}]))
+        if marked:
+            (folder / NOT_EVIDENCE_MARKER).touch()
+    completed, _, _ = _scan_movie_artifacts(tmp_path)
+    (record,) = completed.values()
+    assert record["dir"] == "clip_30s-a"
+    assert any("subtitle credit" in warning for warning in record["warnings"])
+
+
+def test_a_corrected_line_that_is_now_split_is_not_said_twice():
+    old = [{"start": 0, "end": 9, "zh": "我终于回来了。你好吗？", "km": "ខ្មែរ", "km_manual": True}]
+    new = [{"id": 1, "start": 0, "end": 4, "zh": "我回来了。"}, {"id": 2, "start": 4.2, "end": 9, "zh": "你好吗？"}]
+    (merged,) = keep_corrections(new, old)
+    assert (merged["start"], merged["end"], merged["km"]) == (0, 9, "ខ្មែរ")
+
+
+def test_dubbing_voice_follows_the_speakers_pitch(tmp_path):
+    import numpy as np
+    import soundfile as sf
+
+    from shadow.pitch import speaker_genders
+
+    t = np.arange(32000) / 16000
+    tone = lambda hz: 0.3 * sum(np.sin(2 * np.pi * hz * n * t) / n for n in (1, 2, 3))
+    path = tmp_path / "speech.wav"
+    sf.write(path, np.concatenate([tone(115), tone(230)]), 16000)
+    genders = speaker_genders(path, [{"start": 0, "end": 2, "speaker": "S1"}, {"start": 2, "end": 4, "speaker": "S2"}])
+    assert [genders[s]["gender"] for s in ("S1", "S2")] == ["male", "female"]
+    assert abs(genders["S1"]["pitch_hz"] - 115) < 4
+
+
+def test_pitch_casting_ignores_bad_cue_times_and_a_strong_second_harmonic(tmp_path):
+    import numpy as np
+    import soundfile as sf
+
+    from shadow.pipeline import _cast_profile
+    from shadow.pitch import speaker_genders
+
+    t = np.arange(32000) / 16000
+    path = tmp_path / "speech.wav"
+    sf.write(path, 0.05 * np.sin(2 * np.pi * 120 * t) + 0.25 * np.sin(2 * np.pi * 240 * t), 16000)
+    assert speaker_genders(path, [{"start": -0.2, "end": 2, "speaker": "S1"}])["S1"]["gender"] == "male"
+    assert speaker_genders(path, [{"start": 0.5, "end": 0.2, "speaker": "S1"}]) == {}
+
+    class Run:
+        params = {"dual_voice": True}
+
+    chosen = {"voice": "neutral", "gender": "male", "voice_manual": True}
+    assert _cast_profile(Run(), "S1", chosen) == chosen

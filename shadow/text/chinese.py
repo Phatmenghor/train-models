@@ -11,7 +11,7 @@ KNOWN_HALLUCINATIONS = (
     "谢谢观看", "感谢观看", "下集再见", "中文字幕", "Amara.org", "优优独播剧场",
 )
 # A subtitle-credit watermark ("字幕by…") is never dialogue, so these lines are dropped, not just flagged.
-_SUBTITLE_CREDIT = re.compile(r"^字幕\s*(?:by|由|志愿者|[::：])", re.IGNORECASE)
+_SUBTITLE_CREDIT = re.compile(r"^字幕\s*(?:by|[::：]|志愿者|由.{0,30}(?:提供|制作|社区|字幕组|amara))", re.IGNORECASE)
 _CJK = re.compile(r"[㐀-䶿一-鿿]")
 
 

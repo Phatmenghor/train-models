@@ -58,17 +58,19 @@ class Profile:
         return asdict(self)
 
 
-# Every profile uses NLLB: M2M100's Khmer was unusable in testing (docs/BENCHMARKS.md). NLLB is
-# non-commercial, so a commercial model needs fine-tuning first.
+# Hy-MT2 (context and duration aware, needs llama-cpp-python) is the default translator. On the
+# 15-minute test movie it left far fewer timing faults and mistranslations than NLLB. ultralite keeps
+# NLLB (non-commercial licence) for its smaller footprint. M2M100's Khmer was unusable
+# (docs/BENCHMARKS.md).
 # Model ids refer to config/models.yaml. RAM targets are design targets, not guarantees:
 # only the figures in docs/BENCHMARKS.md were measured.
 PROFILES: dict[str, Profile] = {
     "ultralite": Profile("ultralite", "asr-whisper-base", "mt-nllb-600m", "tts-mms-khm", None, 2, 1, 0),
-    "lite": Profile("lite", "asr-whisper-small", "mt-nllb-600m", "tts-mms-khm", None, 4, 2, 0),
-    "standard": Profile("standard", "asr-whisper-small", "mt-nllb-600m", "tts-mms-khm", "sep-spleeter", 4, 4, 2),
-    "performance": Profile("performance", "asr-whisper-small", "mt-nllb-600m", "tts-khm-female-vits",
+    "lite": Profile("lite", "asr-whisper-small", "mt-hymt2-1.8b-gguf", "tts-mms-khm", None, 4, 2, 0),
+    "standard": Profile("standard", "asr-whisper-small", "mt-hymt2-1.8b-gguf", "tts-mms-khm", "sep-spleeter", 4, 4, 2),
+    "performance": Profile("performance", "asr-whisper-small", "mt-hymt2-1.8b-gguf", "tts-khm-female-vits",
                            "sep-spleeter", 8, 4, 3, "int8"),
-    "professional": Profile("professional", "asr-whisper-large-v3-turbo", "mt-nllb-600m", "tts-mms-khm",
+    "professional": Profile("professional", "asr-whisper-large-v3-turbo", "mt-hymt2-1.8b-gguf", "tts-mms-khm",
                             "sep-spleeter", 8, 5, 4),
 }
 

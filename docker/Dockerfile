@@ -38,7 +38,7 @@ RUN --mount=type=cache,target=/root/.cache/pip \
     pip-retry -r requirements/base.txt $(test -f requirements/constraints.txt && echo "-c requirements/constraints.txt")
 RUN --mount=type=cache,target=/root/.cache/pip pip-retry --index-url "${TORCH_INDEX}" "${TORCH_WHEEL}"
 # Optional llama.cpp runtime for GGUF translation models.
-ARG INSTALL_LLM=0
+ARG INSTALL_LLM=1
 COPY requirements/llm.txt /app/requirements/
 RUN --mount=type=cache,target=/root/.cache/pip \
     if [ "$INSTALL_LLM" = "1" ]; then pip-retry --prefer-binary \

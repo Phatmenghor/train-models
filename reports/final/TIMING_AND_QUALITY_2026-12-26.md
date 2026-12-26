@@ -57,3 +57,10 @@ and these two do not appear as jobs in the dashboard.
 2. Default translator is still NLLB (CC-BY-NC, not for commercial use). Hy-MT2 did much better here but needs `INSTALL_LLM=1` in Docker.
 3. Voices are flat; there is no emotional or per-character synthesis.
 4. Native Khmer review, commercial corpus and voice rights, and full training remain blocked.
+
+## Verification
+
+- Native macOS tests: 217 passed. Offline Docker ARM64 tests: 217 passed.
+- One 2-minute job through the rebuilt preview app (`c2b47ef67952`, lite profile): completed, 4 lines, 2 overruns, first line at 75.2 s (previously 1.8 s).
+- Dashboard: rendered off screen only; live hardware and runtime cards did not populate there, so the on-screen window is not verified.
+- Known dashboard gaps: the 30 s row still shows the old hallucinated result as Completed, and the 15 min row shows the local-only render's figures.

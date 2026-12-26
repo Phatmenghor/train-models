@@ -6,8 +6,7 @@ invoked cleanly from both headless unit tests and Qt ``QThreadPool`` workers.
 Security model:
 - Allowlisted commands, actions, profiles, services, and test groups ONLY.
 - Never uses ``shell=True``; all subprocess calls pass explicit argument lists.
-- Scoped strictly to ``compose.yaml`` in ``PROJECT_ROOT`` and the
-  ``com.docker.compose.project=shadow-ai-studio`` label.
+- Scoped to the project's Compose files and configured Compose project label.
 - Secret values are redacted from streamed and returned command output.
 """
 from __future__ import annotations
@@ -19,12 +18,14 @@ import platform
 import re
 import shutil
 import subprocess
+import threading
 import time
 import urllib.error
 import urllib.request
 from pathlib import Path
 from typing import Any, Callable
 
+from desktop import apple_hardware
 from desktop.proc import popen_hidden, run_hidden
 
 PROJECT_ROOT = Path(__file__).resolve().parent.parent
@@ -50,6 +51,7 @@ _OPENER = urllib.request.build_opener(urllib.request.ProxyHandler({}))
 _CREATE_NO_WINDOW = getattr(subprocess, "CREATE_NO_WINDOW", 0)
 _STATIC_CACHE_TTL_S = 600.0
 _STATIC_CACHE: dict[str, tuple[float, Any]] = {}
+_START_LOCK = threading.Lock()
 
 
 def _cache_get(key: str) -> tuple[bool, Any]:
@@ -184,18 +186,22 @@ def _parse_containers_json(raw: str) -> list[dict]:
                 continue
 
     for item in records:
+        labels = dict(pair.split("=", 1) for pair in str(item.get("Labels", "")).split(",") if "=" in pair)
         containers.append({
             "name": item.get("Names") or item.get("Name") or item.get("name") or "",
             "image": item.get("Image") or item.get("image") or "",
             "status": item.get("Status") or item.get("status") or "",
             "state": (item.get("State") or item.get("state") or "").lower(),
             "ports": item.get("Ports") or item.get("ports") or "",
+            "service": labels.get("com.docker.compose.service", ""),
         })
     return containers
 
 
 def _detect_gpu() -> dict:
-    """Query nvidia-smi for GPU hardware details. Never raises."""
+    """Identify the host GPU using the platform's available driver tools."""
+    if platform.system() == "Darwin":
+        return apple_hardware.gpu_identity()
     rc, out, err = _run_quick([
         "nvidia-smi",
         "--query-gpu=name,driver_version,memory.total,memory.used,utilization.gpu,temperature.gpu",
@@ -320,12 +326,27 @@ def _read_dotenv(path: Path) -> dict[str, str]:
     return env
 
 
+def project_setting(key: str, default: str = "") -> str:
+    return os.environ.get(key) or _read_dotenv(PROJECT_ROOT / ".env").get(key) or default
+
+
+def project_name() -> str:
+    return project_setting("COMPOSE_PROJECT_NAME", PROJECT_NAME)
+
+
+def configured_api_url() -> str:
+    return project_setting("SHADOW_API_URL", f"http://127.0.0.1:{project_setting('SHADOW_PORT', '8600')}")
+
+
+def local_data_root() -> Path:
+    directory = os.environ.get("SHADOW_DATA") or project_setting("SHADOW_DATA_DIR", "data")
+    return (PROJECT_ROOT / directory).resolve()
+
+
 def _api_get(path: str, timeout: float = 5.0) -> tuple[bool, dict | list | None, str | None]:
     """Perform a local HTTP GET to the Shadow AI Studio API without proxies."""
-    dotenv = _read_dotenv(PROJECT_ROOT / ".env")
-    port = os.environ.get("SHADOW_PORT") or dotenv.get("SHADOW_PORT") or "8600"
-    base_url = os.environ.get("SHADOW_API_URL") or f"http://127.0.0.1:{port}"
-    token = os.environ.get("SHADOW_API_TOKEN") or dotenv.get("SHADOW_API_TOKEN") or ""
+    base_url = configured_api_url()
+    token = project_setting("SHADOW_API_TOKEN")
 
     url = base_url.rstrip("/") + path
     headers: dict[str, str] = {}
@@ -357,7 +378,7 @@ def docker_status(lightweight: bool = False) -> dict:
         "ps",
         "-a",
         "--filter",
-        f"label=com.docker.compose.project={PROJECT_NAME}",
+        f"label=com.docker.compose.project={project_name()}",
         "--format",
         "json",
     ]
@@ -517,11 +538,11 @@ def start_docker_desktop() -> dict:
 
     if system == "Darwin":
         try:
-            proc = run_hidden(["open", "-a", "Docker"], timeout=15.0)
+            proc = run_hidden(["/usr/bin/open", "-gj", "-a", "Docker"], timeout=15.0)
             if proc.returncode == 0:
                 return {
                     "ok": True,
-                    "message": "Launched Docker Desktop via 'open -a Docker'.",
+                    "message": "Launched Docker Desktop in the background.",
                     "path": "/Applications/Docker.app",
                 }
             return {
@@ -565,16 +586,47 @@ def compose_action(
     service: str | None = None,
     on_line: Callable[[str], None] | None = None,
 ) -> dict:
-    """Execute an allowlisted ``docker compose`` action scoped to ``compose.yaml``."""
+    """Execute an allowlisted action against this project's Compose services."""
     _validate_compose_args(action, profile, service)
 
-    base = ["docker", "compose", "-f", str(COMPOSE_FILE), "--profile", profile]
-    if action == "up":
-        argv = base + ["up", "-d"] + ([service] if service else [])
+    if platform.system() == "Darwin":
+        if action == "gpu_check":
+            gpu = apple_hardware.gpu_identity()
+            detail = f"{gpu['name']} ({gpu.get('cores') or 'unknown'} GPU cores). " if gpu else ""
+            detail += "Docker inference uses CPU. Apple GPU access requires a native runtime."
+            if on_line is not None:
+                on_line(detail)
+            return {"ok": True, "returncode": 0, "output": detail}
+        if profile == "gpu" or service == "worker-gpu":
+            return {"ok": False, "returncode": 1, "output": "This Mac uses the Docker CPU profile."}
+
+    base = ["docker", "compose", "-f", str(COMPOSE_FILE)]
+    if project_setting("SHADOW_OFFLINE") == "1":
+        base += ["-f", str(PROJECT_ROOT / "compose.offline.yaml")]
+    base += ["--profile", profile]
+
+    if action in ("up", "restart"):
+        worker = "worker-gpu" if profile == "gpu" else "worker"
+        targets = [service] if service else (["test"] if profile == "test" else ["api", worker])
+        command = ["up", "-d"] if action == "up" else ["restart", "--no-deps"]
+        with _START_LOCK:
+            for target in targets:
+                if target not in ("worker", "worker-gpu"):
+                    continue
+                other = "worker" if target == "worker-gpu" else "worker-gpu"
+                rc, out, err = _run_quick([
+                    "docker", "ps", "--quiet", "--filter", f"label=com.docker.compose.project={project_name()}",
+                    "--filter", f"label=com.docker.compose.service={other}",
+                ])
+                message = err if rc else (f"Stop {other} before starting {target}." if out.strip() else "")
+                if rc or message:
+                    message = message or "Could not check for an existing queue worker."
+                    if on_line is not None:
+                        on_line(message)
+                    return {"ok": False, "returncode": rc or 1, "output": message}
+            return _run_streaming(base + command + targets, cwd=PROJECT_ROOT, on_line=on_line)
     elif action == "down":
         argv = base + ["down"]
-    elif action == "restart":
-        argv = base + ["restart"] + ([service] if service else [])
     elif action == "build":
         argv = base + ["build"] + ([service] if service else [])
     elif action == "ps":
@@ -659,7 +711,9 @@ def run_setup_steps(
     # Step 2: Detect GPU & NVIDIA Driver
     def _step2() -> tuple[str, str]:
         gpu = _detect_gpu()
-        if gpu["available"]:
+        if gpu.get("vendor") == "apple":
+            return "ok", f"{gpu['name']} ({gpu.get('cores') or 'unknown'} GPU cores, unified memory)"
+        if gpu.get("available"):
             vram = f"{gpu['vram_total_mb'] / 1024:.1f} GB VRAM" if gpu["vram_total_mb"] else "VRAM unknown"
             return "ok", f"{gpu['name']} (Driver {gpu['driver']}, {vram})"
         if profile == "gpu":
@@ -668,9 +722,7 @@ def run_setup_steps(
 
     # Step 3: Check Storage Space
     def _step3() -> tuple[str, str]:
-        dotenv = _read_dotenv(PROJECT_ROOT / ".env")
-        data_cfg = os.environ.get("SHADOW_DATA_DIR") or dotenv.get("SHADOW_DATA_DIR") or "./data"
-        data_path = (PROJECT_ROOT / data_cfg).resolve() if not Path(data_cfg).is_absolute() else Path(data_cfg)
+        data_path = local_data_root()
         target = data_path if data_path.exists() else PROJECT_ROOT
         usage = shutil.disk_usage(target)
         free_gb = usage.free / (1024 ** 3)
@@ -712,9 +764,7 @@ def run_setup_steps(
         if missing:
             return "failed", f"Missing required project files: {', '.join(missing)}"
 
-        dotenv = _read_dotenv(PROJECT_ROOT / ".env")
-        data_cfg = os.environ.get("SHADOW_DATA_DIR") or dotenv.get("SHADOW_DATA_DIR") or "./data"
-        data_path = (PROJECT_ROOT / data_cfg).resolve() if not Path(data_cfg).is_absolute() else Path(data_cfg)
+        data_path = local_data_root()
         try:
             data_path.mkdir(parents=True, exist_ok=True)
         except OSError as exc:
@@ -745,16 +795,15 @@ def run_setup_steps(
         worker_service = "worker-gpu" if profile == "gpu" else "worker"
         rc_ps, out_ps, _ = _run_quick([
             "docker", "ps", "-a",
-            "--filter", f"label=com.docker.compose.project={PROJECT_NAME}",
+            "--filter", f"label=com.docker.compose.project={project_name()}",
             "--format", "json",
         ], timeout=15.0)
         containers = _parse_containers_json(out_ps) if rc_ps == 0 else []
         state["containers"] = containers
 
-        running_names = [c["name"] for c in containers if c["state"] == "running"]
-        api_up = any("api" in n for n in running_names)
-        worker_up = any(worker_service in n for n in running_names)
-        if api_up and worker_up:
+        running = [c for c in containers if c["state"] == "running"]
+        if {"api", worker_service} <= {c["service"] for c in running}:
+            running_names = [c["name"] for c in running]
             return "ok", f"Services already running: {', '.join(running_names)}"
 
         if not state["images_ready"]:
@@ -794,9 +843,7 @@ def run_setup_steps(
                 if installed:
                     return "ok", f"{len(installed)}/{total} catalog models installed | {offline_str}."
                 return "warning", f"0/{total} catalog models installed yet | {offline_str}."
-        dotenv = _read_dotenv(PROJECT_ROOT / ".env")
-        data_cfg = os.environ.get("SHADOW_DATA_DIR") or dotenv.get("SHADOW_DATA_DIR") or "./data"
-        models_dir = ((PROJECT_ROOT / data_cfg).resolve() if not Path(data_cfg).is_absolute() else Path(data_cfg)) / "models"
+        models_dir = local_data_root() / "models"
         local_count = len(list(models_dir.iterdir())) if models_dir.is_dir() else 0
         if local_count > 0:
             return "ok", f"API unavailable ({err}); found {local_count} local model entries in {models_dir}."
@@ -887,6 +934,6 @@ def safe_project_cleanup() -> dict:
         "--filter",
         "dangling=true",
         "--filter",
-        f"label=com.docker.compose.project={PROJECT_NAME}",
+        f"label=com.docker.compose.project={project_name()}",
     ]
     return _run_streaming(argv, cwd=PROJECT_ROOT)

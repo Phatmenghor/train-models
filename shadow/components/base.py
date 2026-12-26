@@ -8,31 +8,44 @@ import time
 import psutil
 
 
-def resolve_device(requested: str = "auto") -> str:
-    """`auto` follows SHADOW_DEVICE, then uses the GPU when CTranslate2 and the driver can see one."""
+def resolve_device(requested: str = "auto", *, mps_capable: bool = False) -> str:
+    """`auto` follows SHADOW_DEVICE, then uses CUDA (or MPS when the adapter supports it)."""
     if requested == "auto":
         requested = os.environ.get("SHADOW_DEVICE") or "auto"
-    if requested not in ("auto", "cpu", "cuda"):
-        raise ValueError(f"Device must be auto, cpu or cuda, not {requested!r}")
+    if requested not in ("auto", "cpu", "cuda", "mps"):
+        raise ValueError(f"Device must be auto, cpu, cuda or mps, not {requested!r}")
     if requested == "cpu":
         return "cpu"
     try:
         import torch
 
-        available = torch.cuda.is_available()
+        cuda_available = torch.cuda.is_available()
+        mps_available = bool(getattr(torch.backends, "mps", None) and torch.backends.mps.is_available())
     except ImportError:
-        available = False
-    if requested == "cuda" and not available:
-        raise RuntimeError("SHADOW_DEVICE=cuda but no CUDA GPU is visible to this process")
-    return "cuda" if available else "cpu"
+        cuda_available = False
+        mps_available = False
+    if requested == "cuda":
+        if not cuda_available:
+            raise RuntimeError("SHADOW_DEVICE=cuda but no CUDA GPU is visible to this process")
+        return "cuda"
+    if requested == "mps":
+        if not mps_available:
+            raise RuntimeError("SHADOW_DEVICE=mps but Apple MPS is not available in this process")
+        return "mps"
+    if cuda_available:
+        return "cuda"
+    if mps_capable and mps_available:
+        return "mps"
+    return "cpu"
 
 
 class Component:
     gpu_capable = True  # False: the installed runtime has no CUDA build
+    mps_capable = False  # True only for adapters verified faster and accurate on Apple MPS
 
     def __init__(self, model_id: str, device: str = "auto", threads: int = 4, compute_type: str = "int8"):
         self.model_id = model_id
-        self.device = resolve_device(device) if self.gpu_capable else "cpu"
+        self.device = resolve_device(device, mps_capable=self.mps_capable) if self.gpu_capable else "cpu"
         self.threads = threads
         if self.device == "cuda" and compute_type == "int8":
             compute_type = os.environ.get("SHADOW_GPU_COMPUTE") or "int8_float16"

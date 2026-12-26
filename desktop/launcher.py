@@ -282,20 +282,9 @@ class StartupWorker(QThread):
 
     @staticmethod
     def _services_running(containers: list[dict], profile: str) -> tuple[bool, list[str]]:
-        running_names = [
-            str(c.get("name") or "")
-            for c in containers
-            if str(c.get("state") or "").lower() == "running"
-        ]
-        api_up = any("-api-" in n or n.endswith("-api") or n == "api" for n in running_names)
-        if profile == "gpu":
-            worker_up = any("worker-gpu" in n for n in running_names)
-        else:
-            worker_up = any(
-                ("worker" in n and "worker-gpu" not in n)
-                for n in running_names
-            )
-        return (api_up and worker_up), running_names
+        running = [c for c in containers if c.get("state") == "running"]
+        worker = "worker-gpu" if profile == "gpu" else "worker"
+        return {"api", worker} <= {c.get("service") for c in running}, [c.get("name", "") for c in running]
 
     def run(self) -> None:
         from desktop import docker_ctrl  # Lazy import so GUI starts immediately.
@@ -354,7 +343,7 @@ class StartupWorker(QThread):
                     return
                 elapsed = round(time.monotonic() - t0, 2)
                 self.step_updated.emit(2, "running", f"Waiting for Docker Engine ({int(elapsed)}s)...", elapsed)
-                docker_info = docker_ctrl.docker_status()
+                docker_info = docker_ctrl.docker_status(lightweight=True)
                 if docker_info.get("running"):
                     ready = True
                     break
@@ -391,6 +380,8 @@ class StartupWorker(QThread):
         elif _has_nvidia_gpu(gpu_info):
             gpu_name = gpu_info.get("name") or "NVIDIA GPU"
             detail = f"CPU mode ({gpu_name} detected, but GPU image not built)"
+        elif gpu_info.get("vendor") == "apple":
+            detail = f"Docker CPU mode ({cpus} CPU cores) · Host GPU: {gpu_info['name']}"
         else:
             detail = f"CPU mode ({cpus} CPU threads, no NVIDIA GPU)"
         self.step_updated.emit(3, "ok", detail, elapsed)
@@ -425,7 +416,7 @@ class StartupWorker(QThread):
         t0 = time.monotonic()
         worker_service = "worker-gpu" if profile == "gpu" else "worker"
         self.step_updated.emit(5, "running", f"Checking api + {worker_service}...", 0.0)
-        fresh_status = docker_ctrl.docker_status()
+        fresh_status = docker_ctrl.docker_status(lightweight=True)
         already_up, running_names = self._services_running(fresh_status.get("containers", []), profile)
         if already_up:
             elapsed = round(time.monotonic() - t0, 2)
@@ -437,7 +428,8 @@ class StartupWorker(QThread):
             res = docker_ctrl.compose_action("up", profile=profile, on_line=self._log)
             elapsed = round(time.monotonic() - t0, 2)
             if not res.get("ok"):
-                detail = f"docker compose up failed (exit {res.get('returncode')})"
+                output = res.get("output", "").strip().splitlines()
+                detail = output[-1] if output else f"docker compose up failed (exit {res.get('returncode')})"
                 self.step_updated.emit(5, "failed", detail, elapsed)
                 self._log(f"[Step 5] {detail}")
                 self.finished_startup.emit(False, profile, detail)
@@ -463,8 +455,8 @@ class StartupWorker(QThread):
                 return
             ok, payload, err = docker_ctrl._api_get("/health", timeout=5.0)
             elapsed = round(time.monotonic() - t0, 2)
-            if ok and isinstance(payload, dict) and payload.get("status") == "ok":
-                api_ok = True
+            api_ok = bool(ok and isinstance(payload, dict) and payload.get("status") == "ok")
+            if api_ok:
                 worker_alive = bool(payload.get("worker_alive", False))
                 if worker_alive:
                     break
@@ -510,6 +502,7 @@ class StartupWindow(QDialog):
         self.selected_profile: str = "cpu"
         self.opened_anyway: bool = False
         self._worker: StartupWorker | None = None
+        self._pending_result: int | None = None
 
         self._build_ui()
         self._reset_table()
@@ -621,6 +614,8 @@ class StartupWindow(QDialog):
     def start_bootstrap(self) -> None:
         if self._worker is not None and self._worker.isRunning():
             return
+        if self._worker is not None:
+            self._worker.deleteLater()
 
         self._reset_table()
         self.progress_bar.setValue(0)
@@ -630,6 +625,7 @@ class StartupWindow(QDialog):
         self.mode_badge.setText("Mode: Detecting...")
 
         worker = StartupWorker(parent=self)
+        worker.finished.connect(self._finish_pending)
         worker.step_updated.connect(self._on_step_updated)
         worker.progress_changed.connect(self.progress_bar.setValue)
         worker.profile_selected.connect(self._on_profile_selected)
@@ -685,10 +681,12 @@ class StartupWindow(QDialog):
             self.log_box.appendPlainText(line)
 
     def _on_finished(self, success: bool, profile: str, summary: str) -> None:
+        if self._pending_result is not None:
+            return
         self.selected_profile = profile
         if success:
             self.progress_bar.setValue(100)
-            self.subtitle_label.setText("All systems ready. Opening Shadow AI Studio...")
+            self.subtitle_label.setText(f"{summary}. Opening Shadow AI Studio...")
             QTimer.singleShot(350, self.accept)
         else:
             self.subtitle_label.setText(f"Startup paused: {summary}")
@@ -696,17 +694,22 @@ class StartupWindow(QDialog):
 
     def _on_open_anyway(self) -> None:
         self.opened_anyway = True
-        self._stop_worker()
         self.accept()
 
-    def _stop_worker(self) -> None:
+    def done(self, result: int) -> None:
         if self._worker is not None and self._worker.isRunning():
+            self._pending_result = result
             self._worker.request_stop()
-            self._worker.wait(1500)
+            self.subtitle_label.setText("Stopping startup checks…")
+            self.retry_btn.setEnabled(False)
+            self.open_anyway_btn.setEnabled(False)
+            return
+        super().done(result)
 
-    def closeEvent(self, event) -> None:
-        self._stop_worker()
-        super().closeEvent(event)
+    def _finish_pending(self) -> None:
+        if self._pending_result is not None:
+            result, self._pending_result = self._pending_result, None
+            super().done(result)
 
 
 def _load_app_icon() -> QIcon:
@@ -734,6 +737,8 @@ def main(skip_startup: bool = False, argv: list[str] | None = None) -> int:
         skip_startup = True
 
     application = QApplication.instance() or QApplication(args)
+    application.setApplicationName("Shadow AI Studio")
+    application.setApplicationDisplayName("Shadow AI Studio")
     application.setFont(app_font(10))
     application.setStyleSheet(STYLESHEET)
 
@@ -757,7 +762,13 @@ def main(skip_startup: bool = False, argv: list[str] | None = None) -> int:
     from desktop.app import MainWindow, configure
 
     configure(application)
-    window = MainWindow(refresh_ms=5000)
+    api = None
+    if sys.platform == "darwin":
+        from desktop.client import Api
+        from desktop.docker_ctrl import configured_api_url, project_setting
+
+        api = Api(configured_api_url(), project_setting("SHADOW_API_TOKEN"))
+    window = MainWindow(api=api, refresh_ms=5000)
     if not icon.isNull():
         window.setWindowIcon(icon)
     window.select_page("dashboard")

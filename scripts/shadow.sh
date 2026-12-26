@@ -5,8 +5,23 @@ set -eu
 cd "$(dirname "$0")/.."
 PROFILE=cpu
 WORKER=worker
-if [ "${GPU:-0}" = "1" ]; then PROFILE=gpu; WORKER=worker-gpu; fi
-compose() { docker compose --profile "$PROFILE" "$@"; }
+PLATFORM=$(uname -s)
+if [ "${GPU:-0}" = "1" ]; then
+  if [ "$PLATFORM" = "Darwin" ]; then
+    echo "Use GPU=0 on macOS. Docker Desktop runs Shadow's CPU worker." >&2
+    exit 2
+  fi
+  PROFILE=gpu
+  WORKER=worker-gpu
+fi
+compose() {
+  offline="$(docker compose config --environment | sed -n 's/^SHADOW_OFFLINE=//p')"
+  if [ "$offline" = "1" ]; then
+    docker compose -f compose.yaml -f compose.offline.yaml --profile "$PROFILE" "$@"
+  else
+    docker compose --profile "$PROFILE" "$@"
+  fi
+}
 command="${1:-}"
 [ $# -gt 0 ] && shift
 
@@ -17,12 +32,12 @@ case "$command" in
              setfacl -R -m u:10001:rwX -m d:u:10001:rwX -m d:u:"$(id -u)":rwX data 2>/dev/null ||
                echo "Make ./data writable for uid 10001, e.g.: sudo chown -R 10001 data" >&2
            fi
-           compose build ;;
-  start)   compose up -d ;;
+           compose build api "$WORKER" ;;
+  start)   compose up -d api "$WORKER" ;;
   stop)    compose down ;;
-  restart) compose down; compose up -d ;;
-  rebuild) compose build --no-cache ;;
-  health)  compose ps; curl -fsS "http://127.0.0.1:${SHADOW_PORT:-8600}/health"; echo ;;
+  restart) compose down; compose up -d api "$WORKER" ;;
+  rebuild) compose build --no-cache api "$WORKER" ;;
+  health)  compose ps; curl -fsS "http://$(compose port api 8600)/health"; echo ;;
   test)    docker compose --profile test run --rm test ;;
   logs)    compose logs --tail 200 "$@" ;;
   cli)     compose exec "$WORKER" python -m shadow.cli "$@" ;;
@@ -30,10 +45,29 @@ case "$command" in
            compose exec -T "$WORKER" python -m shadow.cli backup "/data/backups/$name" ;;
   restore) compose stop "$WORKER"
            compose run --rm "$WORKER" python -m shadow.cli restore "/data/backups/${1:?backup file name}"
-           compose up -d ;;
+           compose up -d api "$WORKER" ;;
   clean)   docker image prune -f --filter label=com.docker.compose.project=shadow-ai-studio ;;
-  ui)      [ -d .venv ] || { python3 -m venv .venv; .venv/bin/pip install -r requirements/desktop.txt; }
+  native-worker)
+           if [ "$PLATFORM" != "Darwin" ] || [ "$(uname -m)" != "arm64" ]; then
+             echo "native-worker is only supported on Apple Silicon macOS." >&2
+             exit 2
+           fi
+           if [ -n "$(compose ps --status running -q worker worker-gpu 2>/dev/null || true)" ]; then
+             echo "Stop the Docker worker before starting the native macOS worker (never run two queue consumers)." >&2
+             exit 1
+           fi
+           [ -x .venv/bin/python ] || python3.12 -m venv .venv
+           data_dir="$(docker compose config --environment | sed -n 's/^SHADOW_DATA_DIR=//p')"
+           data_dir="${data_dir:-./data}"
+           mkdir -p "$data_dir/db"
+           docker compose -f compose.yaml -f compose.native-worker.yaml --profile "$PROFILE" up -d --no-build api
+           SHADOW_DATA="$data_dir" SHADOW_DB="$data_dir/db/shadow.sqlite3" exec .venv/bin/python -m shadow.jobs ;;
+  ui)      python_command=python3
+           if [ "$PLATFORM" = "Darwin" ]; then python_command=python3.12; fi
+           [ -x .venv/bin/python ] || "$python_command" -m venv .venv
+           .venv/bin/python -c 'import PySide6.QtMultimedia, psutil' 2>/dev/null ||
+             .venv/bin/python -m pip install -r requirements/desktop.txt
            .venv/bin/python -m desktop ;;
-  *)       echo "usage: $0 {setup|start|stop|restart|rebuild|health|test|logs|cli|backup|restore|clean|ui}" >&2
+  *)       echo "usage: $0 {setup|start|stop|restart|rebuild|health|test|logs|cli|backup|restore|clean|native-worker|ui}" >&2
            exit 2 ;;
 esac

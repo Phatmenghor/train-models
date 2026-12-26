@@ -134,5 +134,13 @@ class SherpaDiarizer(Component):
         if rate != self.model.sample_rate or audio.ndim != 1:
             raise ValueError(f"Diarization needs {self.model.sample_rate} Hz mono audio")
         turns = self.model.process(audio).sort_by_start_time()
-        raw = [{"start": float(t.start), "end": float(t.end), "speaker": int(t.speaker)} for t in turns]
+        # Sherpa may emit turns in the padded tail. Round the cap down to
+        # millisecond precision so postprocessing cannot extend past the audio.
+        duration = (len(audio) * 1000 // rate) / 1000
+        raw = []
+        for turn in turns:
+            start = max(0.0, float(turn.start))
+            end = min(duration, float(turn.end))
+            if start < end:
+                raw.append({"start": start, "end": end, "speaker": int(turn.speaker)})
         return postprocess_turns(raw, collapse_rare=(num_speakers is None or num_speakers <= 0))

@@ -1,38 +1,76 @@
-# MacBook Pro setup
+# Set up Shadow AI Studio on Apple Silicon
 
-Target M1 Pro, ARM64, 8 CPU cores, 14 GPU cores, 16 GB unified memory, about 69 GB free. Prepared on Windows. No Apple runtime, ARM64 build or acceleration test has run.
-
-Install Git, native ARM64 Python 3.12 with venv and Docker Desktop for Apple Silicon. Start Docker Desktop. In Terminal run
+Use Docker Desktop for Apple Silicon with Docker Compose v2, native Python 3.12,
+and FFmpeg on the host for local media inspection and import. Confirm that both
+macOS and Docker report ARM64.
 
 ```sh
 uname -m
+python3.12 -c 'import platform; print(platform.machine())'
+docker version --format '{{.Server.Os}}/{{.Server.Arch}}'
 docker compose version
-git clone --branch main https://github.com/Phatmenghor/train-models.git
-cd train-models
-export GPU=0
-sh scripts/shadow.sh setup
 ```
 
-**Restore before starting services.** Follow [Migration guide](MIGRATION_GUIDE.md) in this checkout. For a deliberately empty installation skip restoration. Then run
+Start Docker Desktop for the initial image build. Clone or open the existing
+checkout, then build the CPU images.
 
 ```sh
-sh scripts/shadow.sh start
+GPU=0 sh scripts/shadow.sh setup
+```
+
+Setup copies `.env.example` when necessary. Keep `SHADOW_PROFILE=lite`,
+`SHADOW_WORKER_MEMORY=5g`, and `INSTALL_LLM=0` for the initial run. Keep at least
+6 GiB available to the Docker VM for the API and worker limits, plus room for the
+VM overhead. Check free disk space before adding model revisions or media.
+
+## Use the correct data and database
+
+Follow the [private migration guide](MIGRATION_GUIDE.md) before starting the
+original `shadow-ai-studio` project. The `db` named volume stores SQLite. A
+fresh preview can use the following local `.env` settings while the Windows
+files are in transit.
+
+```dotenv
+COMPOSE_PROJECT_NAME=shadow-ai-studio-macos-preview
+SHADOW_DATA_DIR=./data/macos-preview
+```
+
+Use one queue worker per project. Quit the preview desktop and stop its services
+before switching to the restored project. Preserve the preview named volume if
+you need its test history.
+
+## Install and open the native dashboard
+
+```sh
+sh scripts/install-macos-app.sh
+open "$HOME/Applications/Shadow AI Studio.app"
+```
+
+The Finder app uses this checkout and its Python virtual environment. It starts
+Docker Desktop when necessary, starts the configured Compose project, and checks
+API health and worker heartbeat. The dashboard refreshes every five seconds by
+default. Docker remains responsible for the API and SQLite queue. Apple GPU and
+unified memory readings come from macOS. The worker runtime is reported separately.
+
+## Verify models and offline operation
+
+With the network enabled, download only missing models. Reuse verified revision
+folders from Windows when available. Then check installed files and service health.
+
+```sh
 sh scripts/shadow.sh health
-sh scripts/shadow.sh ui
+sh scripts/shadow.sh cli models download asr-whisper-small mt-nllb-600m tts-mms-khm spk-diarization
+sh scripts/shadow.sh cli models verify asr-whisper-small mt-nllb-600m tts-mms-khm spk-diarization
 ```
 
-Allow the API to initialize and repeat health if needed. The UI command creates .venv and installs requirements/desktop.txt on first launch. Subsequent online starts can use scripts/Shadow-Studio.command from Finder. For a shell with a custom Python or Docker PATH run it in Terminal. Stop with `GPU=0 sh scripts/shadow.sh stop`. Keep the named db volume.
-
-## Architecture and memory
-
-- Setup copies .env.example. Keep SHADOW_DATA_DIR=./data, SHADOW_PROFILE=lite, SHADOW_WORKER_MEMORY=5g and INSTALL_LLM=0 initially. Use one worker. Keep room for Docker image layers and macOS. Avoid copying all job caches. Never reuse the Windows virtual environment or absolute drive paths.
-- The CPU Compose profile selects Linux containers with no forced architecture, the CPU torch index and no NVIDIA reservation. The Dockerfile gates requirements/train-gpu.txt on a CUDA index. Do not use GPU=1 on this Mac. Check native wheel availability and constraints for torch, CTranslate2, ONNX Runtime and sherpa-onnx if the ARM build fails. Record the failing dependency before changing pins. Verify PySide6 separately on the host.
-- This Docker path runs CPU inference. INSTALL_LLM=1 requires rebuilding the worker for optional CPU llama.cpp. The CUDA Hy-MT measurements do not apply. No native Metal backend is connected. In a later session test native llama.cpp with Metal and GGUF outside Docker, check torch.backends.mps.is_available() with native macOS PyTorch and validate supported operations against CPU. MLX requires a separate adapter and compatible weights. None is enabled by the launcher.
-- After model restoration check health, the queue, playback and a short authorized example. Run `sh scripts/shadow.sh test` on the Mac for fresh evidence. Keep Windows results separate.
-
-For isolated inference after provisioning use these commands instead of the normal launcher. The worker has no network and the API remains reachable locally.
+For a worker with no network interface, set `SHADOW_OFFLINE=1` in `.env` after
+provisioning models and start the offline Compose configuration.
 
 ```sh
-docker compose -f compose.yaml -f compose.offline.yaml --profile cpu up -d --no-build
-sh scripts/shadow.sh ui
+docker compose -f compose.yaml -f compose.offline.yaml --profile cpu up -d --no-build api worker
+sh scripts/shadow.sh health
+sh scripts/shadow.sh test
 ```
+
+See [macOS measurements](MACOS_BENCHMARK_RESULTS.md) for the tested runtime,
+fixtures and remaining gaps. Use authorized media for quality review.

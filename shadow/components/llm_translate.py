@@ -6,6 +6,7 @@ one receives the surrounding lines, the glossary and character notes in its prom
 from __future__ import annotations
 
 import os
+import platform
 import re
 
 from shadow import registry
@@ -52,8 +53,20 @@ def sanitize_output(text: str) -> str:
     return cleaned
 
 
-def _resolve_gpu_layers(device: str) -> int:
-    if device != "cuda":
+def _apple_metal_available() -> bool:
+    if platform.system() != "Darwin" or platform.machine() != "arm64":
+        return False
+    try:
+        import llama_cpp
+
+        return bool(llama_cpp.llama_supports_gpu_offload())
+    except Exception:
+        return False
+
+
+def _resolve_gpu_layers(device: str, requested: str = "auto") -> int:
+    use_gpu = device in ("cuda", "mps") or (requested != "cpu" and _apple_metal_available())
+    if not use_gpu:
         return 0
     raw = os.environ.get("SHADOW_LLM_GPU_LAYERS")
     if raw is None or not raw.strip():
@@ -66,6 +79,7 @@ class LlamaTranslator(Component):
     context_window = 1024
 
     def __init__(self, model_id: str, **options):
+        self._requested_device = options.get("device", "auto")
         super().__init__(model_id, **options)
         self._cache: dict[tuple, tuple[str, bool]] = {}
         self.last_flags: list[list[str]] = []
@@ -79,7 +93,7 @@ class LlamaTranslator(Component):
         model_path = str(registry.path_of(self.model_id) / files["gguf"])
         default_window = 2048 if self.model_id == "mt-hymt2-1.8b-gguf" else self.context_window
         n_ctx = int(os.environ.get("SHADOW_LLM_CTX") or default_window)
-        gpu_layers = _resolve_gpu_layers(self.device)
+        gpu_layers = _resolve_gpu_layers(self.device, self._requested_device)
         if gpu_layers != 0:
             try:
                 return Llama(model_path=model_path, n_ctx=n_ctx, n_threads=self.threads,

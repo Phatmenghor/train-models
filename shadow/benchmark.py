@@ -64,9 +64,9 @@ def measure_here(model_id: str, audio: str | None, repeats: int, threads: int, d
     return result
 
 
-def _gpu_used_mb() -> int | None:
+def _gpu_used_mb() -> float | None:
     gpus = hardware.usage()["gpus"]
-    return gpus[0]["vram_used_mb"] if gpus else None
+    return gpus[0].get("vram_used_mb", gpus[0].get("shared_memory_mb")) if gpus else None
 
 
 def measure(model_id: str, audio: Path | None = None, repeats: int = 3, threads: int = 4,

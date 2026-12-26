@@ -119,3 +119,20 @@ def test_validation_distinguishes_cue_and_render_failures(tmp_path):
     problems = p.validate(run)["problems"]
     assert "empty or silent audio" in problems
     assert any(reason.startswith("invalid render:") for reason in problems)
+
+
+def test_validation_detects_silent_and_missing_legacy_clips(tmp_path):
+    run = p.Run(SimpleNamespace(directory=tmp_path), {"input": "inputs/film.mp4", "mode": "dub"})
+    p.write_json(run.path("media.json"), {"duration": 4, "video": []})
+    rate = 16000
+    silent, audible = np.zeros(rate), np.sin(np.arange(rate) / 30) * 0.1
+    for name, samples in (("silent.wav", silent), ("spoken.wav", audible),
+                          ("movie_khmer_audio.wav", audible), ("khmer_dialogue.wav", audible)):
+        sf.write(run.path(name), samples, rate)
+    run.save_segments([
+        {"id": i, "start": i, "end": i + 1, "zh": "你好", "km": "សួស្តី",
+         "audio": {"file": name, "seconds": 1, "model": run.models["voice"]}}
+        for i, name in enumerate(("silent.wav", "missing.wav", "spoken.wav"), start=1)
+    ])
+    p.validate(run)
+    assert p.read_json(run.path("quality_report.json"))["missing_speech"] == [1, 2]

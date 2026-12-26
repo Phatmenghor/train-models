@@ -143,8 +143,9 @@ def recommend_batch_size(method: str, info: dict | None = None, task: str = "tra
                          precision: str | None = None) -> dict:
     """A starting point from memory size, not a measurement. Lower it if you hit out-of-memory."""
     info = info or hardware.detect()
-    if info["gpus"]:
-        gpu = max(info["gpus"], key=lambda g: g["vram_total_mb"])
+    vram_gpus = [g for g in info["gpus"] if g.get("vram_total_mb")]
+    if vram_gpus:
+        gpu = max(vram_gpus, key=lambda g: g["vram_total_mb"])
         vram = gpu["vram_total_mb"] / 1024
         if task == "voice":
             per_gb = 0.67

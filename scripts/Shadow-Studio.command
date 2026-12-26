@@ -1,6 +1,8 @@
 #!/bin/sh
 set -eu
 cd "$(dirname "$0")/.."
-export GPU=0
-sh scripts/shadow.sh start
-exec sh scripts/shadow.sh ui
+app="$HOME/Applications/Shadow AI Studio.app"
+if [ ! -x "$app/Contents/MacOS/ShadowStudio" ]; then
+    sh scripts/install-macos-app.sh
+fi
+exec /usr/bin/open "$app"

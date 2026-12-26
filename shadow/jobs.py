@@ -9,9 +9,12 @@ import importlib
 import json
 import logging
 import os
+import signal
+import sqlite3
 import time
 import traceback
 import uuid
+from contextlib import closing, contextmanager
 from typing import Any, Callable
 
 from shadow import config, db
@@ -27,8 +30,8 @@ TRANSITIONS: dict[str, set[str]] = {
     QUEUED: {PREPARING, PAUSED, CANCELLED},
     PREPARING: {RUNNING, PAUSING, CANCELLING, FAILED, QUEUED},
     RUNNING: {PAUSING, CANCELLING, FAILED, COMPLETED, QUEUED},
-    PAUSING: {PAUSED, CANCELLING, FAILED, COMPLETED, QUEUED},
-    PAUSED: {RESUMING, CANCELLED},
+    PAUSING: {PAUSED, CANCELLING, FAILED, COMPLETED},
+    PAUSED: {QUEUED, CANCELLED},
     RESUMING: {QUEUED, CANCELLED},
     CANCELLING: {CANCELLED, FAILED, COMPLETED},
     CANCELLED: {QUEUED},
@@ -173,7 +176,6 @@ def pause(job_id: str) -> dict:
 
 
 def resume(job_id: str) -> dict:
-    transition(job_id, RESUMING)
     return transition(job_id, QUEUED, error=None)
 
 
@@ -271,19 +273,26 @@ def run_job(job_id: str) -> dict:
 
 
 def recover_interrupted() -> int:
-    """After a restart, requeue jobs that were running when the worker died."""
-    recovered = 0
-    for status, target in ((PREPARING, QUEUED), (RUNNING, QUEUED), (PAUSING, QUEUED), (CANCELLING, CANCELLED)):
-        for job in list_jobs(status=status, limit=1000):
-            if target == QUEUED and job["attempts"] >= MAX_ATTEMPTS:
-                # A job that keeps killing the worker (usually out of memory) must not block the queue.
-                transition(job["id"], FAILED, finished_at=time.time(),
-                           error=f"The worker stopped {job['attempts']} times while running this job")
-            else:
-                transition(job["id"], target)
-            add_log(job["id"], f"Recovered after restart from {status}", "warning")
-            recovered += 1
-    return recovered
+    """Recover interrupted work and honor pause or cancel requests made before shutdown."""
+    targets = {PREPARING: QUEUED, RUNNING: QUEUED, RESUMING: QUEUED, PAUSING: PAUSED, CANCELLING: CANCELLED}
+    with db.session() as connection:
+        connection.execute("BEGIN IMMEDIATE")
+        placeholders = ", ".join("?" for _ in targets)
+        rows = connection.execute(f"SELECT id, status, attempts FROM jobs WHERE status IN ({placeholders})",
+                                  tuple(targets)).fetchall()
+        now = time.time()
+        for job in rows:
+            status = job["status"]
+            target = targets[status]
+            error = None
+            if status in (PREPARING, RUNNING) and job["attempts"] >= MAX_ATTEMPTS:
+                target = FAILED
+                error = f"The worker stopped {job['attempts']} times while running this job"
+            connection.execute("UPDATE jobs SET status=?, error=?, finished_at=? WHERE id=?",
+                               (target, error, now if target in (CANCELLED, FAILED) else None, job["id"]))
+            connection.execute("INSERT INTO job_logs(job_id, ts, level, message) VALUES (?, ?, ?, ?)",
+                               (job["id"], now, "warning", f"Recovered after restart from {status}"))
+    return len(rows)
 
 
 def claim_next() -> str | None:
@@ -299,6 +308,22 @@ def worker_alive(max_age: float = 30) -> bool:
         return time.time() - float((config.DB_PATH.parent / "worker.heartbeat").read_text()) < max_age
     except (OSError, ValueError):
         return False
+
+
+@contextmanager
+def worker_slot():
+    """Hold the queue's consumer lock without locking writes to the jobs database."""
+    lock = config.DB_PATH.with_suffix(".worker.sqlite3")
+    lock.parent.mkdir(parents=True, exist_ok=True)
+    with closing(sqlite3.connect(lock, timeout=0)) as connection:
+        try:
+            connection.execute("BEGIN EXCLUSIVE")
+        except sqlite3.OperationalError as error:
+            if error.sqlite_errorcode != sqlite3.SQLITE_BUSY:
+                raise
+            yield False
+        else:
+            yield True
 
 
 def _monitor_worker():
@@ -321,29 +346,50 @@ def _monitor_worker():
 def work(poll_seconds: float = 1.0, once: bool = False) -> None:
     """Single sequential worker: models are never loaded side by side on small machines."""
     config.ensure_dirs()
-    recover_interrupted()
-    load_handlers()
+    with worker_slot() as acquired:
+        if not acquired:
+            raise SystemExit("Another worker already owns this job queue.")
+        try:
+            _consume(poll_seconds, once)
+        finally:
+            if not once:
+                (config.DB_PATH.parent / "worker.heartbeat").unlink(missing_ok=True)
+
+
+def _consume(poll_seconds: float, once: bool) -> None:
     # Long native diarization calls retain the GIL, starving any heartbeat thread.
     # One child monitors this worker's process lifetime independently of inference.
     import multiprocessing
-    if not once:
-        monitor = multiprocessing.get_context("spawn").Process(target=_monitor_worker, daemon=True)
-        monitor.start()
-    while True:
-        job_id = claim_next()
-        if job_id:
-            try:
-                run_job(job_id)
-            except (ValueError, KeyError) as error:  # another process claimed or removed it first
-                log.warning("Skipped job %s: %s", job_id, error)
-        elif once:
-            return
-        else:
-            time.sleep(poll_seconds)
+    monitor = None
+    try:
+        if not once:
+            monitor = multiprocessing.get_context("spawn").Process(target=_monitor_worker, daemon=True)
+            monitor.start()
+        recover_interrupted()
+        load_handlers()
+        while True:
+            job_id = claim_next()
+            if job_id:
+                try:
+                    run_job(job_id)
+                except (ValueError, KeyError) as error:  # job changed before it could start
+                    log.warning("Skipped job %s: %s", job_id, error)
+            elif once:
+                return
+            else:
+                time.sleep(poll_seconds)
+    finally:
+        if monitor is not None and monitor.pid is not None:
+            monitor.terminate()
+            monitor.join()
 
 
 if __name__ == "__main__":
     logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(name)s %(message)s")
     from shadow import jobs
 
+    def stop(_signum, _frame):
+        raise SystemExit(0)
+
+    signal.signal(signal.SIGTERM, stop)
     jobs.work()

@@ -89,12 +89,58 @@ def _fallback_gpus(minute: int) -> list[dict]:
     return gpus
 
 
+def _apple_gpus() -> list[dict]:
+    if platform.system() != "Darwin" or platform.machine() != "arm64" or Path("/.dockerenv").exists():
+        return []
+    try:
+        from desktop.apple_hardware import gpu_identity, gpu_sample
+
+        identity = gpu_identity()
+        if not identity.get("available"):
+            return []
+        sample = gpu_sample()
+        gpu = {
+            "vendor": "apple",
+            "name": identity["name"],
+            "cores": identity.get("cores"),
+            "unified_memory": True,
+        }
+        if sample.get("utilization_pct") is not None:
+            gpu["utilization"] = sample["utilization_pct"]
+        if sample.get("shared_memory_mb") is not None:
+            gpu["shared_memory_mb"] = round(sample["shared_memory_mb"], 1)
+        return [gpu]
+    except Exception:
+        return []
+
+
+def _mps_available() -> bool:
+    if platform.system() != "Darwin" or platform.machine() != "arm64":
+        return False
+    try:
+        import torch
+
+        return bool(getattr(torch.backends, "mps", None) and torch.backends.mps.is_available())
+    except Exception:
+        return False
+
+
+def _metal_llama_available() -> bool:
+    if platform.system() != "Darwin" or platform.machine() != "arm64":
+        return False
+    import importlib.util
+
+    return importlib.util.find_spec("llama_cpp") is not None
+
+
 def detect() -> dict:
     memory = psutil.virtual_memory()
     limit = _container_memory_limit()
     config.ensure_dirs()
     disk = shutil.disk_usage(config.DATA)
     gpus = _nvidia_gpus()
+    apple_gpus = _apple_gpus() if not gpus else []
+    apple_silicon = platform.system() == "Darwin" and platform.machine() == "arm64"
     return {
         "os": f"{platform.system()} {platform.release()}",
         "arch": platform.machine(),
@@ -104,10 +150,12 @@ def detect() -> dict:
         "ram_total_gb": round(min(memory.total, limit or memory.total) / 2**30, 1),
         "ram_available_gb": round(min(memory.available, limit or memory.available) / 2**30, 1),
         "disk_free_gb": round(disk.free / 2**30, 1),
-        "gpus": gpus,
+        "gpus": gpus or apple_gpus,
         "cuda": bool(gpus),
+        "mps": _mps_available() if apple_silicon else False,
+        "metal_llama": _metal_llama_available() if apple_silicon else False,
         "rocm": Path("/dev/kfd").exists(),
-        "apple_silicon": platform.system() == "Darwin" and platform.machine() == "arm64",
+        "apple_silicon": apple_silicon,
     }
 
 
@@ -157,7 +205,8 @@ def usage() -> dict:
     disk = shutil.disk_usage(config.DATA if config.DATA.exists() else ".")
     return {"cpu_percent": psutil.cpu_percent(interval=None), "ram_percent": memory.percent,
             "ram_used_gb": round((memory.total - memory.available) / 2**30, 2),
-            "disk_used_percent": round(100 * disk.used / disk.total, 1), "gpus": _nvidia_gpus(),
+            "disk_used_percent": round(100 * disk.used / disk.total, 1),
+            "gpus": _nvidia_gpus() or _apple_gpus(),
             "storage": recent_storage(int(time.monotonic() // 60))}
 
 

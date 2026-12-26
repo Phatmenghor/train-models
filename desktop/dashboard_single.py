@@ -1,7 +1,6 @@
 """Single-Page Unified Dashboard and ResultReviewDialog for Shadow AI Studio."""
 from __future__ import annotations
 
-from desktop import workflow
 import json
 import re
 import os
@@ -38,6 +37,8 @@ from PySide6.QtWidgets import (
     QWidget,
 )
 
+from desktop import apple_hardware, workflow
+from desktop.docker_ctrl import local_data_root
 from desktop.i18n import language, tr
 from desktop.theme import ACCENTS, COLORS, STATE_COLORS, breakable, redact_secrets, state_color
 from desktop.widgets import ChoiceBox, LogViewer, MetricCard, ResultView, button, show, when
@@ -91,11 +92,7 @@ def _import_docker_ctrl():
 
 
 def _data_root() -> Path:
-    env = os.environ.get("SHADOW_DATA") or os.environ.get("SHADOW_DATA_DIR")
-    if env:
-        p = Path(env)
-        return p if p.is_absolute() else (_PROJECT_ROOT / p).resolve()
-    return _PROJECT_ROOT / "data"
+    return local_data_root()
 
 
 def _outputs_root() -> Path:
@@ -147,6 +144,8 @@ def _nvml():
 
 def _gpu_sample():
     """Sample GPU 0 via the driver, without launching nvidia-smi in the refresh loop."""
+    if apple_hardware.is_apple_silicon():
+        return apple_hardware.gpu_sample()
     import ctypes as c
     lib = _nvml()
     if not lib:
@@ -175,6 +174,19 @@ def reconcile_gpu_status(usage=None, docker_info=None, hardware=None, health=Non
     info["gpu"] = gpu
     state = workflow.reconcile_gpu_status(hardware, usage, info)
     mode = "gpu" if state["worker_device"] == "cuda" else "cpu"
+    if gpu.get("vendor") == "apple":
+        detail = [tr("docker_cpu_worker")]
+        utilization = gpu.get("utilization_pct")
+        if utilization is not None:
+            detail.append(f"{tr('gpu_host_load')} {utilization:.0f}%")
+        shared = gpu.get("shared_memory_mb")
+        if shared is not None:
+            detail.append(f"{tr('gpu_shared_memory')} {shared:.0f} MiB")
+        cores = gpu.get("cores")
+        value = f"{gpu['name']} · {cores}" if cores else gpu["name"]
+        if cores:
+            value += tr("gpu_core_suffix")
+        return {"value": value, "detail": " · ".join(detail), "sample": utilization, "worker_mode": "cpu"}
     detail = [f"Worker: {mode.upper()}"]
     if state["gpu_util"] is not None:
         detail.append(f"{state['gpu_util']:.0f}%")
@@ -362,7 +374,8 @@ def build_workflow_state(health=None, usage=None, jobs_list=None, models=None, d
                          docker_info=None, gpu_state=None, outputs_root=None, hardware=None):
     raw = workflow.build_workflow_state(health=health, hardware=hardware, usage=usage,
         jobs=jobs_list, models=models, datasets=datasets, docker_info=docker_info,
-        data_root=(outputs_root or _outputs_root()).parent)
+        data_root=(outputs_root or _outputs_root()).parent,
+        use_historical_tests=not apple_hardware.is_apple_silicon())
     return _normalize_workflow_state(raw)
 
 
@@ -740,6 +753,7 @@ class SinglePageDashboard(QWidget):
         self._preview = ""
         self._active_preview_id = None
         self._building_state = False
+        self._shutting_down = False
         self._bg_signals: list[_BgSignals] = []
         self._bg_pool = QThreadPool(self)
         self._bg_pool.setMaxThreadCount(2)
@@ -750,8 +764,8 @@ class SinglePageDashboard(QWidget):
 
         # Bounded incremental live logs
         self._log_seen_max = 1500
-        self._log_seen: set[str] = set()
-        self._log_seen_order: deque[str] = deque()
+        self._log_seen: set[tuple] = set()
+        self._log_seen_order: deque[tuple] = deque()
 
         # Collapsible drawer state
         self._drawer_expanded = True
@@ -787,7 +801,9 @@ class SinglePageDashboard(QWidget):
         kpi_row = QHBoxLayout()
         kpi_row.setSpacing(10)
         self.cpu_card = MetricCard("cpu", ACCENTS["cpu"], show_sparkline=True, name="metric_cpu")
-        self.ram_card = MetricCard("ram", ACCENTS["ram"], show_sparkline=True, name="metric_ram")
+        self._apple_silicon = apple_hardware.is_apple_silicon()
+        ram_key = "unified_memory" if self._apple_silicon else "ram"
+        self.ram_card = MetricCard(ram_key, ACCENTS["ram"], show_sparkline=True, name="metric_ram")
         self.gpu_card = MetricCard("gpu", ACCENTS["gpu"], show_sparkline=True, name="metric_gpu")
         self.disk_card = MetricCard("disk_free", ACCENTS["vram"], show_sparkline=True, name="metric_disk")
         for card in (self.cpu_card, self.ram_card, self.gpu_card, self.disk_card):
@@ -1104,7 +1120,7 @@ class SinglePageDashboard(QWidget):
 
     def refresh(self) -> None:
         """Pure HTTP API refresh; never spawns subprocesses on the 5s tick."""
-        if self._refresh_pending > 0:
+        if self._shutting_down or self._refresh_pending > 0:
             return
         self._refresh_pending = 5
         self.problem.setVisible(False)
@@ -1126,6 +1142,7 @@ class SinglePageDashboard(QWidget):
             self._jobs_data = data if isinstance(data, list) else []
             self._update_latest_results()
             self._ingest_job_logs()
+            self._refresh_worker_logs()
             _done()
 
         def _on_models(data):
@@ -1246,23 +1263,22 @@ class SinglePageDashboard(QWidget):
         cpu = data.get("cpu_percent")
         hardware = self._hardware_data.get("hardware", self._hardware_data)
         cores = hardware.get("cpu_cores") or hardware.get("cpu_count") or data.get("cpu_count")
-        cpu_detail = f"{cores} cores" if cores else ""
-        self.cpu_card.set_metric(f"{cpu:.0f}%" if isinstance(cpu, (int, float)) else None, cpu_detail, sample=cpu)
-
-        ram_used = data.get("ram_used_gb")
-        ram_pct = data.get("ram_percent")
-        ram_total = data.get("ram_total_gb")
-        if isinstance(ram_used, (int, float)) and isinstance(ram_total, (int, float)):
-            ram_detail = f"{ram_used:.1f} / {ram_total:.0f} GB"
-        elif isinstance(ram_used, (int, float)):
-            ram_detail = f"{ram_used:.1f} GB used"
-        else:
-            ram_detail = ""
-        self.ram_card.set_metric(
-            f"{ram_pct:.0f}%" if isinstance(ram_pct, (int, float)) else None,
-            ram_detail,
-            sample=ram_pct,
-        )
+        if not self._apple_silicon:
+            self._update_cpu_card(cpu, cores)
+            ram_used = data.get("ram_used_gb")
+            ram_pct = data.get("ram_percent")
+            ram_total = data.get("ram_total_gb")
+            if isinstance(ram_used, (int, float)) and isinstance(ram_total, (int, float)):
+                ram_detail = f"{ram_used:.1f} / {ram_total:.0f} GB"
+            elif isinstance(ram_used, (int, float)):
+                ram_detail = f"{ram_used:.1f} GB used"
+            else:
+                ram_detail = ""
+            self.ram_card.set_metric(
+                f"{ram_pct:.0f}%" if isinstance(ram_pct, (int, float)) else None,
+                ram_detail,
+                sample=ram_pct,
+            )
 
         self._update_gpu_card()
 
@@ -1283,6 +1299,10 @@ class SinglePageDashboard(QWidget):
             sample=disk_pct,
         )
 
+    def _update_cpu_card(self, cpu, cores):
+        detail = f"{cores}{tr('gpu_core_suffix')}" if cores else ""
+        self.cpu_card.set_metric(f"{cpu:.0f}%" if isinstance(cpu, (int, float)) else None, detail, sample=cpu)
+
     def _update_gpu_card(self) -> None:
         gpu_state = reconcile_gpu_status(
             usage=self._usage_data,
@@ -1297,6 +1317,8 @@ class SinglePageDashboard(QWidget):
     # --- Workflow table rendering with state preservation ----------------------------------------
 
     def _rebuild_workflow(self) -> None:
+        if self._shutting_down:
+            return
         if self._building_state:
             self._recheck = True
             return
@@ -1309,15 +1331,21 @@ class SinglePageDashboard(QWidget):
         def work(_emit):
             jobs = snapshot["jobs_list"]
             movie = next((j for j in jobs if j.get("type") == "movie" and j.get("status") == "running"), None)
+            host = apple_hardware.host_usage() if self._apple_silicon else {}
             return (build_workflow_state(**snapshot), _preview_lines(movie or _latest_movie(jobs)),
-                    _gpu_sample(), movie.get("id") if movie else None)
+                    _gpu_sample(), host, movie.get("id") if movie else None)
 
         def done(result, err):
             self._building_state = False
             if err:
                 self._append_log(f"[ERROR] {err}")
             else:
-                state, self._preview, gpu_sample, self._active_preview_id = result
+                state, self._preview, gpu_sample, host, self._active_preview_id = result
+                if host:
+                    self._update_cpu_card(host.get("cpu_percent"), host.get("cpu_cores"))
+                    used, total = host["used_gib"], host["total_gib"]
+                    pct = 100 * used / total
+                    self.ram_card.set_metric(f"{pct:.0f}%", f"{used:.1f} / {total:.0f} GiB", sample=pct)
                 if gpu_sample and self._docker_info.get("gpu"):
                     self._docker_info["gpu"] = {**self._docker_info["gpu"], **gpu_sample}
                     self._update_gpu_card()
@@ -1676,11 +1704,16 @@ class SinglePageDashboard(QWidget):
         def _cleanup(result, err):
             if signals in self._bg_signals:
                 self._bg_signals.remove(signals)
-            on_done(result, err)
+            if not self._shutting_down:
+                on_done(result, err)
+
+        def _progress(item):
+            if not self._shutting_down:
+                on_progress(item)
 
         signals.finished.connect(_cleanup)
         if on_progress is not None:
-            signals.progress.connect(on_progress)
+            signals.progress.connect(_progress)
         self._bg_pool.start(_BgTask(work, signals))
 
     def _append_log(self, line: str) -> None:
@@ -1744,7 +1777,7 @@ class SinglePageDashboard(QWidget):
 
         def _work(emit):
             result = docker_ctrl.run_test_suite(group="all", on_line=emit)
-            path = _PROJECT_ROOT / "reports" / "recovery" / "pytest.json"
+            path = _data_root() / "reports" / "pytest.json"
             path.parent.mkdir(parents=True, exist_ok=True)
             summary = {k: result[k] for k in ("ok", "passed", "failed", "skipped", "elapsed_s")}
             summary["date"] = time.strftime("%Y-%m-%d %H:%M:%S")
@@ -1766,7 +1799,7 @@ class SinglePageDashboard(QWidget):
         self._run_bg(_work, _done, self._append_log)
 
     def _worker_profile(self):
-        return "gpu" if any("worker-gpu" in str(c.get("name", "")) and c.get("state") == "running"
+        return "gpu" if any(c.get("service") == "worker-gpu" and c.get("state") == "running"
                             for c in self._docker_info.get("containers", [])) else "cpu"
 
     def _run_docker_action(self, action: str) -> None:
@@ -1823,9 +1856,16 @@ class SinglePageDashboard(QWidget):
         self.app.notify(tr("copied"))
 
     def _clear_logs(self) -> None:
-        self._log_seen.clear()
-        self._log_seen_order.clear()
         self.log_viewer.clear_logs()
+
+    def _append_job_log(self, sig: tuple, line: str) -> None:
+        if sig in self._log_seen:
+            return
+        self._log_seen.add(sig)
+        self._log_seen_order.append(sig)
+        if len(self._log_seen_order) > self._log_seen_max:
+            self._log_seen.discard(self._log_seen_order.popleft())
+        self._append_log(line)
 
     def _ingest_job_logs(self) -> None:
         for job in reversed(self._jobs_data[:12]):
@@ -1835,16 +1875,29 @@ class SinglePageDashboard(QWidget):
             st = str(job.get("status") or "")
             stage = str(job.get("stage") or "")
             msg = str(job.get("error") or (job.get("message") if st != "completed" else "") or "")
-            sig = f"{jid}:{st}:{stage}:{msg}"
-            if sig in self._log_seen:
-                continue
-            self._log_seen.add(sig)
-            self._log_seen_order.append(sig)
-            while len(self._log_seen_order) > self._log_seen_max:
-                old = self._log_seen_order.popleft()
-                self._log_seen.discard(old)
             lvl = "ERROR" if st == "failed" else ("WARNING" if st in ("paused", "cancelled") else "INFO")
-            self._append_log(f"[{lvl}] job={jid} ({job.get('type', '')}) {st} {stage} {msg}".strip())
+            self._append_job_log(("status", jid, st, stage, msg),
+                                 f"[{lvl}] job={jid} ({job.get('type', '')}) {st} {stage} {msg}".strip())
+
+    def _refresh_worker_logs(self) -> None:
+        jobs = [job for job in self._jobs_data if isinstance(job, dict) and job.get("id")]
+        if not jobs:
+            return
+        active_states = ("preparing", "running", "pausing", "cancelling")
+        current = next((job for job in jobs if job.get("status") in active_states), jobs[0])
+        job_id = current["id"]
+
+        def append_logs(entries):
+            if self._shutting_down or not isinstance(entries, list):
+                return
+            for entry in entries:
+                level = entry.get("level", "info").upper()
+                message = entry.get("message", "")
+                stamp = entry.get("ts")
+                self._append_job_log(("worker", job_id, stamp, level, message),
+                                     f"[{level}] {when(stamp)} job={job_id} {message}")
+
+        self.app.api.get(f"/jobs/{job_id}/logs", append_logs, lambda _err: None, self, limit=80)
 
     def _update_latest_results(self) -> None:
         rows = self._jobs_data[:15]
@@ -1862,6 +1915,7 @@ class SinglePageDashboard(QWidget):
             self.results_table.setItem(r, 4, QTableWidgetItem(when(job.get("created_at"))))
 
     def shutdown(self) -> None:
+        self._shutting_down = True
         self._recheck = False
         self._bg_pool.clear()
         self._bg_pool.waitForDone(2000)

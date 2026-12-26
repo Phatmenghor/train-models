@@ -139,6 +139,11 @@ TEXT: dict[str, tuple[str, str]] = {
     # dashboard metrics & quick actions
     "unavailable": ("Unavailable", "មិនមានទិន្នន័យ"),
     "vram": ("VRAM", "VRAM"),
+    "unified_memory": ("Unified memory", "អង្គចងចាំរួម"),
+    "gpu_shared_memory": ("GPU shared", "GPU ប្រើរួម"),
+    "gpu_host_load": ("Host GPU", "GPU ម៉ាស៊ីន"),
+    "gpu_core_suffix": (" cores", " ស្នូល"),
+    "docker_cpu_worker": ("Worker: Docker CPU", "កម្មវិធីដំណើរការ៖ Docker CPU"),
     "disk_free": ("Disk Free", "ទំហំថាសទំនេរ"),
     "quick_actions": ("Quick actions", "សកម្មភាពរហ័ស"),
     "action_download_model": ("Download Model", "ទាញយកម៉ូដែល"),

@@ -62,12 +62,17 @@ def restore(source: Path) -> None:
 def run_now(job_type: str, params: dict) -> int:
     """Hand the job to a running worker and wait, or run it in this process if there is none."""
     job = jobs.create(job_type, params, priority=1)
-    if jobs.worker_alive():
-        while (result := jobs.get(job["id"]))["status"] not in (jobs.COMPLETED, jobs.FAILED, jobs.CANCELLED,
-                                                               jobs.PAUSED):
-            time.sleep(1)
-    else:
-        result = jobs.run_job(job["id"])
+    terminal = (jobs.COMPLETED, jobs.FAILED, jobs.CANCELLED, jobs.PAUSED)
+    while (result := jobs.get(job["id"]))["status"] not in terminal:
+        with jobs.worker_slot() as acquired:
+            if acquired:
+                jobs.recover_interrupted()
+                result = jobs.get(job["id"])
+                if result["status"] == jobs.QUEUED:
+                    result = jobs.run_job(job["id"])
+                if result["status"] in terminal:
+                    break
+        time.sleep(1)
     _print({key: result[key] for key in ("id", "status", "error", "result")})
     return 0 if result["status"] == jobs.COMPLETED else 1
 

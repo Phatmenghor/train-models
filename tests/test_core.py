@@ -60,6 +60,16 @@ def test_long_dub_lines_delay_the_next_instead_of_overlapping():
     assert segments[1]["audio"]["delay_seconds"] == 0.5
 
 
+def test_worker_slot_prevents_second_consumer(tmp_path, monkeypatch):
+    monkeypatch.setattr(config, "DB_PATH", tmp_path / "shadow.sqlite3")
+    with jobs.worker_slot() as first:
+        assert first
+        with pytest.raises(SystemExit, match="Another worker"):
+            jobs.work(once=True)
+    with jobs.worker_slot() as after_release:
+        assert after_release
+
+
 def test_job_lifecycle_pause_resume_cancel_and_failure():
     @jobs.handler("test_fail")
     def fail(context, params):
@@ -90,6 +100,17 @@ def test_running_jobs_are_requeued_after_restart():
     jobs.transition(job["id"], jobs.RUNNING)
     assert jobs.recover_interrupted() >= 1
     assert jobs.get(job["id"])["status"] == jobs.QUEUED
+
+
+def test_recovery_honors_pending_pause_and_cancel():
+    for request, expected in ((jobs.pause, jobs.PAUSED), (jobs.cancel, jobs.CANCELLED)):
+        job_id = jobs.create("anything", {})["id"]
+        jobs.transition(job_id, jobs.PREPARING)
+        jobs.transition(job_id, jobs.RUNNING, attempts=jobs.MAX_ATTEMPTS)
+        request(job_id)
+        jobs.recover_interrupted()
+        assert jobs.get(job_id)["status"] == expected
+        assert "Recovered after restart" in jobs.logs(job_id)[-1]["message"]
 
 
 def test_safe_path_and_unique_path(tmp_path):

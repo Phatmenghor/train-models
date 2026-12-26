@@ -256,6 +256,9 @@ def reconcile_gpu_status(
     if container_has_gpu:
         worker_device = "cuda"
         gpu_runtime_status = "active"
+    elif host_gpu and host_gpu.get("vendor") == "apple":
+        worker_device = "cpu"
+        gpu_runtime_status = "unavailable"
     elif physical_gpu:
         worker_device = "cpu"
         gpu_runtime_status = "pending"
@@ -571,6 +574,7 @@ def build_workflow_state(
     docker_info: dict[str, Any] | None = None,
     project_root: str | Path | None = None,
     data_root: str | Path | None = None,
+    use_historical_tests: bool = True,
 ) -> dict[str, Any]:
     """Build real, honest readiness state across all 10 Shadow AI Studio workflow groups."""
     root = Path(project_root).resolve() if project_root is not None else PROJECT_ROOT
@@ -1088,12 +1092,15 @@ def build_workflow_state(
     test_steps: list[dict[str, Any]] = []
     test_jobs = _match_jobs(job_list, ("test", "pytest", "automated_test"))
     active_test = _active_job(test_jobs)
-    tests_meta = summary_json.get("tests") if isinstance(summary_json.get("tests"), dict) else {}
+    tests_meta = summary_json.get("tests") if use_historical_tests else {}
+    tests_meta = tests_meta if isinstance(tests_meta, dict) else {}
     passed_cnt = _to_int(tests_meta.get("docker_pytest_passed"))
     failed_cnt = _to_int(tests_meta.get("docker_pytest_failed"))
     summary_date = str(summary_json.get("date") or "")
 
-    current_tests = _read_json(root / "reports" / "recovery" / "pytest.json")
+    current_tests = _read_json(data / "reports" / "pytest.json")
+    if not current_tests and use_historical_tests:
+        current_tests = _read_json(root / "reports" / "recovery" / "pytest.json")
     if current_tests:
         passed_cnt = _to_int(current_tests.get("passed"))
         failed_cnt = _to_int(current_tests.get("failed"))

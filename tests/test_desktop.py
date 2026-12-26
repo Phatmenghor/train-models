@@ -404,6 +404,8 @@ def test_jobs_page_filters_paging_and_logs(qtbot, window):
     for index in range(20):
         jobs.create("voice_preview", {"text": f"paging-{index}"})
     jobs.add_log(jobs.list_jobs(search="paging-19")[0]["id"], "hello from the log", "warning")
+    dashboard_log = window.dashboard.log_viewer
+    wait(qtbot, lambda: "hello from the log" in dashboard_log.toPlainText())
     open_page(qtbot, window, "jobs")
     table = find(window, QTableWidget, "all_jobs_table")
     wait(qtbot, lambda: table.rowCount() == 15)
@@ -424,6 +426,7 @@ def test_jobs_page_filters_paging_and_logs(qtbot, window):
     choose(qtbot, window, "all_jobs_status", "completed")
     wait(qtbot, lambda: table.rowCount() == 0)
     assert find(window, QLabel, "all_jobs_table_state").text() == "Nothing here yet."
+    assert dashboard_log.toPlainText().count("hello from the log") == 1
     for job in jobs.list_jobs(status="queued", search="paging-", limit=100):
         jobs.cancel(job["id"])
 

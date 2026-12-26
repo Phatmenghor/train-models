@@ -11,6 +11,17 @@ import pytest
 from desktop import docker_ctrl
 
 
+@pytest.fixture(autouse=True)
+def isolate_host_configuration(monkeypatch):
+    monkeypatch.setattr(docker_ctrl.platform, "system", lambda: "Linux")
+    monkeypatch.setattr(docker_ctrl, "_read_dotenv", lambda _path: {})
+    for key in ("COMPOSE_PROJECT_NAME", "SHADOW_OFFLINE", "SHADOW_PORT", "SHADOW_API_URL", "SHADOW_API_TOKEN"):
+        monkeypatch.delenv(key, raising=False)
+    docker_ctrl.clear_static_cache()
+    yield
+    docker_ctrl.clear_static_cache()
+
+
 class _FakeCompleted:
     def __init__(self, returncode: int = 0, stdout: str = "", stderr: str = ""):
         self.returncode = returncode
@@ -93,6 +104,7 @@ def test_docker_status_when_available_and_running():
         "Image": "shadow-ai-studio:runtime",
         "Status": "Up 2 hours (healthy)",
         "State": "running",
+        "Labels": "com.docker.compose.project=shadow-ai-studio,com.docker.compose.service=api",
         "Ports": "127.0.0.1:8600->8600/tcp",
     })
 
@@ -120,6 +132,7 @@ def test_docker_status_when_available_and_running():
     assert len(status["containers"]) == 1
     assert status["containers"][0]["name"] == "shadow-ai-studio-api-1"
     assert status["containers"][0]["state"] == "running"
+    assert status["containers"][0]["service"] == "api"
     assert status["gpu"]["available"] is True
     assert status["gpu"]["name"] == "NVIDIA GeForce RTX 4070"
     assert status["gpu"]["vram_total_mb"] == 12288.0
@@ -190,8 +203,8 @@ def test_start_docker_desktop_windows_launches():
 
 def test_run_setup_steps_reports_10_structured_steps():
     ps_lines = "\n".join([
-        json.dumps({"Names": "shadow-ai-studio-api-1", "Image": "shadow-ai-studio:runtime", "Status": "Up", "State": "running", "Ports": "8600"}),
-        json.dumps({"Names": "shadow-ai-studio-worker-1", "Image": "shadow-ai-studio:training", "Status": "Up", "State": "running", "Ports": ""}),
+        json.dumps({"Names": "shadow-ai-studio-api-1", "Image": "shadow-ai-studio:runtime", "Status": "Up", "State": "running", "Ports": "8600", "Labels": "com.docker.compose.service=api"}),
+        json.dumps({"Names": "shadow-ai-studio-worker-1", "Image": "shadow-ai-studio:training", "Status": "Up", "State": "running", "Ports": "", "Labels": "com.docker.compose.service=worker"}),
     ])
 
     def fake_run(argv, **kwargs):

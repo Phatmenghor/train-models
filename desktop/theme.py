@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import re
+import sys
 
 from PySide6.QtGui import QFont
 
@@ -127,7 +128,8 @@ def state_color(status: str | None) -> str | None:
 
 def app_font(point_size: int = 10) -> QFont:
     font = QFont()
-    font.setFamilies(FONT_FAMILIES)
+    families = ["Helvetica Neue", "Khmer Sangam MN", "PingFang SC"] if sys.platform == "darwin" else FONT_FAMILIES
+    font.setFamilies(families)
     font.setPointSize(point_size)
     font.setWeight(QFont.Normal)
     return font

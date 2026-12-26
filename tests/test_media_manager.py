@@ -7,6 +7,9 @@ import subprocess
 import tempfile
 from pathlib import Path
 
+import numpy as np
+import soundfile as sf
+
 from shadow import config, test_media
 
 
@@ -30,6 +33,7 @@ def _ffmpeg(*args: str) -> None:
         text=True,
         encoding="utf-8",
         errors="replace",
+        timeout=30,
     )
     if result.returncode:
         raise RuntimeError(f"ffmpeg failed ({result.returncode}): {result.stderr.strip()[-1000:]}")
@@ -37,14 +41,18 @@ def _ffmpeg(*args: str) -> None:
 
 def _make_synthetic_mp4(target: Path, duration: float = 4.0) -> Path:
     """Create a tiny synthetic MP4 with 1s silence followed by audible tone and test video."""
+    rate = 16000
+    samples = np.arange(round(duration * rate))
+    audio = 0.125 * np.sin(2 * np.pi * 440 * samples / rate)
+    audio[:rate] = 0
+    source_audio = target.with_suffix(".wav")
+    sf.write(source_audio, audio, rate)
     _ffmpeg(
         "-f", "lavfi", "-i", f"color=c=black:s=160x120:r=10:d={duration}",
-        "-f", "lavfi", "-i", "anullsrc=r=16000:cl=mono:d=1.0",
-        "-f", "lavfi", "-i", f"sine=frequency=440:sample_rate=16000:duration={max(0.5, duration - 1.0)}",
-        "-filter_complex", "[1:a][2:a]concat=n=2:v=0:a=1[a]",
-        "-map", "0:v:0", "-map", "[a]",
+        "-i", str(source_audio),
+        "-map", "0:v:0", "-map", "1:a:0",
         "-c:v", "libx264", "-preset", "ultrafast", "-pix_fmt", "yuv420p",
-        "-c:a", "aac", "-b:a", "64k",
+        "-c:a", "aac", "-b:a", "32k",
         str(target),
     )
     return target

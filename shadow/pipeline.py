@@ -39,6 +39,8 @@ MAX_GAP_ADVANCE = 1.5
 DUAL_VOICES = ("tts-khm-female-vits", "tts-khm-male-vits")
 TRAILING_SILENCE_MIN_SECONDS = 0.08
 TRAILING_SILENCE_DBFS = -45.0
+MIN_SPEECH_SECONDS = 0.1
+MIN_SPEECH_PEAK_DBFS = -45.0
 HEAVY_AI_STAGES = frozenset({"separate", "transcribe", "speakers", "translate", "synthesize"})
 RETRY_SETTINGS = ({"num_beams": 4, "no_repeat_ngram_size": 3},
                   {"num_beams": 6, "no_repeat_ngram_size": 2, "repetition_penalty": 1.3})
@@ -514,7 +516,7 @@ def synthesize(run: Run) -> dict:
                                    gain_db=float(profile.get("gain_db", 0)))
                 _trim_trailing_silence(target)
                 length = sf.info(str(target)).duration
-                if length < 0.1 or media.audio_stats(target)["peak_dbfs"] < -45:
+                if length < MIN_SPEECH_SECONDS or media.audio_stats(target)["peak_dbfs"] < MIN_SPEECH_PEAK_DBFS:
                     raise RuntimeError("synthesized audio is empty or silent")
                 segment["audio"] = {"file": f"clips/{target.name}", "seconds": round(length, 3),
                                     "model": model_id, "signature": signature,
@@ -658,6 +660,17 @@ def render(run: Run) -> dict:
     return {"file": f"movie_khmer.{container}"}
 
 
+def _has_speech(run: Run, audio: dict | None) -> bool:
+    if not audio or not audio.get("file"):
+        return False
+    try:
+        path = config.safe_path(run.path(audio["file"]), roots=(run.context.directory,))
+        return (sf.info(str(path)).duration >= MIN_SPEECH_SECONDS
+                and media.audio_stats(path)["peak_dbfs"] >= MIN_SPEECH_PEAK_DBFS)
+    except (OSError, RuntimeError, ValueError):
+        return False
+
+
 def validate(run: Run) -> dict:
     """Automatic checks only. Meaning, naturalness and pronunciation still need a Khmer speaker."""
     info, segments = read_json(run.path("media.json")), run.segments()
@@ -681,7 +694,7 @@ def validate(run: Run) -> dict:
     report["flagged_translation"] = {s["id"]: s["translation_flags"] for s in segments if s.get("translation_flags")}
     report["flagged_transcription"] = {s["id"]: s["flags"] for s in segments if s.get("flags")}
     if run.mode != "subtitle":
-        report["missing_speech"] = [s["id"] for s in segments if not s.get("audio")]
+        report["missing_speech"] = [s["id"] for s in segments if not _has_speech(run, s.get("audio"))]
         report["timing_overruns"] = [s["id"] for s in segments if s.get("audio", {}).get("overrun_seconds", 0) > 0.25]
         report["delayed_lines"] = {s["id"]: s["audio"]["delay_seconds"] for s in segments
                                    if s.get("audio", {}).get("delay_seconds", 0) > 0.25}

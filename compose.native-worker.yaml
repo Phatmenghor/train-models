@@ -1,0 +1,9 @@
+# Optional Compose override for native macOS Apple Silicon inference worker.
+# Keeps the backend API in Docker while bind-mounting the SQLite directory so
+# the host Python 3.12 worker (with Apple Metal / MPS access) shares the queue
+# and exclusive worker_slot() lock. Never run the Docker worker alongside this.
+services:
+  api:
+    volumes:
+      - ${SHADOW_DATA_DIR:-./data}:/data
+      - ${SHADOW_DATA_DIR:-./data}/db:/data/db

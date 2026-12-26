@@ -1,9 +1,7 @@
 """Local playback and segment correction for persisted movie jobs."""
 from __future__ import annotations
 
-import os
 import zipfile
-from pathlib import Path
 
 from PySide6.QtCore import Qt, QUrl
 from PySide6.QtGui import QDesktopServices, QPixmap
@@ -11,6 +9,7 @@ from PySide6.QtWidgets import (QComboBox, QDialog, QFileDialog, QHBoxLayout, QLa
                                QLineEdit, QListWidget, QMessageBox, QPushButton,
                                QSlider, QSplitter, QVBoxLayout, QWidget)
 from desktop.i18n import language, tr
+from desktop.docker_ctrl import local_data_root
 
 
 def label(en, km):
@@ -38,7 +37,7 @@ class Review(QDialog):
         self.rows, self.pending_seek = [], None
         self.stale = True
         self.default_voice = ""
-        self.root = Path(__file__).resolve().parents[1] / (os.environ.get("SHADOW_DATA") or os.environ.get("SHADOW_DATA_DIR") or "data")
+        self.root = local_data_root()
         self.folder = local_file(self.root, "jobs/" + job["id"])
         self.outputs = [local_file(self.root, f) for f in (job.get("result") or {}).get("outputs", [])]
         self.player = QMediaPlayer(self)
@@ -72,6 +71,10 @@ class Review(QDialog):
                 self.sources.addItem(title, path)
         if not self.sources.itemData(0).is_file():
             self.sources.removeItem(0)
+        if not self.sources.count():
+            self.sources.setEnabled(False)
+            video.setText(label("Media files are missing from the local data directory.",
+                                "រកមិនឃើញឯកសារមេឌៀក្នុងថតទិន្នន័យក្នុងម៉ាស៊ីន។"))
         main.addWidget(video, 1)
         self.caption = QLabel()
         self.caption.setTextFormat(Qt.PlainText)
@@ -85,6 +88,7 @@ class Review(QDialog):
         controls = QHBoxLayout()
         main.addLayout(controls)
         self.play = QPushButton("▶ / Ⅱ")
+        self.play.setEnabled(bool(self.sources.count()))
         controls.addWidget(self.play)
         self.play.clicked.connect(self.toggle)
         self.time = QLabel()
@@ -113,6 +117,7 @@ class Review(QDialog):
         self.voice.addItem(label("Keep speaker voice", "រក្សាសំឡេងដដែល"), None)
         self.voice.addItem(label("Female VITS", "សំឡេងស្រី"), "tts-khm-female-vits")
         self.voice.addItem(label("Male VITS", "សំឡេងប្រុស"), "tts-khm-male-vits")
+        self.voice.addItem(label("MMS Khmer", "សំឡេង MMS ខ្មែរ"), "tts-mms-khm")
         side.addWidget(self.voice)
         self.save = QPushButton(label("Save line", "រក្សាទុកឃ្លា"))
         self.save.clicked.connect(self.save_line)
@@ -149,9 +154,9 @@ class Review(QDialog):
                     self.video.size(), Qt.KeepAspectRatio, Qt.SmoothTransformation))
 
     def switch(self):
-        self.video.clear()
         path = self.sources.currentData()
         if path:
+            self.video.clear()
             self.pending_seek = self.player.position()
             self.player.setSource(QUrl.fromLocalFile(str(path)))
 

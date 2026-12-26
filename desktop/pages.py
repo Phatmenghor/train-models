@@ -14,6 +14,7 @@ from PySide6.QtWidgets import (QAbstractItemView, QApplication, QCheckBox, QDial
                                QGridLayout, QGroupBox, QHBoxLayout, QLabel, QLineEdit, QMessageBox, QProgressBar,
                                QTableWidget, QTableWidgetItem, QTabWidget, QVBoxLayout, QWidget)
 
+from desktop.docker_ctrl import local_data_root
 from desktop.i18n import LANGUAGES, tr
 from desktop.theme import ACCENTS, COLORS, STATE_COLORS, breakable, state_color
 from desktop.widgets import (ChoiceBox, DataTable, Field, Form, JobTable, LogView, LogViewer, LossChartWidget,
@@ -548,17 +549,8 @@ class Dashboard(Page):
             self.refresh_live_logs()
 
     def _find_latest_movie(self) -> Path | None:
-        roots: list[Path] = []
-        env_data = os.environ.get("SHADOW_DATA")
-        if env_data:
-            roots.append(Path(env_data) / "outputs")
-        default_root = _PROJECT_ROOT / "data" / "outputs"
-        if default_root not in roots:
-            roots.append(default_root)
-        candidates: list[Path] = []
-        for root in roots:
-            if root.exists():
-                candidates.extend(p for p in root.rglob("movie_khmer.mp4") if p.is_file())
+        root = local_data_root() / "outputs"
+        candidates = [p for p in root.rglob("movie_khmer.mp4") if p.is_file()]
         if not candidates:
             return None
         candidates.sort(key=lambda p: p.stat().st_mtime, reverse=True)

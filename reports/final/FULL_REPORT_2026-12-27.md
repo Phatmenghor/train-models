@@ -7,34 +7,32 @@ Date: 2026-12-27. Movie quality history is in
 dub has been approved by a Khmer speaker, local translation is not accurate enough to publish
 unedited, and training is blocked on licensed data.
 
-**គម្រោងមិនទាន់ចប់ទេ។** កម្មវិធីដំណើរការបានពីដើមដល់ចប់ ហើយតេស្តស្វ័យប្រវត្តិជាប់ទាំងអស់ ប៉ុន្តែមិនទាន់មាន
-អ្នកនិយាយភាសាខ្មែរអនុម័តសំឡេងបញ្ចូលណាមួយទេ ការបកប្រែក្នុងម៉ាស៊ីនមិនទាន់ត្រឹមត្រូវគ្រប់គ្រាន់
-ហើយការបណ្តុះបណ្តាលត្រូវបានរាំងខ្ទប់ដោយសារគ្មានទិន្នន័យដែលមានអាជ្ញាបណ្ណ។
+**គម្រោងមិនទាន់ចប់ទេ។** កម្មវិធីដំណើរការបានពីដើមដល់ចប់ ហើយតេស្តស្វ័យប្រវត្តិទាំងអស់បានឆ្លងកាត់។ ប៉ុន្តែមិនទាន់មានអ្នកនិយាយភាសាខ្មែរណាម្នាក់អនុម័តវីដេអូដែលបានបញ្ចូលសំឡេងជាភាសាខ្មែរនៅឡើយទេ។ ការបកប្រែនៅលើម៉ាស៊ីនមិនទាន់ត្រឹមត្រូវគ្រប់គ្រាន់សម្រាប់ចេញផ្សាយដោយមិនកែសម្រួល ហើយការបណ្តុះបណ្តាលមិនទាន់អាចចាប់ផ្តើមបាន ដោយសារខ្វះទិន្នន័យដែលមានអាជ្ញាបណ្ណសម្រាប់ប្រើក្នុងការបណ្តុះបណ្តាល។
 
 ## 1. What works / អ្វីដែលដំណើរការ
 
 | Area | Evidence | ភស្តុតាង |
 |---|---|---|
-| Automated tests | Pass natively on macOS and in offline Docker | តេស្តជាប់ទាំងលើ macOS និង Docker |
-| Movie dubbing | 30 s, 2 min, 5 min and 15 min rendered through the app | បានបញ្ចូលសំឡេងភាពយន្តទាំង ៤ ប្រវែង |
-| Pause, resume, cancel, retry | Run against the live app; all behaved | ផ្អាក បន្ត បោះបង់ និងសាកម្តងទៀត ដំណើរការ |
-| Worker crash | Worker killed mid-translation; the job resumed and finished | បិទ worker ពាក់កណ្តាលការងារ ហើយការងារបន្តរហូតចប់ |
-| Model verify and export | 3 models verified and packaged; archives open cleanly | ផ្ទៀងផ្ទាត់ និងនាំចេញម៉ូដែល ៣ បានជោគជ័យ |
-| Offline inference | API health reports offline inference; tests run without network | ដំណើរការដោយគ្មានអ៊ីនធឺណិត |
+| Automated tests | Pass natively on macOS and in offline Docker | តេស្តបានឆ្លងកាត់ទាំងពេលដំណើរការផ្ទាល់លើ macOS និងពេលដំណើរការក្នុង Docker ដោយគ្មានការតភ្ជាប់បណ្តាញ |
+| Movie dubbing | 30 s, 2 min, 5 min and 15 min rendered through the app | កម្មវិធីបានបង្កើតវីដេអូបញ្ចូលសំឡេងប្រវែង ៣០ វិនាទី ២ នាទី ៥ នាទី និង ១៥ នាទី |
+| Pause, resume, cancel, retry | Run against the live app; all behaved | មុខងារផ្អាក បន្ត បោះបង់ និងព្យាយាមម្តងទៀត សុទ្ធតែដំណើរការក្នុងការសាកល្បងលើកម្មវិធីកំពុងដំណើរការ |
+| Worker crash | Worker killed mid-translation; the job resumed and finished | បានបង្ខំឱ្យដំណើរការរបស់ worker បញ្ឈប់នៅពេលកំពុងបកប្រែ ហើយការងារនោះបានបន្តរហូតដល់ចប់ |
+| Model verify and export | 3 models verified and packaged; archives open cleanly | បានផ្ទៀងផ្ទាត់ និងវេចខ្ចប់ម៉ូដែលចំនួន ៣ ហើយអាចបើកឯកសារបណ្ណសារទាំងនោះបានដោយគ្មានបញ្ហា |
+| Offline inference | API health reports offline inference; tests run without network | របាយការណ៍ស្ថានភាព API បង្ហាញថាម៉ូដែលដំណើរការក្រៅបណ្តាញ ហើយតេស្តបានដំណើរការដោយគ្មានការតភ្ជាប់បណ្តាញ |
 
 ## 2. Fixed in this work / បញ្ហាដែលបានកែ
 
 | Problem / បញ្ហា | Fix / ដំណោះស្រាយ |
 |---|---|
-| Dub played up to 73 s early / សំឡេងចាក់មុនពេល | Word timestamps checked against voice detection |
-| Invented subtitle and repeated lines / ឃ្លាប្រឌិត | Removed before dubbing |
-| Quiet dialogue never transcribed / សន្ទនាស្រាលបាត់ | Second voice-detection pass over short windows |
-| Distorted male voice / សំឡេងប្រុសខូច | Men use the female voice lowered in pitch |
-| Long local translations / ការបកប្រែវែងពេក | Retry with a short colloquial prompt |
-| Faint original voices in the background / សំឡេងដើមលេចចេញ | Background lowered while actors speak |
-| Docker translation slow / Docker យឺត | llama.cpp built with ARM dot-product kernels |
-| Pauses counted as crashes / ការផ្អាករាប់ជាការគាំង | Attempt count reset on resume and retry |
-| Stale "Disk free" figure / ទំហំថាសចាស់ | Read on every request |
+| Dub played up to 73 s early / សំឡេងដែលបានបញ្ចូលចាក់មុនពេលកំណត់រហូតដល់ ៧៣ វិនាទី | Word timestamps checked against voice detection |
+| Invented subtitle and repeated lines / ចំណងជើងរងដែលប្រព័ន្ធបង្កើតឡើងដោយគ្មានប្រភព និងឃ្លាដែលស្ទួន | Removed before dubbing |
+| Quiet dialogue never transcribed / ការសន្ទនាដែលមានសំឡេងតិចមិនត្រូវបានចម្លងជាអត្ថបទ | Second voice-detection pass over short windows |
+| Distorted male voice / សំឡេងបុរសបែក | Men use the female voice lowered in pitch |
+| Long local translations / អត្ថបទដែលបកប្រែនៅលើម៉ាស៊ីនវែងពេក | Retry with a short colloquial prompt |
+| Faint original voices in the background (reduced, still audible in places) / នៅតែឮសំឡេងនិយាយដើមតិចៗពីផ្ទៃខាងក្រោយ | Background lowered while actors speak |
+| Docker translation slow / ការបកប្រែក្នុង Docker ដំណើរការយឺត | llama.cpp built with ARM dot-product kernels |
+| Pauses counted as crashes / ប្រព័ន្ធរាប់ការផ្អាកថាជាការគាំង | Attempt count reset on resume and retry |
+| Stale "Disk free" figure / តួលេខទំហំទំនេរលើថាសមិនបានធ្វើបច្ចុប្បន្នភាព | Read on every request |
 | No list of unfinished work / គ្មានបញ្ជីការងារនៅសល់ | To Do tab, status history, one log line per problem line |
 
 ## 3. Models / ម៉ូដែល
@@ -52,7 +50,8 @@ unedited, and training is blocked on licensed data.
 | spk-diarization | Speaker detection | 34 MB | MIT, Apache-2.0 | yes |
 | sep-spleeter | Voice separation | 60 MB | MIT | yes |
 
-Licences are as recorded in the model registry and have not had legal review.
+Licences, including the commercial-use column, are as recorded in the model registry and have not
+had legal review.
 
 ## 4. Measurements / ការវាស់វែង
 
@@ -84,9 +83,10 @@ The memory figure is what the job report records per stage, not the whole contai
 
 60 lines from the 15-minute film, three ways of prompting the local translator, scored blind by
 Codex (not by a Khmer speaker): all three gave about 40 correct, 16 partly correct and 3 to 4
-wrong. Prompting does not fix this; it needs a better or fine-tuned model.
+wrong. The three tested prompts scored about the same; a better or fine-tuned model is the next
+thing to test.
 
-ការកែ prompt មិនបានធ្វើឱ្យន័យប្រសើរឡើងទេ (ត្រឹមត្រូវប្រហែល ៤០ ក្នុង ៦០)។ ត្រូវការម៉ូដែលល្អជាងនេះ។
+Codex បានវាយតម្លៃការបកប្រែឃ្លាចំនួន ៦០ ពីវីដេអូប្រវែង ១៥ នាទី ដោយមិនដឹងថាការបកប្រែនីមួយៗប្រើសេចក្តីណែនាំបែបណា។ ការវាយតម្លៃនេះមិនបានធ្វើឡើងដោយអ្នកនិយាយភាសាខ្មែរទេ។ ក្នុងចំណោមវិធីផ្តល់សេចក្តីណែនាំទាំងបី វិធីនីមួយៗបកប្រែបានត្រឹមត្រូវប្រហែល ៤០ ឃ្លា ត្រឹមត្រូវមួយផ្នែកប្រហែល ១៦ ឃ្លា និងខុសពី ៣ ទៅ ៤ ឃ្លា។ វិធីទាំងបីផ្តល់លទ្ធផលប្រហាក់ប្រហែលគ្នា។ ជម្រើសសម្រាប់សាកល្បងបន្តគឺប្រើម៉ូដែលដែលមានគុណភាពខ្ពស់ជាងនេះ ឬបណ្តុះបណ្តាលម៉ូដែលបន្ថែម។
 
 ### Recognition and separation
 
@@ -94,7 +94,7 @@ wrong. Prompting does not fix this; it needs a better or fine-tuned model.
 - Separation: UVR-MDX-NET Voc_FT was tried and not adopted; no better than Spleeter and far slower.
 - Male voice intelligibility by ear (Antigravity): male VITS 4/10, MMS 6/10, female lowered 9/10.
 
-## 5. Best video and listening review / វីដេអូល្អបំផុត
+## 5. Latest edited video and listening review / វីដេអូដែលបានកែសម្រួលចុងក្រោយ និងលទ្ធផលពិនិត្យដោយការស្តាប់
 
 `data/macos-preview/outputs/spring_15min_best_v5_ai_edited/movie_khmer.mp4`
 
@@ -102,7 +102,7 @@ Film: *Spring in a Small Town* (1948, public domain). Text and the casting of ea
 by Codex, a cloud model. **No Khmer speaker has reviewed it.** It is not an output of the local
 pipeline alone.
 
-អត្ថបទ និងការចាត់តួអង្គត្រូវបានកែដោយ AI ពីចម្ងាយ ហើយ **មិនទាន់មានអ្នកនិយាយភាសាខ្មែរពិនិត្យទេ**។
+Codex ដែលជាម៉ូដែលដំណើរការលើសេវាពពក បានកែសម្រួលអត្ថបទ និងការកំណត់ថាតួអង្គណានិយាយឃ្លានីមួយៗ។ មិនទាន់មានអ្នកនិយាយភាសាខ្មែរណាម្នាក់ពិនិត្យវីដេអូនេះនៅឡើយទេ។ វីដេអូនេះបានឆ្លងកាត់ទាំងដំណើរការលើម៉ាស៊ីន និងការកែសម្រួលដោយ Codex។
 
 ### Listening results (Antigravity)
 
@@ -118,7 +118,25 @@ of the final file has not been re-heard; its text is unchanged.
 | One line possibly given to the wrong speaker | 9:29 |
 | Rushed exchanges, flat delivery | 8:11, 14:05 |
 
-សំឡេងចិនដើមនៅលេចចេញខ្លះ ពាក្យខ្មែរខ្លះស្តាប់មិនច្បាស់ ហើយសំឡេងរាបស្មើ។
+នៅតែឮសំឡេងនិយាយភាសាចិនកុកងឺដើមនៅកន្លែងខ្លះ។ ពាក្យខ្មែរខ្លះស្តាប់ទៅខុសរហូតដល់ប្តូរអត្ថន័យ ដូចជា «អូន» ដែលស្តាប់ទៅដូចជា «កូន»។ នៅនាទី ៩:២៩ ឃ្លាមួយអាចត្រូវបានកំណត់ឱ្យតួអង្គខុស។ ការសន្ទនាខ្លះលឿនពេក ហើយសំឡេងនិយាយខ្វះការឡើងចុះតាមអារម្មណ៍។
+
+### 30-second clip, listened to by Antigravity on 2026-12-27
+
+This clip is the current app output after shortening. The automated checks showed no warnings, but
+Antigravity still reported, by ear (AI opinion, not checked by a Khmer speaker):
+
+| Finding | Where |
+|---|---|
+| Wrong words ("winter" for spring, "muscles" for health, "crisis" from a misheard 围巾) | 0:00 to 0:13 |
+| Parts of lines dropped | 0:00 to 0:20 |
+| Faint original Mandarin | 0:11, 0:19, 0:26 |
+| Rushed or stuttering delivery | 0:21 to 0:27 |
+| Female voice for a man | 0:27 to 0:29 |
+
+So a clean warning count does not mean the dub is correct.
+
+ទោះបីការត្រួតពិនិត្យស្វ័យប្រវត្តិមិនបង្ហាញការព្រមានក៏ដោយ AI (Antigravity) នៅតែរកឃើញពាក្យខុសន័យ
+ឃ្លាបាត់ សំឡេងចិនដើម និងសំឡេងស្រីសម្រាប់តួប្រុស ក្នុងវីដេអូ ៣០ វិនាទី។ មិនទាន់មានអ្នកនិយាយភាសាខ្មែរពិនិត្យទេ។
 
 ## 6. Screenshots / រូបថតអេក្រង់
 
@@ -131,16 +149,16 @@ window.
 ![Models](screenshots/models.png)
 ![Movie page, Khmer](screenshots/movie_km.png)
 
-## 7. Reviews by other agents / ការពិនិត្យដោយភ្នាក់ងារផ្សេង
+## 7. Reviews by other agents / ការពិនិត្យដោយភ្នាក់ងារ AI ផ្សេងទៀត
 
 - **Codex** reviewed the code in several rounds; the real bugs it reported were fixed, each with the
   tests passing afterwards.
-- **Antigravity** listened to excerpts and, twice, to the whole film. Its findings drove the male
+- **Antigravity** listened to excerpts, to the whole film and again to its last part. Its findings drove the male
   voice, casting, missed-speech and background fixes.
 
 Both are cloud services. They received the film's dialogue text, audio and project code.
 
-## Testing the running application / ការសាកល្បងកម្មវិធីពិត
+## Testing the running application / ការសាកល្បងលើកម្មវិធីដែលកំពុងដំណើរការ
 
 Done on 2026-12-27 in the macOS window, clicking the real controls.
 
@@ -161,12 +179,11 @@ instead of the video, passing test summary coloured as an error.
 **Not clicked with real actions:** Import Modern Movie and Browse (system file dialog), dataset
 import, evaluation, optimization and training buttons.
 
-បានសាកល្បងលើកម្មវិធីពិត៖ បញ្ចូលសំឡេងភាពយន្ត ២ នាទី ផ្អាក បន្ត កំណត់ហេតុ និងដំណើរការតេស្ត។
-បានកែបញ្ហា UI ដែលរកឃើញ។
+ក្នុងបង្អួចកម្មវិធីលើ macOS ការបញ្ចូលសំឡេងវីដេអូប្រវែង ២ នាទីបានបញ្ចប់ក្នុងរយៈពេល ១៩៣ វិនាទី ដោយមាន ៤ ឃ្លា ហើយប្រព័ន្ធមិនបានបង្ហាញការព្រមានដោយស្វ័យប្រវត្តិទេ។ មុខងារផ្អាក បន្ត និងមើលកំណត់ហេតុការងារដំណើរការបាន។ ការផ្អាកមានប្រសិទ្ធភាពនៅពេលដំណាក់កាលកំពុងដំណើរការបានបញ្ចប់។ តេស្តចំនួន ២៣១ បានឆ្លងកាត់ ហើយមុខងារប្តូរភាសា និងផ្ទាំងកំណត់ហេតុដំណើរការបានបន្ទាប់ពីការកែបញ្ហា។
 
 ## 8. Not done / អ្វីដែលមិនទាន់ធ្វើ
 
-**Needs the owner / ត្រូវការម្ចាស់គម្រោង**
+**Needs the owner / អ្វីដែលត្រូវការពីម្ចាស់គម្រោង**
 
 - Chinese-Khmer dialogue and Khmer voice recordings with training rights and consent.
 - A modern or longer film that may be used.

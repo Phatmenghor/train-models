@@ -1,12 +1,15 @@
 # Checkpoint (read first; keep under 40 lines, overwrite, do not append)
 
-**Saved:** 2026-12-27 14:06 (+07) · branch `main` · `~/Freelance/train-models`
+**Saved:** 2026-12-27 14:15 (+07) · branch `main` · `~/Freelance/train-models`
 
 ## Last completed
 30 s film row clean. 5 min row: 4 AI-shortening rounds done, 1 overrun, 1 late, 1 sped-up line remain.
 Voice data imported; translation training test done; checkpoint and status script added.
 
 Host tests 14:05: 233 passed (Docker test waits until no job runs).
+
+Report: Codex wording fixes and Antigravity 30 s listening findings added; final counts still to add.
+AI notes: `data/macos-preview/logs/{antigravity_listen_30s,codex_report_proofread}_2026-12-27.txt`.
 
 ## Next, in order
 1. Let 15 min `cb2d4894e532` finish its rounds; read the log (below). Do not restart it.

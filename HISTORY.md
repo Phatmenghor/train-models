@@ -20,3 +20,4 @@ Not needed to resume. Read only to find out why something was done. Details are 
 - Film rows: AI shortening through the app's edit API, labelled "AI-edited".
 
 - 2026-12-27 14:06: resumed. Fixed helper-script detection (status.py showed "none" and keep_shortening could miss a running copy started by full path). Host tests: 233 passed.
+- 2026-12-27: Codex proofread the Khmer report (wording fixed, overstated claims softened). Antigravity heard the warning-free 30 s dub and still found wrong words, dropped text, Mandarin bleed and one wrong-gender line (AI opinion only).

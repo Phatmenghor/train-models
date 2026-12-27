@@ -1,10 +1,11 @@
-"""Dialogue/background separation with sherpa-onnx (Spleeter 2-stem).
+"""Dialogue/background separation with sherpa-onnx (Spleeter or UVR MDX models).
 
 Spleeter is trained on music (vocals/accompaniment), not film dialogue: some speech can remain in
 the background and vocal-like effects can be removed with the speech. Benchmark real material.
 """
 from __future__ import annotations
 
+import os
 from pathlib import Path
 
 import numpy as np
@@ -33,7 +34,7 @@ class SherpaSeparator(Component):
                 vocals=str(root / files["vocals"]), accompaniment=str(root / files["accompaniment"]))}
         self.speech_stem = int(meta.get("speech_stem", 0))
         configuration = sherpa_onnx.OfflineSourceSeparationConfig(
-            model=sherpa_onnx.OfflineSourceSeparationModelConfig(**family, num_threads=self.threads))
+            model=sherpa_onnx.OfflineSourceSeparationModelConfig(**family, num_threads=max(self.threads, os.cpu_count() or 1)))  # separation runs alone and is the slowest step
         if not configuration.validate():
             raise RuntimeError(f"Invalid separation model files in {root}")
         return sherpa_onnx.OfflineSourceSeparation(configuration)

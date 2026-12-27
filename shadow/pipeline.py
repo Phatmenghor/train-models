@@ -40,6 +40,7 @@ MAX_BOUNDARY_SPEEDUP = 1.45
 SAFE_EARLY_SHIFT = 0.24
 MAX_BOUNDARY_SHIFT = 0.35
 MAX_GAP_ADVANCE = 1.5
+LITE_SEPARATOR = "sep-spleeter"
 # Dual-voice casting speaks everyone with the female Khmer VITS voice and lowers its pitch for men. In
 # listening checks that was far clearer (9/10) than the male VITS export (4/10) or MMS on film lines
 # (6/10), and it keeps a commercially usable licence.
@@ -73,6 +74,10 @@ def _model_revision(model_id: str | None) -> str | None:
         return registry.get(model_id)["revision"]
     except registry.ModelNotInstalled:
         return None
+
+
+def _installed(model_id: str) -> bool:
+    return _model_revision(model_id) is not None
 
 
 def _voice_models(run: "Run") -> tuple[str, ...]:
@@ -163,6 +168,10 @@ class Run:
         self.models = {"asr": self.profile.asr_model, "speaker": "spk-diarization",
                        "audio": self.profile.separation_model, "translate": self.profile.translate_model,
                        "voice": self.profile.voice_model, **params.get("models", {})}
+        # Ducking leaves the Mandarin audible under the Khmer. The separator is small, so `lite`
+        # uses it whenever it is installed; {"audio": null} in `models` still turns it off.
+        if self.profile.name == "lite" and "audio" not in params.get("models", {}) and _installed(LITE_SEPARATOR):
+            self.models["audio"] = LITE_SEPARATOR
         self.state = read_json(self.directory / "state.json", {"done": {}})
 
     def path(self, name: str) -> Path:

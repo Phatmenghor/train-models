@@ -6,12 +6,13 @@ the flagged lines and their Mandarin are sent to Codex, a cloud service: only us
 usage: ai_shorten_app_job.py <scratch folder> <job id> [<job id> ...]
 """
 import json
+import os
 import subprocess
 import sys
 import time
 import urllib.request
 
-API = "http://127.0.0.1:8600"
+API = os.environ.get("SHADOW_URL", "http://127.0.0.1:8600")
 
 
 def call(method, path, body=None):
@@ -22,6 +23,7 @@ def call(method, path, body=None):
 
 
 def codex(folder, prompt, name):
+    folder = os.path.abspath(folder)
     out = f"{folder}/{name}.json"
     subprocess.run(["codex", "exec", "-s", "read-only", "--skip-git-repo-check", "-o", out, "-"],
                    input=prompt, text=True, cwd=folder, capture_output=True, check=True)

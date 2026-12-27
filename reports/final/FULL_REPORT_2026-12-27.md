@@ -122,7 +122,8 @@ of the final file has not been re-heard; its text is unchanged.
 
 ### 30-second clip, listened to by Antigravity on 2026-12-27
 
-This clip is the current app output after shortening. The automated checks showed no warnings, but
+This clip was rendered with the weakest setting (`ultralite`: whisper-base recognition, NLLB
+translation, no voice separation). The automated checks showed no warnings, but
 Antigravity still reported, by ear (AI opinion, not checked by a Khmer speaker):
 
 | Finding | Where |

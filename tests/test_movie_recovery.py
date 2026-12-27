@@ -359,3 +359,16 @@ def test_validation_detects_silent_and_missing_legacy_clips(tmp_path):
     ])
     p.validate(run)
     assert p.read_json(run.path("quality_report.json"))["missing_speech"] == [1, 2]
+
+
+@pytest.mark.parametrize(("installed", "overrides", "expected"),
+                         [(True, {}, "sep-spleeter"), (False, {}, None), (True, {"audio": None}, None)])
+def test_lite_removes_original_voices_when_the_separator_is_installed(monkeypatch, tmp_path, installed,
+                                                                      overrides, expected):
+    source = config.INPUTS / "lite-separation.wav"
+    source.parent.mkdir(parents=True, exist_ok=True)
+    source.write_bytes(b"x")
+    monkeypatch.setattr(p, "_installed", lambda model_id: installed)
+    context = SimpleNamespace(directory=tmp_path)
+    run = p.Run(context, {"input": str(source), "profile": "lite", "models": overrides})
+    assert run.models["audio"] == expected

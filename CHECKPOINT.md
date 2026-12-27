@@ -1,15 +1,17 @@
 # Checkpoint (read first; keep under 40 lines, overwrite, do not append)
 
-**Saved:** 2026-12-27 14:15 (+07) · branch `main` · `~/Freelance/train-models`
+**Saved:** 2026-12-27 14:35 (+07) · branch `main`
 
-## Last completed
-30 s film row clean. 5 min row: 4 AI-shortening rounds done, 1 overrun, 1 late, 1 sped-up line remain.
-Voice data imported; translation training test done; checkpoint and status script added.
+## Running now (run `python3 scripts/agent/status.py` before acting)
+- Docker: job cb2d4894e532 + `keep_shortening.py`/`ai_shorten_app_job.py` (logs `data/macos-preview/logs/shorten/`). Leave it.
+- Isolated native instance (own queue): API :8601 + `python -m shadow.jobs` with `SHADOW_DATA=data/experiments/native`;
+  professional renders 120 s de04fa3f4147, 300 s 11ad59281fe5, 900 s 4dcfa52a2936, reviewed 30 s 75e7b981a756.
+  Meaning review: `SHADOW_URL=http://127.0.0.1:8601 .venv/bin/python scripts/agent/ai_review_job.py <abs folder> <job>`.
+- Codex UI fixes in worktree `$SCRATCH/wt-ui` (branch agent/codex-ui), not merged yet.
 
-Host tests 14:05: 233 passed (Docker test waits until no job runs).
-
-Report: Codex wording fixes and Antigravity 30 s listening findings added; final counts still to add.
-AI notes: `data/macos-preview/logs/{antigravity_listen_30s,codex_report_proofread}_2026-12-27.txt`.
+## Found
+- Old 30 s job was the `ultralite` profile (whisper-base, NLLB, no separation): cause of 危机, merged lines, Mandarin.
+- Fixed: `lite` now separates voices when sep-spleeter is installed.
 
 ## Next, in order
 1. Let 15 min `cb2d4894e532` finish its rounds; read the log (below). Do not restart it.

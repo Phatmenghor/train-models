@@ -38,6 +38,9 @@ def flagged(quality):
 
 def main(folder, job_id):
     for attempt in range(1, 5):
+        # A run started by an interrupted session keeps rendering in the worker; wait for it, don't edit it.
+        while call("GET", f"/jobs/{job_id}")["status"] not in ("completed", "failed", "cancelled", "paused"):
+            time.sleep(10)
         details = call("GET", f"/movie/{job_id}")
         quality = details["quality"]
         print(job_id, "round", attempt, quality["review_counts"], flush=True)

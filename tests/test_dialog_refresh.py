@@ -31,3 +31,14 @@ def test_characters_sharing_a_voice_and_gender_get_different_lasting_pitches():
     _distinct_pitches(segments + [{"speaker": "D"}], profiles)
     assert profiles["B"]["pitch_offset"] == -2.5 and profiles["D"]["pitch_offset"] == 2.0
     assert all("_seen" not in p for p in profiles.values())
+
+
+def test_a_woman_gets_the_female_voice_instead_of_a_male_only_one(monkeypatch, tmp_path):
+    from shadow import pipeline
+
+    monkeypatch.setattr(pipeline.registry, "path_of", lambda model_id: tmp_path)
+    pipeline.write_json(tmp_path / "speakers.json", {"W": {"gender": "female"}, "M": {"gender": "male"}})
+    run = SimpleNamespace(params={}, models={"voice": "tts-mms-khm"}, path=lambda name: tmp_path / name)
+    assert pipeline._voice_for(run, "W") == pipeline.DUAL_VOICE
+    assert pipeline._voice_for(run, "M") == "tts-mms-khm"
+    assert pipeline._voice_models(run) == ("tts-mms-khm", pipeline.DUAL_VOICE)

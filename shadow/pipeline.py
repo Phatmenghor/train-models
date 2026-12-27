@@ -102,6 +102,8 @@ def _voice_models(run: "Run") -> tuple[str, ...]:
     if not isinstance(overrides, dict) or any(not isinstance(v, str) or not v for v in overrides.values()):
         raise ValueError("speaker_models must map speaker IDs to voice model IDs")
     defaults = (DUAL_VOICE,) if run.params.get("dual_voice") else (run.models["voice"],)
+    if any(_needs_female_voice(run, speaker) for speaker in read_json(run.path("speakers.json"), {})):
+        defaults += (DUAL_VOICE,)
     return tuple(dict.fromkeys((*defaults, *overrides.values())))
 
 
@@ -131,12 +133,30 @@ def _voxcpm_edits(run: "Run") -> list:
     return edits
 
 
+# Voices that only sound like a man; a woman must not be dubbed with one while a female voice is installed.
+MALE_ONLY_VOICES = ("tts-mms-khm", "tts-khm-male-vits")
+
+
+def _needs_female_voice(run: "Run", speaker: str) -> bool:
+    if run.models["voice"] not in MALE_ONLY_VOICES:
+        return False
+    if read_json(run.path("speakers.json"), {}).get(speaker, {}).get("gender") != "female":
+        return False
+    try:
+        registry.path_of(DUAL_VOICE)
+    except registry.ModelNotInstalled:
+        return False
+    return True
+
+
 def _voice_for(run: "Run", speaker: str) -> str:
     """An explicit choice, else the dubbing voice."""
     override = run.params.get("speaker_models", {}).get(speaker)
     if override:
         return override
-    return DUAL_VOICE if run.params.get("dual_voice") else run.models["voice"]
+    if run.params.get("dual_voice") or _needs_female_voice(run, speaker):
+        return DUAL_VOICE
+    return run.models["voice"]
 
 
 def _cast_profile(run: "Run", speaker: str, profile: dict) -> dict:

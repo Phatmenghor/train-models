@@ -363,7 +363,7 @@ def test_validation_detects_silent_and_missing_legacy_clips(tmp_path):
 
 
 @pytest.mark.parametrize(("installed", "overrides", "expected"),
-                         [(True, {}, "sep-spleeter"), (False, {}, None), (True, {"audio": None}, None)])
+                         [(True, {}, p.BEST_SEPARATOR), (True, {"audio": "sep-spleeter"}, "sep-spleeter"), (False, {}, None), (True, {"audio": None}, None)])
 def test_lite_removes_original_voices_when_the_separator_is_installed(monkeypatch, tmp_path, installed,
                                                                       overrides, expected):
     source = config.INPUTS / "lite-separation.wav"

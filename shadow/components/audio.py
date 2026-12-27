@@ -25,11 +25,14 @@ class SherpaSeparator(Component):
 
         root = registry.path_of(self.model_id)
         files = registry.get(self.model_id)["meta"]["model_files"]
+        if "uvr" in files:
+            family = {"uvr": sherpa_onnx.OfflineSourceSeparationUvrModelConfig(model=str(root / files["uvr"]))}
+        else:
+            family = {"spleeter": sherpa_onnx.OfflineSourceSeparationSpleeterModelConfig(
+                vocals=str(root / files["vocals"]), accompaniment=str(root / files["accompaniment"]))}
+        self.speech_stem = int(files.get("speech_stem", 0))
         configuration = sherpa_onnx.OfflineSourceSeparationConfig(
-            model=sherpa_onnx.OfflineSourceSeparationModelConfig(
-                spleeter=sherpa_onnx.OfflineSourceSeparationSpleeterModelConfig(
-                    vocals=str(root / files["vocals"]), accompaniment=str(root / files["accompaniment"])),
-                num_threads=self.threads))
+            model=sherpa_onnx.OfflineSourceSeparationModelConfig(**family, num_threads=self.threads))
         if not configuration.validate():
             raise RuntimeError(f"Invalid separation model files in {root}")
         return sherpa_onnx.OfflineSourceSeparation(configuration)
@@ -37,7 +40,9 @@ class SherpaSeparator(Component):
     def _split(self, block: np.ndarray, rate: int) -> tuple[np.ndarray, np.ndarray, int]:
         """block is (frames, 2); returns vocals and accompaniment as (frames, 2)."""
         output = self.model.process(sample_rate=rate, samples=np.ascontiguousarray(block.T))
-        vocals, rest = (np.asarray(stem.data, dtype="float32").T for stem in output.stems[:2])
+        stems = [np.asarray(stem.data, dtype="float32").T for stem in output.stems[:2]]
+        speech = getattr(self, "speech_stem", 0)
+        vocals, rest = stems[speech], stems[1 - speech]
         return vocals, rest, output.sample_rate
 
     def separate(self, source: Path, background: Path, dialogue: Path, check=None) -> None:

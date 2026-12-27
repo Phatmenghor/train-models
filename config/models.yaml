@@ -190,6 +190,23 @@ models:
     homepage: https://github.com/deezer/spleeter
     format: ONNX INT8
 
+  sep-uvr-kara2:
+    roles: [pretrained, production_candidate]
+    component: audio
+    adapter: sherpa-separation
+    source: url
+    revision: uvr-kara2
+    files:
+      - name: UVR_MDXNET_KARA_2.onnx
+        url: https://github.com/k2-fsa/sherpa-onnx/releases/download/source-separation-models/UVR_MDXNET_KARA_2.onnx
+        sha256: c05b3b7a3ab73362c85511dd0386ad173f28570e23ce1d8d3f87391396a85c08
+    # The model's first output is the music and effects, its second the speech.
+    model_files: {uvr: UVR_MDXNET_KARA_2.onnx, speech_stem: 1}
+    license: Unverified (community model from Ultimate Vocal Remover); confirm before commercial use
+    commercial_use: false
+    homepage: https://github.com/TRvlvr/model_repo
+    format: ONNX
+
   mt-nllb-1.3b-base:
     roles: [teacher, evaluation]
     component: translate

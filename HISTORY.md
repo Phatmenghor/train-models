@@ -21,3 +21,4 @@ Not needed to resume. Read only to find out why something was done. Details are 
 
 - 2026-12-27 14:06: resumed. Fixed helper-script detection (status.py showed "none" and keep_shortening could miss a running copy started by full path). Host tests: 233 passed.
 - 2026-12-27: Codex proofread the Khmer report (wording fixed, overstated claims softened). Antigravity heard the warning-free 30 s dub and still found wrong words, dropped text, Mandarin bleed and one wrong-gender line (AI opinion only).
+- 2026-12-27: Codex fixed 10 desktop UI defects (hidden-line editing, speaker-only save, null translation, voice list, export overwrite, stale lists, training task, glossary on language switch, Review button); host tests 247 passed.

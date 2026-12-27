@@ -19,6 +19,7 @@ from PySide6.QtWidgets import (
     QLineEdit,
     QMainWindow,
     QMessageBox,
+    QPlainTextEdit,
     QPushButton,
     QScrollArea,
     QVBoxLayout,
@@ -118,7 +119,7 @@ def _create_tool_page(app: "MainWindow", key: str) -> Page | None:
     return None
 
 
-_FORM_WIDGETS = (QLineEdit, QCheckBox, QComboBox)
+_FORM_WIDGETS = (QLineEdit, QPlainTextEdit, QCheckBox, QComboBox)
 
 
 def _form_values(page: QWidget) -> list:
@@ -128,6 +129,8 @@ def _form_values(page: QWidget) -> list:
         for widget in page.findChildren(kind):
             if isinstance(widget, QLineEdit):
                 values.append(widget.text())
+            elif isinstance(widget, QPlainTextEdit):
+                values.append(widget.toPlainText())
             elif isinstance(widget, QCheckBox):
                 values.append(widget.isChecked())
             else:
@@ -142,6 +145,8 @@ def _restore_form(page: QWidget, values: list) -> None:
     for widget, value in zip(widgets, values):
         if isinstance(widget, QLineEdit):
             widget.setText(value)
+        elif isinstance(widget, QPlainTextEdit):
+            widget.setPlainText(value)
         elif isinstance(widget, QCheckBox):
             widget.setChecked(value)
         elif 0 <= value < widget.count():

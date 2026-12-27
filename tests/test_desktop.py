@@ -1,7 +1,8 @@
-"""Desktop UI tests: real clicks and key presses against a real API server in this process.
+"""Desktop UI tests using Qt and the real API.
 
-Jobs are executed by calling the real worker function; nothing is mocked. The only hand-written
-server state is the movie run in `test_movie_review`, because producing one needs speech models.
+The main suite uses a loopback server and invokes the worker for submitted jobs. Focused regressions
+use in-process API calls and control response timing where needed. Movie review tests seed job files
+because generating them requires speech models.
 """
 from __future__ import annotations
 
@@ -1115,3 +1116,227 @@ def test_readiness_strip_renders_independent_movie_statuses(qtbot, tmp_path, lan
         assert quality.text().startswith("គុណភាពភាពយន្ត: 1 ")
         assert "2 ឃ្លាយឺត" in warnings.text()
     assert "#e5a33d" in quality.styleSheet()
+
+
+@pytest.fixture
+def ui_window(qtbot, tmp_path, monkeypatch):
+    from fastapi.testclient import TestClient
+
+    from desktop import dashboard_single
+    from desktop.client import ApiError
+    from shadow import hardware
+
+    monkeypatch.setenv("SHADOW_API_TOKEN", TOKEN)
+    monkeypatch.setattr(config, "CATALOG", _TMP / "models.yaml")
+    monkeypatch.setattr(hardware, "_mps_available", lambda: False)
+    monkeypatch.setattr(dashboard_single, "_import_docker_ctrl", lambda: None)
+    with TestClient(api_app) as client:
+        class InProcessApi(Api):
+            def request(self, method, path, query=None, body=None, timeout=60):
+                response = client.request(method, path, json=body, headers={"x-shadow-token": self.token},
+                                          params={k: v for k, v in (query or {}).items() if v not in (None, "")})
+                if response.is_error:
+                    raise ApiError(f"{response.status_code}: {response.text}")
+                return response.json()
+
+        configure(QApplication.instance())
+        settings = QSettings(str(tmp_path / "settings.ini"), QSettings.IniFormat)
+        main = MainWindow(InProcessApi("http://testserver", TOKEN), settings, refresh_ms=0)
+        qtbot.addWidget(main)
+        main.resize(1280, 860)
+        main.show()
+        try:
+            yield main
+        finally:
+            main.close()
+            wait(qtbot, lambda: main.api.pending == 0)
+            set_language("en")
+
+
+@pytest.fixture
+def completed_movie(qtbot, ui_window, monkeypatch):
+    from desktop import review
+
+    monkeypatch.setattr(review, "local_data_root", lambda: config.DATA)
+    job = jobs.create("movie", {"input": "inputs/review-test.mp4", "mode": "subtitle"})
+    job_id = job["id"]
+    folder = config.JOBS / job_id
+    folder.mkdir(parents=True, exist_ok=True)
+    segments = [{"id": 0, "start": 0.0, "end": 1.5, "zh": LINES[0][0], "km": LINES[0][1], "speaker": "S1"},
+                {"id": 1, "start": 2.0, "end": 3.5, "zh": LINES[1][0], "km": None, "speaker": "S2"}]
+    (folder / "segments.json").write_text(json.dumps(segments), encoding="utf-8")
+    report = folder / "quality_report.json"
+    report.write_text('{"segments": 2}', encoding="utf-8")
+    jobs.transition(job_id, "preparing")
+    jobs.transition(job_id, "running")
+    return jobs.transition(job_id, "completed", result=json.dumps(
+        {"outputs": [report.relative_to(config.DATA).as_posix()]}))
+
+
+@pytest.fixture
+def movie_review(qtbot, ui_window, completed_movie):
+    from shiboken6 import isValid
+
+    from desktop.review import Review
+
+    dialog = Review(ui_window, completed_movie)
+    dialog.show()
+    try:
+        wait(qtbot, lambda: dialog.lines.count() == 2)
+        yield dialog
+    finally:
+        if isValid(dialog):
+            dialog.close()
+
+
+def test_movie_tool_opens_review_for_subtitle_only_result(qtbot, ui_window, completed_movie):
+    from desktop.review import Review
+
+    open_page(qtbot, ui_window, "movie")
+    pick_row(qtbot, ui_window, "movie_jobs_table", completed_movie["id"])
+    click(qtbot, ui_window, "movie_review_results")
+    wait(qtbot, lambda: ui_window.findChild(Review) is not None)
+    ui_window.findChild(Review).close()
+
+
+def test_review_search_clears_hidden_line_before_saving(qtbot, movie_review):
+    dialog = movie_review
+    assert dialog.lines.currentRow() == 0
+    dialog.search.setText("S2")
+    assert dialog.lines.item(0).isHidden()
+    assert dialog.lines.currentRow() == -1
+    assert dialog.km.text() == ""
+    assert dialog.speaker.text() == ""
+
+
+def test_review_can_save_speaker_before_translation_exists(qtbot, movie_review):
+    dialog = movie_review
+    dialog.lines.setCurrentRow(1)
+    dialog.speaker.setText("S3")
+    qtbot.mouseClick(dialog.save, Qt.LeftButton)
+    wait(qtbot, lambda: dialog.rows[1]["speaker"] == "S3")
+    assert not dialog.km.text()
+    assert dialog.stale
+
+
+def test_review_regenerates_line_with_missing_translation(qtbot, movie_review):
+    dialog = movie_review
+    job_id = dialog.job["id"]
+    dialog.lines.setCurrentRow(1)
+    qtbot.mouseClick(dialog.render, Qt.LeftButton)
+    assert "Save the line first" not in dialog.note.text()
+    dialog.sync(2000)
+    assert LINES[1][0] in dialog.caption.text()
+    wait(qtbot, lambda: jobs.get(job_id)["status"] == "queued")
+    assert jobs.get(job_id)["params"]["from_stage"] == "translate"
+    assert jobs.get(job_id)["params"]["segment_ids"] == [1]
+    jobs.cancel(job_id)
+
+
+def test_review_voice_choices_use_installed_models(qtbot, ui_window, completed_movie, tmp_path):
+    from desktop.review import Review
+
+    weights = tmp_path / "voice"
+    weights.mkdir()
+    (weights / "weights.txt").write_text("test registry entry", encoding="utf-8")
+    voice_id = "tts-desktop-trained"
+    registry.register_local(voice_id, weights, {"component": "voice", "adapter": "vits", "license": "test-only"})
+    try:
+        job = {**completed_movie, "params": {**completed_movie["params"], "mode": "full"}}
+        dialog = Review(ui_window, job)
+        dialog.show()
+        wait(qtbot, lambda: ui_window.api.pending == 0 and dialog.lines.count() == 2)
+        assert dialog.voice.findData("tts-khm-male-vits") == -1
+        assert dialog.voice.findData(voice_id) > 0
+        dialog.voice.setCurrentIndex(dialog.voice.findData(voice_id))
+        qtbot.mouseClick(dialog.render, Qt.LeftButton)
+        wait(qtbot, lambda: jobs.get(job["id"])["status"] == "queued")
+        assert jobs.get(job["id"])["params"]["speaker_models"] == {"S1": voice_id}
+        jobs.cancel(job["id"])
+    finally:
+        registry.delete(voice_id)
+
+
+@pytest.mark.parametrize("missing_report", [False, True])
+def test_review_export_replaces_confirmed_zip(movie_review, monkeypatch, tmp_path, missing_report):
+    from zipfile import ZipFile
+
+    from PySide6.QtWidgets import QFileDialog
+
+    target = tmp_path / "review.zip"
+    target.write_bytes(b"previous export")
+    monkeypatch.setattr(QFileDialog, "getSaveFileName", lambda *args: (str(target), "ZIP (*.zip)"))
+    if missing_report:
+        movie_review.outputs.append(tmp_path / "missing.json")
+    movie_review.export()
+    if missing_report:
+        assert "missing.json" in movie_review.note.text()
+        assert target.read_bytes() == b"previous export"
+        return
+    with ZipFile(target) as archive:
+        assert archive.namelist() == ["quality_report.json"]
+        assert json.loads(archive.read("quality_report.json")) == {"segments": 2}
+
+
+def test_models_reset_filter_when_selected_component_disappears(qtbot, ui_window, monkeypatch):
+    page = open_page(qtbot, ui_window, "models")
+    wait(qtbot, lambda: ui_window.api.pending == 0)
+    get = ui_window.api.get
+    models = [{"id": "custom-voice", "component": "voice", "installed": True, "approval": "unapproved"},
+              {"id": "text-model", "component": "translate", "installed": False, "approval": "unapproved"}]
+
+    def respond(path, ok=None, fail=None, owner=None, **query):
+        if path == "/models":
+            ok(models.copy())
+        else:
+            get(path, ok, fail, owner, **query)
+
+    monkeypatch.setattr(ui_window.api, "get", respond)
+    page.refresh()
+    choose(qtbot, ui_window, "models_component_filter", "voice")
+    assert cells(page.table.table) == ["custom-voice"]
+    models.pop(0)
+    page.refresh()
+    assert page.component_filter.currentData() == ""
+    assert cells(page.table.table) == ["text-model"]
+
+
+def test_dataset_ignores_previous_dataset_response(qtbot, ui_window, monkeypatch):
+    page = open_page(qtbot, ui_window, "datasets")
+    ui_window.set_auto_refresh(False)
+    wait(qtbot, lambda: ui_window.api.pending == 0)
+    replies = {}
+
+    def defer(path, ok=None, fail=None, owner=None, **query):
+        if path.endswith("/records"):
+            replies[path] = ok
+
+    monkeypatch.setattr(ui_window.api, "get", defer)
+    page.table.set_rows([{"name": "first"}, {"name": "second"}], force=True)
+    page.table.table.selectRow(0)
+    page.table.table.selectRow(1)
+    replies["/datasets/second/records"]({"items": [{"id": 2, "status": "new"}], "total": 8})
+    replies["/datasets/first/records"]({"items": [{"id": 1, "status": "new"}], "total": 1})
+    assert cells(page.records.table) == ["2"]
+    assert page.page_label.text() == "1–1 / 8"
+
+
+def test_training_task_can_be_set_in_basic_config(qtbot, ui_window):
+    page = open_page(qtbot, ui_window, "training")
+    wait(qtbot, lambda: page.form is not None)
+    task = find(ui_window, QComboBox, "train_task")
+    assert not ui_window.advanced
+    assert task.isVisible()
+    choose(qtbot, ui_window, "train_task", "asr")
+    assert task.currentData() == "asr"
+
+
+def test_language_switch_preserves_movie_glossary(qtbot, ui_window):
+    ui_window.set_advanced(True)
+    page = open_page(qtbot, ui_window, "movie")
+    glossary = "师父=លោកគ្រូ"
+    paste(qtbot, page.form.inputs["glossary"], glossary)
+    assert page.form.inputs["glossary"].toPlainText() == glossary
+    ui_window.toggle_language()
+    wait(qtbot, lambda: ui_window.page("movie") is not page)
+    assert ui_window.page("movie").form.inputs["glossary"].toPlainText() == glossary

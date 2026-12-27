@@ -1193,6 +1193,7 @@ class ModelsPage(Page):
             idx = self.component_filter.findData(current)
             self.component_filter.setCurrentIndex(max(idx, 0))
             self.component_filter.blockSignals(False)
+            self._apply_filters()
 
     def refresh(self) -> None:
         super().refresh()
@@ -1330,6 +1331,7 @@ class DatasetsPage(Page):
         page = QWidget()
         layout = QVBoxLayout(page)
         self.offset = 0
+        self._records_request = 0
         self.review_dataset = QLabel()
         self.query = QLineEdit()
         self.query.setObjectName("review_search")
@@ -1390,16 +1392,25 @@ class DatasetsPage(Page):
             self.version.addItems([v["version"] for v in reversed(items)])
 
     def load_records(self) -> None:
+        self._records_request += 1
+        request = self._records_request
         name = self._name()
         if not name:
+            self.page_label.clear()
             return
 
         def done(data):
+            if request != self._records_request:
+                return
             self.records.set_rows(data["items"])
             last = self.offset + len(data["items"])
             self.page_label.setText(f"{min(self.offset + 1, last)}–{last} / {data['total']}")
 
-        self.app.api.get(f"/datasets/{name}/records", done, self.records.error, self, q=self.query.text(),
+        def failed(error):
+            if request == self._records_request:
+                self.records.error(error)
+
+        self.app.api.get(f"/datasets/{name}/records", done, failed, self, q=self.query.text(),
                          status=self.status.currentData(), limit=50, offset=self.offset)
 
     def _move(self, step: int) -> None:
@@ -1607,7 +1618,7 @@ class JobMonitorDialog(QDialog):
 
 class TrainingPage(Page):
     """The form is generated from the server's TrainConfig JSON schema."""
-    BASIC = ("name", "method", "base_model", "dataset", "register_as", "epochs", "batch_size", "teacher_model")
+    BASIC = ("name", "task", "method", "base_model", "dataset", "register_as", "epochs", "batch_size", "teacher_model")
     SOURCES = {"base_model": "models:", "teacher_model": "models:translate", "student_model": "models:translate",
                "dataset": "versions"}
 
@@ -1689,7 +1700,8 @@ class TrainingPage(Page):
                 kind, default = "choice", None
             elif kind not in ("choice", "bool"):
                 default = None  # leave the server's default unless the user types something
-            fields.append(Field(key, key, kind, default=default, options=choices, source=source,
+            fields.append(Field(key, "workflow_task" if key == "task" else key, kind, default=default,
+                                options=choices, source=source,
                                 required=key in required or key == "method", advanced=key not in self.BASIC,
                                 numeric_text=numeric))
         fields.sort(key=lambda f: self.BASIC.index(f.key) if f.key in self.BASIC else len(self.BASIC))
@@ -1779,6 +1791,8 @@ class MoviePage(Page):
             Field("num_speakers", "num_speakers", "int", advanced=True),
             Field("glossary", "glossary", "glossary", advanced=True)], self.submit, name="movie")
         self.jobs = JobTable(app, ("movie",), name="movie_jobs")
+        self.review_button = button("review_results", self.open_review, "movie_review_results")
+        self.review_button.setEnabled(False)
         self.tabs = QTabWidget()
         self.tabs.setObjectName("movie_tabs")
         self.tabs.setMinimumHeight(340)
@@ -1816,7 +1830,7 @@ class MoviePage(Page):
         self.message.setObjectName("movie_detail_message")
         self.message.setProperty("muted", True)
         self.message.setWordWrap(True)
-        for widget in (self.form, self.jobs, self.message, self.tabs):
+        for widget in (self.form, self.jobs, self.review_button, self.message, self.tabs):
             self.body.addWidget(widget)
         self.job_id, self.mode = None, "full"
         for table in (self.segments, self.speakers):
@@ -1826,7 +1840,15 @@ class MoviePage(Page):
     def submit(self, values: dict) -> None:
         submit_job(self.app, self.form, self.jobs, "movie", values)
 
+    def open_review(self) -> None:
+        from desktop.review import open_review
+
+        job = self.jobs.table.current()
+        if job and job["status"] == "completed":
+            open_review(self.app, job)
+
     def show_job(self, job) -> None:
+        self.review_button.setEnabled(bool(job and job["status"] == "completed"))
         changed = (job and job["id"]) != self.job_id
         self.job_id = job["id"] if job else None
         self.mode = job["params"].get("mode", "full") if job else "full"

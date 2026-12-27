@@ -2,6 +2,8 @@
 from __future__ import annotations
 
 import zipfile
+from pathlib import Path
+from tempfile import TemporaryDirectory
 
 from PySide6.QtCore import Qt, QUrl
 from PySide6.QtGui import QDesktopServices, QPixmap
@@ -10,6 +12,7 @@ from PySide6.QtWidgets import (QComboBox, QDialog, QFileDialog, QHBoxLayout, QLa
                                QSlider, QSplitter, QVBoxLayout, QWidget)
 from desktop.i18n import language, tr
 from desktop.docker_ctrl import local_data_root
+from desktop.widgets import load_options
 
 
 def label(en, km):
@@ -115,9 +118,7 @@ class Review(QDialog):
         side.addLayout(edit)
         self.voice = QComboBox()
         self.voice.addItem(label("Keep speaker voice", "រក្សាសំឡេងដដែល"), None)
-        self.voice.addItem(label("Female VITS", "សំឡេងស្រី"), "tts-khm-female-vits")
-        self.voice.addItem(label("Male MMS", "សំឡេងប្រុស"), "tts-mms-khm")
-        self.voice.addItem(label("Male VITS (distorted)", "សំឡេងប្រុស VITS (ខូចទ្រង់ទ្រាយ)"), "tts-khm-male-vits")
+        self.voice.setEnabled(False)
         side.addWidget(self.voice)
         self.save = QPushButton(label("Save line", "រក្សាទុកឃ្លា"))
         self.save.clicked.connect(self.save_line)
@@ -145,6 +146,15 @@ class Review(QDialog):
         self.sources.currentIndexChanged.connect(self.switch)
         self.switch()
         self.api.get("/movie/" + job["id"], self.populate, self.note.setText, self)
+        if job["params"].get("mode") != "subtitle":
+            load_options(self.api, "models:voice", self.populate_voices, self.note.setText, self)
+
+    def populate_voices(self, models):
+        names = {"tts-khm-female-vits": label("Female VITS", "សំឡេងស្រី"),
+                 "tts-mms-khm": label("Male MMS", "សំឡេងប្រុស"),
+                 "tts-khm-male-vits": label("Male VITS (distorted)", "សំឡេងប្រុស VITS (ខូចទ្រង់ទ្រាយ)")}
+        for model in models:
+            self.voice.addItem(names.get(model, model), model)
 
     def frame(self, frame):
         if frame.isValid() and self.video.isVisible():
@@ -176,7 +186,7 @@ class Review(QDialog):
             self.slider.setValue(ms)
         self.time.setText(f"{ms//60000:02}:{ms//1000%60:02}")
         current = next((s for s in self.rows if s["start"] <= ms/1000 < s["end"]), {})
-        self.caption.setText("\n".join(current.get(k, "") for k in
+        self.caption.setText("\n".join(current.get(k) or "" for k in
                             (("zh", "km"), ("zh",), ("km",), ())[self.lang.currentIndex()]))
 
     def populate(self, data):
@@ -192,19 +202,25 @@ class Review(QDialog):
     @staticmethod
     def description(row):
         return (f"{row['start']:.2f}s   {row.get('speaker', '')}   {row['zh']}\n"
-                f"{row.get('km', '')}   {' '.join(row.get('translation_flags', []))}")
+                f"{row.get('km') or ''}   {' '.join(row.get('translation_flags', []))}")
 
     def filter(self, text):
         for i in range(self.lines.count()):
             item = self.lines.item(i)
             item.setHidden(text.casefold() not in item.text().casefold())
+        if self.lines.currentItem() is not None and self.lines.currentItem().isHidden():
+            self.lines.setCurrentRow(-1)
 
     def select(self, i):
+        self.voice.setEnabled(i >= 0 and self.job["params"].get("mode") != "subtitle"
+                              and bool(self.rows[i].get("speaker")))
         if i < 0:
+            self.speaker.clear()
+            self.km.clear()
             return
         row = self.rows[i]
         self.speaker.setText(row.get("speaker", ""))
-        self.km.setText(row.get("km", ""))
+        self.km.setText(row.get("km") or "")
         self.voice.setCurrentIndex(0)
         self.note.setText(str(row.get("audio", {}).get("model") or self.default_voice))
         self.seek_line(i)
@@ -220,12 +236,15 @@ class Review(QDialog):
 
     def save_line(self):
         i = self.lines.currentRow()
-        if i < 0 or not self.km.text().strip():
+        if i < 0:
             return self.note.setText(tr("required"))
         row = self.rows[i]
         patch = {}
-        if self.km.text().strip() != row.get("km", ""):
-            patch["km"] = self.km.text().strip()
+        km = self.km.text().strip()
+        if km != (row.get("km") or ""):
+            if not km:
+                return self.note.setText(tr("required"))
+            patch["km"] = km
         if self.speaker.text().strip() and self.speaker.text().strip() != row.get("speaker", ""):
             patch["speaker"] = self.speaker.text().strip()
 
@@ -236,9 +255,10 @@ class Review(QDialog):
             self.rows[i] = updated
             self.stale = True
             if self.lines.currentRow() == i:
-                self.km.setText(updated["km"])
+                self.km.setText(updated.get("km") or "")
                 self.speaker.setText(updated.get("speaker", ""))
             self.lines.item(i).setText(self.description(updated))
+            self.filter(self.search.text())
             self.render.setEnabled(True)
             self.save.setEnabled(True)
             self.note.setText(tr("done"))
@@ -257,11 +277,12 @@ class Review(QDialog):
         if i < 0:
             return
         row = self.rows[i]
-        if (self.km.text().strip(), self.speaker.text().strip()) != (row.get("km", ""), row.get("speaker", "")):
+        if (self.km.text().strip(), self.speaker.text().strip()) != (row.get("km") or "", row.get("speaker") or ""):
             return self.note.setText(label("Save the line first.", "រក្សាទុកឃ្លាជាមុន។"))
         params = {"from_stage": "synthesize" if row.get("km") else "translate", "segment_ids": [row["id"]]}
-        if self.job["params"].get("mode") == "subtitle" and row.get("km"):
-            params["from_stage"] = "subtitles"
+        if self.job["params"].get("mode") == "subtitle":
+            if row.get("km"):
+                params["from_stage"] = "subtitles"
         elif self.voice.currentData() and row.get("speaker"):
             params["speaker_models"] = {**self.job["params"].get("speaker_models", {}),
                                         row["speaker"]: self.voice.currentData()}
@@ -281,11 +302,15 @@ class Review(QDialog):
             return self.note.setText(label("Render changes before exporting.", "បង្កើតវីដេអូឡើងវិញមុនពេលនាំចេញ។"))
         path, _ = QFileDialog.getSaveFileName(self, tr("export"), f"{self.job['id']}.zip", "ZIP (*.zip)")
         if path:
+            target = Path(path)
             try:
-                with zipfile.ZipFile(path, "x", zipfile.ZIP_DEFLATED) as archive:
-                    for source in self.outputs:
-                        if source.suffix in (".json", ".srt", ".ass"):
-                            archive.write(source, source.name)
+                with TemporaryDirectory(dir=target.parent) as folder:
+                    draft = Path(folder) / target.name
+                    with zipfile.ZipFile(draft, "w", zipfile.ZIP_DEFLATED) as archive:
+                        for source in self.outputs:
+                            if source.suffix in (".json", ".srt", ".ass"):
+                                archive.write(source, source.name)
+                    draft.replace(target)
                 self.note.setText(path)
             except OSError as error:
                 self.note.setText(str(error))

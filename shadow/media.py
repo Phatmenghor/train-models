@@ -142,7 +142,7 @@ def shape_speech(source: Path, target: Path, *, speed: float = 1.0, semitones: f
     return target
 
 
-def quieten_under_speech(background: Path, voice: Path, reduce_db: float = 8.0) -> None:
+def quieten_under_speech(background: Path, voice: Path, reduce_db: float = 3.0) -> None:
     """Lower `background` in place while the separated `voice` stem is speaking.
 
     Separation leaves a faint copy of the actors in the background; it is only audible while they speak,

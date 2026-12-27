@@ -32,7 +32,8 @@ def speech_regions(audio: np.ndarray, offset: float) -> list[tuple[float, float]
             for r in get_speech_timestamps(audio, options)]
 
 
-def quiet_speech_regions(audio: np.ndarray, window: float = 20.0, step: float = 15.0) -> list[tuple[int, int]]:
+def quiet_speech_regions(audio: np.ndarray, window: float = 20.0, step: float = 15.0,
+                         threshold: float = 0.5) -> list[tuple[int, int]]:
     """Speech found by voice detection run over short windows, as merged (start, end) sample ranges.
 
     Over a whole film the detector's running state can miss quiet or overlapping dialogue that it finds
@@ -40,7 +41,7 @@ def quiet_speech_regions(audio: np.ndarray, window: float = 20.0, step: float = 
     """
     from faster_whisper.vad import VadOptions, get_speech_timestamps
 
-    options = VadOptions(min_silence_duration_ms=400)
+    options = VadOptions(threshold=threshold, neg_threshold=max(threshold - 0.15, 0.01), min_silence_duration_ms=400)
     found = []
     for begin in range(0, len(audio), int(step * RATE)):
         piece = audio[begin:begin + int(window * RATE)]

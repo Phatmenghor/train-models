@@ -199,7 +199,7 @@ def test_background_is_lowered_only_while_the_actor_speaks(tmp_path):
     sf.write(tmp_path / "voice.wav", voice, 16000)
     media.quieten_under_speech(tmp_path / "bed.wav", tmp_path / "voice.wav")
     result, _ = sf.read(tmp_path / "bed.wav")
-    assert abs(result[24000, 0] - 0.05 * 10 ** (-8 / 20)) < 0.002
+    assert abs(result[24000, 0] - 0.05 * 10 ** (-3 / 20)) < 0.002
     assert abs(result[4000, 0] - 0.05) < 0.001 and abs(result[44000, 0] - 0.05) < 0.001
 
 
@@ -227,7 +227,7 @@ def test_background_reduction_handles_short_and_out_of_phase_audio(tmp_path):
     sf.write(tmp_path / "voice.wav", np.tile([0.3, -0.3], (8000, 1)), 16000)
     media.quieten_under_speech(tmp_path / "bed.wav", tmp_path / "voice.wav")
     result, _ = sf.read(tmp_path / "bed.wav")
-    assert len(result) == 8000 and abs(result[4000, 0] - 0.05 * 10 ** (-8 / 20)) < 0.002
+    assert len(result) == 8000 and abs(result[4000, 0] - 0.05 * 10 ** (-3 / 20)) < 0.002
 
 
 def test_unfinished_tasks_are_listed_with_next_step_and_history(tmp_path):

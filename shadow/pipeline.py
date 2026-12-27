@@ -38,6 +38,9 @@ MODE_STAGES = {
     "full": STAGES,
 }
 MAX_SPEEDUP = 1.35
+# A line that finishes long before the actor stops talking is spoken a little slower, never below this.
+MIN_SLOWDOWN = 0.85
+SHORT_LINE_SHARE = 0.75
 MAX_BOUNDARY_SPEEDUP = 1.45
 SAFE_EARLY_SHIFT = 0.24
 MAX_BOUNDARY_SHIFT = 0.35
@@ -251,7 +254,7 @@ def fingerprint(run: "Run", stage: str) -> str:
         "probe": lambda: [str(run.source), run.source.stat().st_size, run.source.stat().st_mtime_ns,
                           params.get("check_integrity", True)],
         "extract": lambda: _extract_version(run),
-        "separate": lambda: [run.models["audio"], _model_revision(run.models["audio"]), "quiet-under-speech-v1"],
+        "separate": lambda: [run.models["audio"], _model_revision(run.models["audio"]), "quiet-under-speech-v2"],
         "transcribe": lambda: [run.models["asr"], _model_revision(run.models["asr"]), profile.beam_size,
                                profile.compute_type, params.get("subtitles"),
                                params.get("use_embedded_subtitles", True), params.get("language"), "word-timestamps-v6"],
@@ -261,7 +264,7 @@ def fingerprint(run: "Run", stage: str) -> str:
                               profile.context_lines, params.get("glossary"), params.get("characters"), "terse-retry-v1"],
         "synthesize": lambda: [{m: _model_revision(m) for m in _voice_models(run)},
                                params.get("dual_voice"), params.get("speaker_models"), params.get("pronunciations")],
-        "mix": lambda: ["dialogue-fit-v3", "speech-only-bed-v1"],
+        "mix": lambda: ["dialogue-fit-v3", "speech-only-bed-v2"],
         "validate": lambda: ["drift-v2"],
         "render": lambda: [params.get("container", "mp4"), _caption(params), "captions-v1"],
     }
@@ -710,6 +713,7 @@ def synthesize(run: Run) -> dict:
                 inputs.extend([identity, style])
             if "ៗ" in (segment.get("km") or ""):
                 inputs.append("spoken-repetition-v1")  # re-voice clips made before the sign was expanded
+            inputs.append("slow-short-lines-v1")
             signature = hashlib.sha256(json.dumps(inputs, sort_keys=True).encode()).hexdigest()[:16]
             if (target.exists() and segment.get("audio", {}).get("signature") == signature
                     and segment["id"] not in wanted and (not options or reference.is_file())):
@@ -732,6 +736,8 @@ def synthesize(run: Run) -> dict:
                 natural = sf.info(str(raw)).duration
                 base_speed = max(0.5, min(float(profile.get("speed", 1.0)), MAX_SPEEDUP))
                 speed = max(base_speed, min(natural / max(slot, 0.3), MAX_SPEEDUP))
+                if speed == base_speed and natural < slot * SHORT_LINE_SHARE:
+                    speed = base_speed * max(MIN_SLOWDOWN, natural / (slot * SHORT_LINE_SHARE))
                 if media_duration > 0 and segment["start"] + (natural / max(speed, 0.1)) > media_duration:
                     remaining = max(media_duration - segment["start"] - 0.02, 0.1)
                     speed = max(speed, min(natural / remaining, MAX_BOUNDARY_SPEEDUP))
@@ -886,16 +892,19 @@ def fit_boundary_clips(segments: list[dict], base_dir: Path, media_duration: flo
 
 
 def _speech_spans(run: Run, segments: list[dict]) -> list[tuple[float, float]]:
-    """Where the original soundtrack has speech: every subtitle line, plus what a voice detector still
-    hears in the separated dialogue track (calls the recogniser missed must not come back)."""
+    """Where the original soundtrack has speech: every subtitle line, plus what a sensitive voice detector
+    hears in the separated dialogue or in the recording itself. Shouted calls the recogniser missed must
+    stay separated, or the Mandarin comes back."""
     from shadow.components.asr import RATE, quiet_speech_regions
 
     spans = [(s["start"], s["end"]) for s in segments]
-    mono = run.path("original_dialogue_16k.wav")
-    media.ffmpeg("-i", str(run.path("original_dialogue.wav")), "-ar", str(RATE), "-ac", "1", str(mono))
-    audio = sf.read(mono, dtype="float32")[0]
-    mono.unlink()
-    return spans + [(a / RATE, b / RATE) for a, b in quiet_speech_regions(audio)]
+    for name in ("original_dialogue.wav", "original.wav"):
+        mono = run.path("detect_16k.wav")
+        media.ffmpeg("-i", str(run.path(name)), "-ar", str(RATE), "-ac", "1", str(mono))
+        audio = sf.read(mono, dtype="float32")[0]
+        mono.unlink()
+        spans += [(a / RATE, b / RATE) for a, b in quiet_speech_regions(audio, threshold=0.25)]
+    return spans
 
 
 def mix(run: Run) -> dict:

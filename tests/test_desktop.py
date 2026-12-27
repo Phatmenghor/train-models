@@ -1175,6 +1175,7 @@ def completed_movie(qtbot, ui_window, monkeypatch):
 
 @pytest.fixture
 def movie_review(qtbot, ui_window, completed_movie):
+    pytest.importorskip("PySide6.QtMultimedia")  # the player needs it; the Docker image has no video module
     from shiboken6 import isValid
 
     from desktop.review import Review
@@ -1190,6 +1191,7 @@ def movie_review(qtbot, ui_window, completed_movie):
 
 
 def test_movie_tool_opens_review_for_subtitle_only_result(qtbot, ui_window, completed_movie):
+    pytest.importorskip("PySide6.QtMultimedia")  # the player needs it; the Docker image has no video module
     from desktop.review import Review
 
     open_page(qtbot, ui_window, "movie")
@@ -1234,6 +1236,7 @@ def test_review_regenerates_line_with_missing_translation(qtbot, movie_review):
 
 
 def test_review_voice_choices_use_installed_models(qtbot, ui_window, completed_movie, tmp_path):
+    pytest.importorskip("PySide6.QtMultimedia")  # the player needs it; the Docker image has no video module
     from desktop.review import Review
 
     weights = tmp_path / "voice"

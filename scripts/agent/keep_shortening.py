@@ -16,7 +16,7 @@ WORK = ROOT / "data" / "macos-preview" / "logs" / "shorten"
 
 def main(first_log, jobs):
     WORK.mkdir(parents=True, exist_ok=True)
-    while subprocess.run(["pgrep", "-f", "^[^ ]*[Pp]ython[^ ]* ([^ ]*/)?scripts/agent/ai_shorten"],
+    while subprocess.run(["pgrep", "-f", "^[^ ]*[Pp]ython[^ ]* (.*/)?scripts/agent/ai_shorten"],
                          capture_output=True).returncode == 0:
         time.sleep(30)
     log = Path(first_log)

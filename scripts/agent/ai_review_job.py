@@ -33,7 +33,8 @@ def main(folder, job_id):
         if line and isinstance(km, str) and km.strip() and km.strip() != line.get("km"):
             call("PATCH", f"/movie/{job_id}/segments/{line['id']}", {"km": km.strip(), "editor": "codex-review"})
             changed += 1
-    if changed:
+    # Also render when an earlier run saved edits but never reached the retry (the report is then stale).
+    if changed or call("GET", f"/movie/{job_id}")["quality"] is None:
         call("POST", f"/jobs/{job_id}/retry")
     print(job_id, "lines", len(lines), "corrected", changed, flush=True)
 

@@ -1351,7 +1351,9 @@ class DatasetsPage(Page):
         self.page_label = QLabel()
         self.page_label.setProperty("muted", True)
         pause = debounce(self, self.load_records)
-        self.query.textChanged.connect(lambda _: (setattr(self, "offset", 0), pause.start()))
+        # Typing already makes any request in flight stale, before the debounced reload starts.
+        self.query.textChanged.connect(lambda _: (setattr(self, "offset", 0), setattr(
+            self, "_records_request", self._records_request + 1), pause.start()))
         self.status.currentIndexChanged.connect(lambda _: (setattr(self, "offset", 0), self.load_records()))
         self.records.set_rows([])  # filled when a dataset is selected
         layout.addLayout(row(self.review_dataset, self.query, self.status, self.reviewer))

@@ -77,7 +77,11 @@ def _model_revision(model_id: str | None) -> str | None:
 
 
 def _installed(model_id: str) -> bool:
-    return _model_revision(model_id) is not None
+    """Registered and complete: a half-deleted model must not be picked automatically."""
+    try:
+        return registry.preflight_models([model_id])["ok"]
+    except KeyError:  # an incomplete registry entry
+        return False
 
 
 def _voice_models(run: "Run") -> tuple[str, ...]:

@@ -17,7 +17,8 @@ API = os.environ.get("SHADOW_URL", "http://127.0.0.1:8600")
 
 def call(method, path, body=None):
     request = urllib.request.Request(API + path, method=method, data=json.dumps(body).encode() if body else None,
-                                     headers={"Content-Type": "application/json"})
+                                     headers={"Content-Type": "application/json",
+                                             "X-Shadow-Token": os.environ.get("SHADOW_API_TOKEN", "")})
     with urllib.request.urlopen(request, timeout=60) as response:
         return json.load(response)
 

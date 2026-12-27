@@ -359,7 +359,9 @@ class MainWindow(QMainWindow):
 
         dialog = ToolDialog(self, norm, page)
         self._tool_dialogs[norm] = dialog
-        dialog.destroyed.connect(lambda _obj=None, k=norm: self._tool_dialogs.pop(k, None))
+        # A closed window is deleted later, after its replacement may already be listed under the same key.
+        dialog.destroyed.connect(lambda _obj=None, k=norm, d=dialog:
+                                 self._tool_dialogs.get(k) is d and self._tool_dialogs.pop(k))
         dialog.show()
         page.activate()
         return dialog

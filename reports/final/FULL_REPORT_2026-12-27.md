@@ -140,6 +140,30 @@ window.
 
 Both are cloud services. They received the film's dialogue text, audio and project code.
 
+## Testing the running application / ការសាកល្បងកម្មវិធីពិត
+
+Done on 2026-12-27 in the macOS window, clicking the real controls.
+
+| Step | Result |
+|---|---|
+| Start a 2-minute film from Movie Test | completed in 193 s, 4 lines, no automated warnings |
+| Pause, resume, job logs during that run | worked; pause takes effect when the current stage ends |
+| Run All Tests | 231 passed, shown in the live log |
+| Language switch, Logs drawer | worked after the fixes below |
+
+Result tabs, output list, model Verify and Export were clicked in an offscreen copy of the app,
+because the background control tool could not select table rows.
+
+Fixed from this testing: stale free-disk figure, typed values lost and windows left in the old
+language after switching, clipped "Auto-scroll" label, output list preselecting a subtitle
+instead of the video, passing test summary coloured as an error.
+
+**Not clicked with real actions:** Import Modern Movie and Browse (system file dialog), dataset
+import, evaluation, optimization and training buttons.
+
+បានសាកល្បងលើកម្មវិធីពិត៖ បញ្ចូលសំឡេងភាពយន្ត ២ នាទី ផ្អាក បន្ត កំណត់ហេតុ និងដំណើរការតេស្ត។
+បានកែបញ្ហា UI ដែលរកឃើញ។
+
 ## 8. Not done / អ្វីដែលមិនទាន់ធ្វើ
 
 **Needs the owner / ត្រូវការម្ចាស់គម្រោង**

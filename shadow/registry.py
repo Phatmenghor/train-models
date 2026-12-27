@@ -267,7 +267,7 @@ def preflight_models(model_ids: list[str], *, strict: bool = False) -> dict:
             missing.append(model_id)
             continue
         model_files = model["meta"].get("model_files") or {}
-        if isinstance(model_files, dict) and any(not (directory / rel).is_file() for rel in model_files.values()):
+        if isinstance(model_files, dict) and any(not isinstance(rel, str) or not (directory / rel).is_file() for rel in model_files.values()):
             missing.append(model_id)
     offline = config.is_offline()
     result = {"ok": not missing, "missing": missing, "offline": offline}

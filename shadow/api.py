@@ -78,6 +78,8 @@ def get_hardware():
 def get_usage():
     data = dict(hardware.from_worker("usage") or hardware.usage())
     data.setdefault("storage", hardware.storage_usage())
+    # The dashboard refreshes this endpoint; /hardware is read once, when the window opens.
+    data["disk_free_gb"] = round(shutil.disk_usage(config.DATA).free / 2**30, 1)
     return data
 
 

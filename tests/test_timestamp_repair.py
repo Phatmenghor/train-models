@@ -272,3 +272,40 @@ def test_free_disk_space_is_not_the_workers_startup_value(monkeypatch):
                                                               "ram_available_gb": 4, "cpu_cores": 4, "cpu_threads": 8,
                                                               "cuda": False, "mps": False, "apple_silicon": False})
     assert TestClient(app).get("/hardware").json()["hardware"]["disk_free_gb"] >= 0
+    assert TestClient(app).get("/usage").json()["disk_free_gb"] >= 0
+
+
+def test_typed_form_values_survive_a_page_rebuild(monkeypatch):
+    monkeypatch.setenv("QT_QPA_PLATFORM", "offscreen")
+    from PySide6.QtWidgets import QApplication, QCheckBox, QComboBox, QLineEdit, QVBoxLayout, QWidget
+
+    from desktop.app import _form_values, _restore_form
+
+    app = QApplication.instance() or QApplication([])
+
+    def page():
+        widget = QWidget()
+        layout = QVBoxLayout(widget)
+        combo = QComboBox()
+        combo.addItems(["full", "fast"])
+        for child in (QLineEdit(), QCheckBox(), combo):
+            layout.addWidget(child)
+        return widget
+
+    before, after = page(), page()
+    before.findChild(QLineEdit).setText("/tmp/movie.mp4")
+    before.findChild(QCheckBox).setChecked(True)
+    before.findChild(QComboBox).setCurrentIndex(1)
+    _restore_form(after, _form_values(before))
+    assert after.findChild(QLineEdit).text() == "/tmp/movie.mp4"
+    assert after.findChild(QCheckBox).isChecked() and after.findChild(QComboBox).currentIndex() == 1
+    assert app is not None
+
+
+def test_a_passing_test_summary_is_not_coloured_as_an_error():
+    from desktop.widgets import _LogHighlighter
+
+    for line in ("Tests finished: passed=231, failed=0, skipped=0", "231 passed, 0 failed"):
+        assert not _LogHighlighter._ERR.search(line)
+    for line in ("passed=1, failed=2", "job failed: boom", "10 failed", "RuntimeError: error"):
+        assert _LogHighlighter._ERR.search(line)

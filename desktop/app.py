@@ -11,10 +11,12 @@ from PySide6.QtGui import QKeySequence, QShortcut
 from PySide6.QtWidgets import (
     QApplication,
     QCheckBox,
+    QComboBox,
     QDialog,
     QFrame,
     QHBoxLayout,
     QLabel,
+    QLineEdit,
     QMainWindow,
     QMessageBox,
     QPushButton,
@@ -114,6 +116,36 @@ def _create_tool_page(app: "MainWindow", key: str) -> Page | None:
     if norm == "settings":
         return SettingsPage(app)
     return None
+
+
+_FORM_WIDGETS = (QLineEdit, QCheckBox, QComboBox)
+
+
+def _form_values(page: QWidget) -> list:
+    """What the person has typed or chosen on a page, in widget order, to survive a rebuild."""
+    values = []
+    for kind in _FORM_WIDGETS:
+        for widget in page.findChildren(kind):
+            if isinstance(widget, QLineEdit):
+                values.append(widget.text())
+            elif isinstance(widget, QCheckBox):
+                values.append(widget.isChecked())
+            else:
+                values.append(widget.currentIndex())
+    return values
+
+
+def _restore_form(page: QWidget, values: list) -> None:
+    widgets = [w for kind in _FORM_WIDGETS for w in page.findChildren(kind)]
+    if len(widgets) != len(values):
+        return
+    for widget, value in zip(widgets, values):
+        if isinstance(widget, QLineEdit):
+            widget.setText(value)
+        elif isinstance(widget, QCheckBox):
+            widget.setChecked(value)
+        elif 0 <= value < widget.count():
+            widget.setCurrentIndex(value)
 
 
 class ToolDialog(QDialog):
@@ -542,6 +574,7 @@ class MainWindow(QMainWindow):
         def _rebuild():
             open_keys = list(self._tool_dialogs.keys())
             if lang_changed:
+                typed = {k: _form_values(dlg.page) for k, dlg in self._tool_dialogs.items()}
                 for dlg in list(self._tool_dialogs.values()):
                     try:
                         dlg.close()
@@ -551,7 +584,9 @@ class MainWindow(QMainWindow):
                 self.build()
                 for k in open_keys:
                     if k != "settings":
-                        self.open_tool(k)
+                        dialog = self.open_tool(k)
+                        if dialog is not None:
+                            _restore_form(dialog.page, typed.get(k, []))
             else:
                 if self.dashboard is not None:
                     self.dashboard.refresh()

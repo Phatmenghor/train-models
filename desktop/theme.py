@@ -407,6 +407,7 @@ QComboBox QAbstractItemView::item:selected {
 
 QCheckBox {
     spacing: 8px;
+    padding-right: 8px;
     color: #d2d9e7;
     background: transparent;
 }

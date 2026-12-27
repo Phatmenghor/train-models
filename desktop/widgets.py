@@ -681,7 +681,8 @@ def save_file(app, path: str, open_after: bool = True) -> None:
 class _LogHighlighter(QSyntaxHighlighter):
     """Colorizes log lines by severity and dims leading timestamps."""
     _TS = re.compile(r"^\d{4}-\d{2}-\d{2}\s+\d{2}:\d{2}:\d{2}")
-    _ERR = re.compile(r"(?i)\b(error|exception|traceback|failed|critical)\b")
+    # "failed=0" and "0 failed" report success, so they are not coloured as errors.
+    _ERR = re.compile(r"(?i)\b(error|exception|traceback|critical|(?<!\b0 )failed(?![=:] ?0\b))\b")
     _WARN = re.compile(r"(?i)\b(warn|warning)\b")
 
     def __init__(self, document):
@@ -959,8 +960,10 @@ class JobTable(QWidget):
     def show_open_output(self) -> None:
         listing = QListWidget()
         listing.setObjectName("output_list")
-        listing.addItems(output_files(self.table.current()))
-        listing.setCurrentRow(0)
+        files = output_files(self.table.current())
+        listing.addItems(files)
+        # The finished video is what people come here for; subtitles and reports are listed around it.
+        listing.setCurrentRow(next((i for i, f in enumerate(files) if f.endswith((".mp4", ".mkv"))), 0))
         holder = QWidget()
         layout = QVBoxLayout(holder)
         layout.addWidget(listing)

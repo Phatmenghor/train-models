@@ -205,7 +205,7 @@ def fingerprint(run: "Run", stage: str) -> str:
         "separate": lambda: [run.models["audio"], _model_revision(run.models["audio"]), "quiet-under-speech-v1"],
         "transcribe": lambda: [run.models["asr"], _model_revision(run.models["asr"]), profile.beam_size,
                                profile.compute_type, params.get("subtitles"),
-                               params.get("use_embedded_subtitles", True), params.get("language"), "word-timestamps-v4"],
+                               params.get("use_embedded_subtitles", True), params.get("language"), "word-timestamps-v5"],
         "speakers": lambda: [run.models["speaker"], _model_revision(run.models["speaker"]),
                              params.get("num_speakers"), "pitch-gender-v1"],
         "translate": lambda: [run.models["translate"], _model_revision(run.models["translate"]), profile.beam_size,

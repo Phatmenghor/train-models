@@ -260,3 +260,15 @@ def test_overlapping_detection_windows_are_merged():
     from shadow.components.asr import merge_ranges
 
     assert merge_ranges([(50, 90), (0, 20), (25, 40), (80, 100)], 6) == [(0, 40), (50, 100)]
+
+
+def test_free_disk_space_is_not_the_workers_startup_value(monkeypatch):
+    from fastapi.testclient import TestClient
+
+    from shadow import hardware
+    from shadow.api import app
+
+    monkeypatch.setattr(hardware, "from_worker", lambda key: {"disk_free_gb": -1.0, "gpus": [], "ram_total_gb": 8,
+                                                              "ram_available_gb": 4, "cpu_cores": 4, "cpu_threads": 8,
+                                                              "cuda": False, "mps": False, "apple_silicon": False})
+    assert TestClient(app).get("/hardware").json()["hardware"]["disk_free_gb"] >= 0

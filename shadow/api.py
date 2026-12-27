@@ -6,6 +6,7 @@ import importlib
 import logging
 import os
 import re
+import shutil
 import time
 
 from fastapi import FastAPI, HTTPException, Request, UploadFile
@@ -66,6 +67,8 @@ def health():
 @app.get("/hardware")
 def get_hardware():
     info = hardware.from_worker("hardware") or hardware.detect()
+    # The worker reports its hardware once, at start-up; free space changes, so read it now.
+    info = {**info, "disk_free_gb": round(shutil.disk_usage(config.DATA).free / 2**30, 1)}
     return {"hardware": info, "recommended": hardware.recommend(info),
             "profiles": {name: profile.to_dict() for name, profile in config.PROFILES.items()},
             "storage": hardware.recent_storage(int(time.monotonic() // 60))}

@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import os
+import logging
 import sys
 import tempfile
 import time
@@ -749,6 +750,16 @@ def main(skip_startup: bool = False, argv: list[str] | None = None) -> int:
     guard = SingleInstanceGuard()
     if not guard.try_acquire():
         return 0
+
+    if not skip_startup and sys.platform == "darwin":
+        from desktop import native_ctrl
+
+        try:
+            if native_ctrl.preferred():
+                skip_startup, detail = native_ctrl.start()
+                logging.getLogger("shadow.desktop").info(detail)
+        except Exception:  # Docker startup below still works
+            logging.getLogger("shadow.desktop").exception("Native startup failed")
 
     if not skip_startup:
         startup = StartupWindow(auto_start=True)

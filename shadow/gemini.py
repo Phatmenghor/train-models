@@ -296,6 +296,11 @@ def translate(lines: list[dict], *, target: str = "km", style: str = "cinematic"
     long = [line for line in lines if line["id"] in done
             and checks.estimated_seconds(done[line["id"]]) > line["seconds"] * TOO_LONG]
     if long:
-        done |= ask(long, "Each draft takes longer to say than its seconds allow. Say the same thing shorter, "
-                    "keeping names, numbers, negations and the question.", done)
+        shorter = ask(long, "Each draft takes longer to say than its seconds allow. Say the same thing shorter, "
+                      "keeping names, numbers, negations and the question.", done)
+        for line in long:  # a rewrite wins only when it is really shorter and introduces no new fault
+            old, new = done[line["id"]], shorter.get(line["id"], "")
+            faults = lambda text: set(checks.check(line["zh"], text, line["seconds"])) - {"too_long_for_timing"}
+            if new and checks.estimated_seconds(new) < checks.estimated_seconds(old) and faults(new) <= faults(old):
+                done[line["id"]] = new
     return done

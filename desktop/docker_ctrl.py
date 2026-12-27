@@ -600,6 +600,14 @@ def compose_action(
         if profile == "gpu" or service == "worker-gpu":
             return {"ok": False, "returncode": 1, "output": "This Mac uses the Docker CPU profile."}
 
+    if platform.system() == "Darwin" and action in ("up", "restart") and profile == "cpu":
+        from desktop import native_ctrl  # choosing Docker takes the job database back from the native worker
+
+        try:
+            native_ctrl.hand_back_to_docker()
+        except RuntimeError as error:
+            return {"ok": False, "returncode": 1, "output": str(error)}
+
     base = ["docker", "compose", "-f", str(COMPOSE_FILE)]
     if project_setting("SHADOW_OFFLINE") == "1":
         base += ["-f", str(PROJECT_ROOT / "compose.offline.yaml")]

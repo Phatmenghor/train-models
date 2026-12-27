@@ -216,6 +216,8 @@ class MetricCard(QFrame):
         self.detail_label = QLabel("")
         self.detail_label.setObjectName(f"{self.objectName()}_detail")
         self.detail_label.setWordWrap(True)
+        self.detail_label.setMinimumHeight(32)  # two lines, or a wrapped detail draws over itself
+        self.detail_label.setAlignment(Qt.AlignTop)
         self.detail_label.setStyleSheet(
             f"color: {COLORS['text_muted']}; font-size: 12px; background: transparent;"
         )

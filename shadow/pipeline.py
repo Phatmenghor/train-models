@@ -198,7 +198,7 @@ def _required_models(run: "Run", order: tuple[str, ...]) -> list[str]:
         upstream_invalidated = True
 
         key = stage_model_keys.get(stage_name)
-        if not key or (stage_name == "translate" and not _may_use_local(run.params)):
+        if not key or (stage_name == "translate" and _translator(run.params) == "gemini"):  # a fallback loads only if used
             continue
         if stage_name == "transcribe" and run.params.get("subtitles"):
             continue
@@ -584,7 +584,7 @@ def _translate_with_gemini(run: Run, segments: list[dict], pending: list[dict], 
             segment["translation_flags"] = checks.check(segment["zh"], segment["km"],
                                                         _dialogue_slot(segments, positions[segment["id"]]))
             segment["translated_by"], segment["provider"] = model, "gemini"
-            if segment["id"] in emotions:
+            if segment["id"] in emotions and not segment.get("emotion_manual"):
                 segment["emotion"] = emotions[segment["id"]]
             segment.pop("audio", None)
         run.save_segments(segments)
@@ -1214,6 +1214,9 @@ def movie(context: jobs.JobContext, params: dict) -> dict:
                     segment.pop("km", None)
                 segment.pop("audio", None)
             run.save_segments(segments)
+            # Recorded now: a translation that pauses half way must keep its finished batches on resume.
+            fingerprints[name] = digest
+            write_json(run.path("state.json"), run.state)
         context.check()
         context.progress(position / len(order), name, f"Running {name}")
         started = time.perf_counter()

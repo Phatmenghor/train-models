@@ -178,6 +178,21 @@ def test_a_blocked_job_is_paused_with_its_reason_and_can_resume(data, monkeypatc
     assert jobs.resume(job["id"])["status"] == "queued"
 
 
+def test_a_shorter_rewrite_is_taken_only_when_it_is_shorter(data, monkeypatch):
+    replies = {"Translate": "ខ្មែរ" * 20, "Review": "ខ្មែរ" * 20, "Each draft": "ខ្មែរ" * 30}
+
+    def generate(model, instruction, prompt, schema):
+        task = json.loads(prompt)["task"]
+        return [{"id": 1, "text": next(v for k, v in replies.items() if task.startswith(k)), "emotion": "sad"}]
+
+    monkeypatch.setattr(gemini, "generate", generate)
+    lines = [{"id": 1, "zh": "你好", "speaker": "A", "seconds": 1}]
+    emotions = {}
+    assert gemini.translate(lines, model="m1", emotions=emotions)[1] == "ខ្មែរ" * 20 and emotions == {1: "sad"}
+    replies["Each draft"] = "ខ្មែរ" * 3
+    assert gemini.translate(lines, model="m2")[1] == "ខ្មែរ" * 3
+
+
 def test_account_routes_never_return_the_key(data):
     from fastapi.testclient import TestClient
 

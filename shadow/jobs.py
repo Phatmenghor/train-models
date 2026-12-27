@@ -183,7 +183,7 @@ def pause(job_id: str) -> dict:
 
 def resume(job_id: str) -> dict:
     # Attempts count crashes of one run; a pause the user asked for must not use them up.
-    return transition(job_id, QUEUED, error=None, attempts=0)
+    return transition(job_id, QUEUED, error=None, message="", attempts=0)
 
 
 def retry(job_id: str, params: dict | None = None) -> dict:
@@ -277,6 +277,8 @@ def run_job(job_id: str) -> dict:
     except JobBlocked as error:
         reason = redact(str(error))
         context.log(reason, "error")
+        if get(job_id)["status"] == CANCELLING:  # cancelled while the request was failing
+            return transition(job_id, CANCELLED, finished_at=time.time())
         if get(job_id)["status"] == RUNNING:
             transition(job_id, PAUSING)
         return transition(job_id, PAUSED, error=reason, message=reason)

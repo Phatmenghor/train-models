@@ -17,7 +17,7 @@ from shadow import config, hardware, jobs, registry
 
 log = logging.getLogger("shadow.api")
 MAX_UPLOAD = int(os.environ.get("SHADOW_MAX_UPLOAD_GB", "20")) * 2**30
-ROUTER_MODULES = ("shadow.pipeline_api", "shadow.datasets.api", "shadow.training.api",
+ROUTER_MODULES = ("shadow.pipeline_api", "shadow.gemini_api", "shadow.datasets.api", "shadow.training.api",
                   "shadow.optimize.api", "shadow.evaluation.api")
 
 config.ensure_dirs()

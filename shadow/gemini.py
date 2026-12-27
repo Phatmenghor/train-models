@@ -25,6 +25,7 @@ MODEL_PATTERNS = (r"gemini-(\d+(?:\.\d+)?)-flash", r"gemini-(\d+(?:\.\d+)?)-flas
 BATCH_LINES = 40
 TIMEOUT_SECONDS = 180
 _LOCK = threading.Lock()
+_KEY = re.compile(r"[A-Za-z0-9_.\-]{20,200}")
 
 
 class GeminiError(RuntimeError):
@@ -77,7 +78,7 @@ def accounts() -> list[dict]:
 
 def add(name: str, key: str, priority: int = 1, concurrency: int = 2) -> dict:
     key = key.strip()
-    if not re.fullmatch(r"[A-Za-z0-9_.\-]{20,200}", key):
+    if not _KEY.fullmatch(key):
         raise ValueError("That does not look like a Gemini API key")
     with _LOCK:
         stored = _load()
@@ -93,6 +94,8 @@ def add(name: str, key: str, priority: int = 1, concurrency: int = 2) -> dict:
 def update(account_id: str, **changes) -> dict:
     """Rename, enable, disable, re-prioritise, or reconnect with a new key."""
     allowed = {"name", "enabled", "priority", "concurrency", "key"}
+    if "key" in changes and not _KEY.fullmatch(changes["key"]):
+        raise ValueError("That does not look like a Gemini API key")
     if set(changes) - allowed:
         raise ValueError(f"Cannot change {sorted(set(changes) - allowed)}")
     with _LOCK:

@@ -117,3 +117,51 @@ def test_newest_plain_model_is_chosen(monkeypatch):
     assert gemini.choose_model(offered[:1]) == "gemini-3.5-flash-lite"
     with pytest.raises(gemini.GeminiError):
         gemini.choose_model(["embedding-001"])
+
+
+def test_pipeline_uses_gemini_and_leaves_missing_lines_to_the_local_translator(data, monkeypatch):
+    from types import SimpleNamespace
+
+    from shadow import pipeline as p
+
+    gemini.add("one", FIRST)
+    context = SimpleNamespace(directory=data, check=lambda: None, progress=lambda *a: None, log=lambda *a: None)
+    run = p.Run(context, {"input": "inputs/film.mp4"})
+    run.save_segments([{"id": 1, "start": 0, "end": 2, "zh": "你好"}, {"id": 2, "start": 3, "end": 5, "zh": "走吧"}])
+    monkeypatch.setattr(gemini, "models", lambda: ["gemini-3.8-flash"])
+    monkeypatch.setattr(gemini, "translate", lambda lines, **options: {1: "សួស្តី"})
+    asked = []
+
+    class Local:
+        supports_context = False
+
+        def translate(self, texts, **options):
+            asked.extend(texts)
+            return ["តោះ ទៅ" for _ in texts]
+
+    run.component = lambda kind: __import__("contextlib").nullcontext(Local())
+    assert p.translate(run)["translated"] == 2
+    first, second = run.segments()
+    assert (first["km"], first["translated_by"]) == ("សួស្តី", "gemini-3.8-flash")
+    assert asked == ["走吧"] and "translated_by" not in second
+
+    run.params = {**run.params, "translator": "gemini"}
+    run.save_segments([{"id": 1, "start": 0, "end": 2, "zh": "你好"}, {"id": 2, "start": 3, "end": 5, "zh": "走吧"}])
+    with pytest.raises(RuntimeError, match="retry the job"):
+        p.translate(run)
+    assert run.segments()[0]["km"] == "សួស្តី"  # finished lines survive for the retry
+
+
+def test_account_routes_never_return_the_key(data):
+    from fastapi.testclient import TestClient
+
+    from shadow.api import app
+
+    with TestClient(app) as client:
+        made = client.post("/gemini/accounts", json={"name": "Mine", "key": FIRST})
+        assert made.status_code == 200 and FIRST not in made.text
+        for reply in (client.get("/gemini/accounts"), client.post("/gemini/accounts", json={"key": FIRST}),
+                      client.post("/gemini/accounts", json={"key": "short key"}),
+                      client.patch(f"/gemini/accounts/{made.json()['id']}", json={"key": "no good"})):
+            assert FIRST not in reply.text and "no good" not in reply.text and "short key" not in reply.text
+        assert client.delete(f"/gemini/accounts/{made.json()['id']}").status_code == 200

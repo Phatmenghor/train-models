@@ -205,6 +205,20 @@ models:
     format: PyTorch
     license_note: On-demand teacher (about 5.5 GB). Non-commercial; students inherit the restriction.
 
+  tts-khm-voxpocket:
+    roles: [pretrained]
+    component: voice
+    adapter: voxcpm
+    source: huggingface
+    repo: muyleanging/VoxPocket-TTS-Khmer
+    revision: b53d571bcb01f36727eaad0c5cf257cce746a55d
+    files: ["README.md", "config.json", "special_tokens_map.json", "tokenizer.json", "tokenizer_config.json",
+            "audiovae.pth", "model.safetensors"]
+    license: Apache-2.0
+    commercial_use: true
+    languages: [km, en]
+    parameters: 890000000
+    format: PyTorch
   tts-khm-female-vits:
     roles: [pretrained, production_candidate]
     component: voice

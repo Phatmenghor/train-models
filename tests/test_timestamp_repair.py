@@ -244,3 +244,19 @@ def test_unfinished_tasks_are_listed_with_next_step_and_history(tmp_path):
     assert workflow.open_items(normalised)[0]["no"] == "07.2"
     step["status"] = "completed"
     assert "blocked -> completed" in workflow.record_status_changes(snapshot, tmp_path)[-1]
+
+
+def test_pause_and_resume_do_not_use_up_crash_attempts():
+    from shadow import db, jobs
+
+    job = jobs.create("movie", {"input": "inputs/film.mp4"})["id"]
+    jobs.pause(job)
+    with db.session() as connection:
+        connection.execute("UPDATE jobs SET attempts=? WHERE id=?", (jobs.MAX_ATTEMPTS, job))
+    assert jobs.resume(job)["attempts"] == 0
+
+
+def test_overlapping_detection_windows_are_merged():
+    from shadow.components.asr import merge_ranges
+
+    assert merge_ranges([(50, 90), (0, 20), (25, 40), (80, 100)], 6) == [(0, 40), (50, 100)]

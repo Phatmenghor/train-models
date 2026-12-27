@@ -31,6 +31,32 @@ def speech_regions(audio: np.ndarray, offset: float) -> list[tuple[float, float]
             for r in get_speech_timestamps(audio, options)]
 
 
+def quiet_speech_regions(audio: np.ndarray, window: float = 20.0, step: float = 15.0) -> list[tuple[int, int]]:
+    """Speech found by voice detection run over short windows, as merged (start, end) sample ranges.
+
+    Over a whole film the detector's running state can miss quiet or overlapping dialogue that it finds
+    when the same passage is examined on its own.
+    """
+    from faster_whisper.vad import VadOptions, get_speech_timestamps
+
+    options = VadOptions(min_silence_duration_ms=400)
+    found = []
+    for begin in range(0, len(audio), int(step * RATE)):
+        piece = audio[begin:begin + int(window * RATE)]
+        found += [(begin + r["start"], begin + r["end"]) for r in get_speech_timestamps(piece, options)]
+    return merge_ranges(found, int(0.4 * RATE))
+
+
+def merge_ranges(ranges: list[tuple[int, int]], gap: int) -> list[tuple[int, int]]:
+    merged: list[tuple[int, int]] = []
+    for start, end in sorted(ranges):
+        if merged and start - merged[-1][1] <= gap:
+            merged[-1] = (merged[-1][0], max(merged[-1][1], end))
+        else:
+            merged.append((start, end))
+    return merged
+
+
 def _speech_share(start: float, end: float, speech: list[tuple[float, float]]) -> float:
     covered = sum(max(0.0, min(end, b) - max(start, a)) for a, b in speech)
     return covered / max(end - start, 0.001)
@@ -223,15 +249,13 @@ class WhisperASR(Component):
 
     def _missed_speech(self, audio: np.ndarray, offset: float, beam_size: int, found: list[dict],
                        language: str = "zh") -> list[dict]:
-        """VAD regions of a second or more that no segment covers get one more attempt."""
-        from faster_whisper.vad import VadOptions, get_speech_timestamps
-
-        recovered = []
-        for region in get_speech_timestamps(audio, VadOptions(min_silence_duration_ms=400)):
-            start, end = offset + region["start"] / RATE, offset + region["end"] / RATE
+        """Speech of a second or more that no segment covers gets one more attempt."""
+        recovered: list[dict] = []
+        for first, last in quiet_speech_regions(audio):
+            start, end = offset + first / RATE, offset + last / RATE
             covered = sum(max(0.0, min(end, s["end"]) - max(start, s["start"])) for s in found)
             if end - start >= 1.0 and covered < 0.25 * (end - start):
-                piece = audio[region["start"]:region["end"]]
+                piece = audio[first:last]
                 for segment in self._decode(piece, start, beam_size, language=language,
                                             vad_filter=False, initial_prompt=None):
                     segment = move_displaced_words(segment, speech_regions(piece, start))

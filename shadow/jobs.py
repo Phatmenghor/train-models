@@ -178,7 +178,8 @@ def pause(job_id: str) -> dict:
 
 
 def resume(job_id: str) -> dict:
-    return transition(job_id, QUEUED, error=None)
+    # Attempts count crashes of one run; a pause the user asked for must not use them up.
+    return transition(job_id, QUEUED, error=None, attempts=0)
 
 
 def retry(job_id: str, params: dict | None = None) -> dict:
@@ -187,7 +188,7 @@ def retry(job_id: str, params: dict | None = None) -> dict:
     if job["status"] not in (FAILED, CANCELLED, COMPLETED):
         raise ValueError(f"Job {job_id} is {job['status']}; only finished jobs can be retried")
     merged = {**{k: v for k, v in job["params"].items() if k not in ONE_SHOT}, **(params or {})}
-    return transition(job_id, QUEUED, params=json.dumps(merged), error=None, finished_at=None, progress=0, stage="", message="Queued for retry")
+    return transition(job_id, QUEUED, params=json.dumps(merged), error=None, attempts=0, finished_at=None, progress=0, stage="", message="Queued for retry")
 
 
 def add_log(job_id: str, message: str, level: str = "info") -> None:

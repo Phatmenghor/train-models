@@ -1,6 +1,6 @@
 # Checkpoint (read first; keep under 40 lines, overwrite, do not append)
 
-**Saved:** 2026-12-27 18:35 · branch `main`
+**Saved:** 2026-12-27 18:50 · branch `main`
 
 ## User priorities (latest)
 Shadow AI Studio only (never change the old Shadow Translator). Gemini (official API keys the user pastes into
@@ -23,6 +23,8 @@ verification. Downloads of open models approved; keep 15 GB free; never accept g
 
 ## Next
 1. Distinct, stable character voices; finish duration control; separation comparison (Demucs, RoFormer).
-2. UI: Tools menu pages (needs full-screen control), duplicate subtitle in player, Movie window overflows.
+2. UI: all 13 Tools pages open (user allowed full control once). Fixed: open windows never auto-refreshed;
+   untranslated line in Khmer mode. Left: duplicate subtitle in player, Movie window overflows, voice result has
+   no play button. NLLB test line was wrong (scarf -> shirt, question half dropped).
 3. Rebuild Docker, run Docker tests; 2/5/15/30 min and full films through UI; fault injection; cleanup.
 4. Needs the user: Gemini key in Tools -> Gemini; authorized modern Mandarin film; native Khmer listener.

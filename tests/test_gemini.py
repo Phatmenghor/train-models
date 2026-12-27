@@ -71,7 +71,7 @@ def test_all_accounts_limited_reports_when_to_resume(monkeypatch):
     assert 25 < caught.value.retry_after <= 30 and FIRST not in str(caught.value)
 
 
-def test_rejected_key_is_set_aside_and_outage_is_retried(monkeypatch):
+def test_rejected_key_is_set_aside_and_an_outage_is_not_retried(monkeypatch):
     gemini.add("one", FIRST, priority=1)
     gemini.add("two", SECOND, priority=2)
     outages = [fail(503)]
@@ -84,8 +84,10 @@ def test_rejected_key_is_set_aside_and_outage_is_retried(monkeypatch):
         return {"ok": True}
 
     monkeypatch.setattr(gemini, "_http", http)
-    assert gemini.call("models")["ok"]
+    with pytest.raises(gemini.Unavailable, match="503"):
+        gemini.call("models")  # one attempt per account: no repeating a request on its own
     assert [a["state"] for a in gemini.accounts()] == ["bad_key", "available"]
+    assert gemini.call("models")["ok"]
 
 
 def test_translation_asks_again_for_missing_lines_reviews_and_caches(monkeypatch):
@@ -104,7 +106,7 @@ def test_translation_asks_again_for_missing_lines_reviews_and_caches(monkeypatch
     lines = [{"id": 1, "zh": "你好", "speaker": "A", "seconds": 1.5}, {"id": 2, "zh": "走吧", "speaker": "B", "seconds": 1}]
     result = gemini.translate(lines, model="gemini-test")
     assert result == {1: "ខ្មែរ 1", 2: "ខ្មែរ 2"}
-    assert len(prompts) == 3 and prompts[1].startswith("These lines were left out") and prompts[2].startswith("Review")
+    assert len(prompts) == 2 and prompts[1].startswith("These lines were left out")
     calls = len(prompts)
     gemini.translate(lines, model="gemini-test")
     assert len(prompts) == calls + 1  # only the incomplete first answer was not cached
@@ -178,19 +180,27 @@ def test_a_blocked_job_is_paused_with_its_reason_and_can_resume(data, monkeypatc
     assert jobs.resume(job["id"])["status"] == "queued"
 
 
-def test_a_shorter_rewrite_is_taken_only_when_it_is_shorter(data, monkeypatch):
-    replies = {"Translate": "ខ្មែរ" * 20, "Review": "ខ្មែរ" * 20, "Each draft": "ខ្មែរ" * 30}
+def test_a_busy_model_hands_over_to_the_next_and_the_line_records_it(data, monkeypatch):
+    from types import SimpleNamespace
 
-    def generate(model, instruction, prompt, schema):
-        task = json.loads(prompt)["task"]
-        return [{"id": 1, "text": next(v for k, v in replies.items() if task.startswith(k)), "emotion": "sad"}]
+    from shadow import pipeline as p
 
-    monkeypatch.setattr(gemini, "generate", generate)
-    lines = [{"id": 1, "zh": "你好", "speaker": "A", "seconds": 1}]
-    emotions = {}
-    assert gemini.translate(lines, model="m1", emotions=emotions)[1] == "ខ្មែរ" * 20 and emotions == {1: "sad"}
-    replies["Each draft"] = "ខ្មែរ" * 3
-    assert gemini.translate(lines, model="m2")[1] == "ខ្មែរ" * 3
+    gemini.add("one", FIRST)
+    logged = []
+    context = SimpleNamespace(directory=data, check=lambda: None, progress=lambda *a: None,
+                              log=lambda message, *a: logged.append(message))
+    run = p.Run(context, {"input": "inputs/film.mp4"})
+    run.save_segments([{"id": 1, "start": 0, "end": 2, "zh": "你好"}])
+    monkeypatch.setattr(gemini, "models", lambda: ["gemini-3.8-flash", "gemini-3.5-flash", "gemini-3.5-flash-lite"])
+
+    def translate(lines, model, **options):
+        if model == "gemini-3.8-flash":
+            raise gemini.Unavailable("Gemini is unavailable: Gemini error HTTP 503", 0.0)
+        return {1: "សួស្តី"}
+
+    monkeypatch.setattr(gemini, "translate", translate)
+    p.translate(run)
+    assert run.segments()[0]["translated_by"] == "gemini-3.5-flash" and "Trying gemini-3.5-flash" in logged[0]
 
 
 def test_account_routes_never_return_the_key(data):

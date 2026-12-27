@@ -517,7 +517,9 @@ def _dialogue_slot(segments: list[dict], index: int) -> float:
 
 
 # A rate limit this short is waited out; a longer one hands the rest to the local translator or stops the job.
+GEMINI_MAX_WAITS = 1  # one rate-limit wait, then the job pauses rather than asking again and again
 GEMINI_MAX_WAIT = 180.0
+GEMINI_MAX_SWITCHES = 2  # other models to try when one is busy
 
 
 def _translator(params: dict) -> str:
@@ -541,7 +543,7 @@ def _translate_with_gemini(run: Run, segments: list[dict], pending: list[dict], 
                            "The separated audio and the transcript are kept.")
     profiles = read_json(run.path("speakers.json"), {})
     name = lambda s: profiles.get(s.get("speaker", "S1"), {}).get("name") or s.get("speaker", "S1")
-    left, model, emotions = [], None, {}
+    left, candidates, emotions, waits, switched = [], [], {}, 0, 0
     for offset in range(0, len(pending), gemini.BATCH_LINES):
         batch = pending[offset:offset + gemini.BATCH_LINES]
         first = positions[batch[0]["id"]]
@@ -553,29 +555,32 @@ def _translate_with_gemini(run: Run, segments: list[dict], pending: list[dict], 
         while True:
             run.context.check()
             try:
-                model = model or gemini.choose_model(gemini.models())
-                done = gemini.translate(lines, model=model, style=run.params.get("style") or "cinematic",
+                candidates = candidates or gemini.ranked_models(gemini.models())
+                done = gemini.translate(lines, model=candidates[0], style=run.params.get("style") or "cinematic",
                                         glossary=run.params.get("glossary"),
                                         characters=run.params.get("characters"), context=earlier, emotions=emotions)
+                waits = 0
                 break
-            except gemini.Unavailable as error:
-                if error.retry_after is not None and error.retry_after <= GEMINI_MAX_WAIT:
-                    run.context.log(f"{error}; waiting {error.retry_after:.0f} s", "warning")
-                    until = time.monotonic() + error.retry_after + 1
+            except gemini.GeminiError as error:
+                # retry_after > 0 is a rate limit; 0 means the model is busy or did not answer in time.
+                retry_after = getattr(error, "retry_after", None)
+                if retry_after and retry_after <= GEMINI_MAX_WAIT and waits < GEMINI_MAX_WAITS:
+                    waits += 1
+                    run.context.log(f"{error}; waiting {retry_after:.0f} s", "warning")
+                    until = time.monotonic() + retry_after + 1
                     while time.monotonic() < until:
                         run.context.check()
                         time.sleep(1)
+                    continue
+                if (retry_after == 0 or "HTTP 404" in str(error)) and len(candidates) > 1 and switched < GEMINI_MAX_SWITCHES:
+                    switched += 1
+                    run.context.log(f"{candidates[0]}: {error}. Trying {candidates[1]}.", "warning")
+                    candidates = candidates[1:]
                     continue
                 if required:
                     raise jobs.JobBlocked(f"{error}. Finished lines are kept; resume the job to continue.") from None
                 run.context.log(f"{error}. The local translator will do the remaining lines.", "warning")
                 return left + pending[offset:]
-            except gemini.GeminiError as error:
-                if required:
-                    raise jobs.JobBlocked(f"{error}. Finished lines are kept; resume the job to continue.") from None
-                run.context.log(f"{error}. The local translator will do these lines.", "warning")
-                done = {}
-                break
         for segment in batch:
             if segment["id"] not in done:
                 left.append(segment)
@@ -583,7 +588,7 @@ def _translate_with_gemini(run: Run, segments: list[dict], pending: list[dict], 
             segment["km"] = khmer.normalize(done[segment["id"]])
             segment["translation_flags"] = checks.check(segment["zh"], segment["km"],
                                                         _dialogue_slot(segments, positions[segment["id"]]))
-            segment["translated_by"], segment["provider"] = model, "gemini"
+            segment["translated_by"], segment["provider"] = candidates[0], "gemini"
             if segment["id"] in emotions and not segment.get("emotion_manual"):
                 segment["emotion"] = emotions[segment["id"]]
             segment.pop("audio", None)

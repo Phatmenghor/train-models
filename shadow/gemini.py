@@ -18,13 +18,12 @@ import urllib.request
 from pathlib import Path
 
 from shadow import config
-from shadow.evaluation import translation_checks as checks
 
 BASE_URL = "https://generativelanguage.googleapis.com/v1beta"
 # The newest stable Flash model the key offers, else Flash-Lite; SHADOW_GEMINI_MODEL overrides.
 MODEL_PATTERNS = (r"gemini-(\d+(?:\.\d+)?)-flash", r"gemini-(\d+(?:\.\d+)?)-flash-lite")
-BATCH_LINES = 40
-TIMEOUT_SECONDS = 180
+BATCH_LINES = 150  # a whole short film goes in one request
+TIMEOUT_SECONDS = 600  # one long wait rather than repeated requests
 _LOCK = threading.Lock()
 _KEY = re.compile(r"[A-Za-z0-9_.\-]{20,200}")
 
@@ -169,29 +168,27 @@ def call(path: str, body: dict | None = None, *, account_id: str | None = None) 
                    key=lambda a: (a["priority"], a["requests"]))
     problem = "every account is waiting out a rate limit"
     for account in ready:
-        for attempt in range(3):
-            try:
-                reply = _http(account["key"], path, body)
-            except urllib.error.HTTPError as error:
-                if error.code == 429:
-                    _record(account["id"], failed=True, cooldown=_retry_delay(error))
-                    problem = "rate limit reached"
-                    break
-                if error.code in (401, 403):
-                    _record(account["id"], failed=True, bad_key=True)
-                    problem = "a key was rejected"
-                    break
-                if error.code < 500:
-                    _record(account["id"], failed=True)
-                    raise GeminiError(f"Gemini refused the request (HTTP {error.code})") from None
-                problem = f"Gemini error HTTP {error.code}"
-            except (urllib.error.URLError, TimeoutError, OSError):
-                problem = "no connection to Gemini"
-            else:
-                _record(account["id"], tokens=reply.get("usageMetadata", {}).get("totalTokenCount", 0))
-                return reply
+        try:
+            reply = _http(account["key"], path, body)
+        except urllib.error.HTTPError as error:
+            if error.code == 429:
+                _record(account["id"], failed=True, cooldown=_retry_delay(error))
+                problem = "rate limit reached"
+                continue
+            if error.code in (401, 403):
+                _record(account["id"], failed=True, bad_key=True)
+                problem = "a key was rejected"
+                continue
             _record(account["id"], failed=True)
-            time.sleep(2 ** attempt)
+            if error.code < 500:
+                raise GeminiError(f"Gemini refused the request (HTTP {error.code})") from None
+            problem = f"Gemini error HTTP {error.code}"
+        except (urllib.error.URLError, TimeoutError, OSError):
+            _record(account["id"], failed=True)
+            problem = "no answer from Gemini"
+        else:
+            _record(account["id"], tokens=reply.get("usageMetadata", {}).get("totalTokenCount", 0))
+            return reply
     waits = [a.get("cooldown_until", 0) - time.time() for a in _load() if a["enabled"] and not a.get("bad_key")]
     raise Unavailable(f"Gemini is unavailable: {problem}", max(0.0, min(waits)) if waits else None)
 
@@ -202,15 +199,20 @@ def models(account_id: str | None = None) -> list[str]:
                   if "generateContent" in m.get("supportedGenerationMethods", []))
 
 
-def choose_model(available: list[str]) -> str:
+def ranked_models(available: list[str]) -> list[str]:
+    """The models to try, best first: newest Flash, then newest Flash-Lite. A busy model hands over to the next."""
     wanted = os.environ.get("SHADOW_GEMINI_MODEL")
-    if wanted:
-        return wanted
+    ranked = [wanted] if wanted else []
     for pattern in MODEL_PATTERNS:
         matches = [(float(found[1]), name) for name in available if (found := re.fullmatch(pattern, name))]
-        if matches:
-            return max(matches)[1]
-    raise GeminiError("These accounts offer no suitable Gemini model")
+        ranked += [name for _, name in sorted(matches, reverse=True) if name != wanted]
+    if not ranked:
+        raise GeminiError("These accounts offer no suitable Gemini model")
+    return ranked
+
+
+def choose_model(available: list[str]) -> str:
+    return ranked_models(available)[0]
 
 
 def generate(model: str, instruction: str, prompt: str, schema: dict) -> object:
@@ -230,8 +232,6 @@ STYLES = {"cinematic": "professional movie dubbing", "modern": "modern everyday 
           "historical": "historical Chinese drama", "romance": "romantic drama", "family": "family drama",
           "comedy": "comedy", "action": "action film", "formal": "respectful, formal speech"}
 EMOTIONS = ("neutral", "calm", "happy", "sad", "angry", "excited", "surprised", "serious", "whisper")
-# A draft whose estimated speaking time passes its budget by more than this is sent back to be shortened.
-TOO_LONG = 1.15
 _SCHEMA = {"type": "ARRAY", "items": {"type": "OBJECT", "required": ["id", "text", "emotion"],
                                       "properties": {"id": {"type": "INTEGER"}, "text": {"type": "STRING"},
                                                      "emotion": {"type": "STRING", "enum": list(EMOTIONS)}}}}
@@ -244,7 +244,9 @@ def instruction(target: str, style: str) -> str:
             "Use the same name for a character and the same terms everywhere. Each line has a time budget in "
             "seconds: when a natural line would not fit, say it shorter without losing essential meaning. "
             "Work out from the whole scene who is speaking to whom and how they are related. For each line also give "
-            "the emotion the actor should perform. Add nothing. Return one item per requested id and no others.")
+            "the emotion the actor should perform. Before answering, check every line against its Mandarin and its "
+            "seconds, and correct wrong, missing, repeated or too long wording. Add nothing. Return one item per "
+            "requested id and no others.")
     if target == "km":
         text += (" Choose pronouns and politeness from how the speakers are related in the story, not from "
                  "their sex alone. Drop an obvious subject, avoid stiff written forms, and use particles only "
@@ -254,7 +256,7 @@ def instruction(target: str, style: str) -> str:
 
 def translate(lines: list[dict], *, target: str = "km", style: str = "cinematic",
               glossary: dict[str, str] | None = None, characters: str | None = None,
-              context: list[dict] | None = None, review: bool = True, model: str | None = None,
+              context: list[dict] | None = None, model: str | None = None,
               emotions: dict[int, str] | None = None) -> dict[int, str]:
     """{id: translation} for lines of {id, zh, speaker, seconds}. Lines Gemini leaves out are asked once more.
     `emotions`, when given, is filled with {id: emotion}.
@@ -266,9 +268,8 @@ def translate(lines: list[dict], *, target: str = "km", style: str = "cinematic"
               "characters": characters, "earlier_dialogue": context or []}
     cache = config.DATA / "cache" / "gemini"
 
-    def ask(wanted: list[dict], task: str, drafts: dict[int, str] | None = None) -> dict[int, str]:
-        payload = {**header, "task": task,
-                   "lines": [{**line, **({"draft": drafts[line["id"]]} if drafts else {})} for line in wanted]}
+    def ask(wanted: list[dict], task: str) -> dict[int, str]:
+        payload = {**header, "task": task, "lines": wanted}
         prompt = json.dumps(payload, ensure_ascii=False, sort_keys=True)
         digest = hashlib.sha256(f"{model}\n{instruction(target, style)}\n{prompt}".encode()).hexdigest()
         stored = cache / f"{digest}.json"
@@ -289,18 +290,4 @@ def translate(lines: list[dict], *, target: str = "km", style: str = "cinematic"
     missing = [line for line in lines if line["id"] not in done]
     if missing:
         done |= ask(missing, "These lines were left out. Translate every one.")
-    if review and done:
-        checked = [line for line in lines if line["id"] in done]
-        done |= ask(checked, "Review each draft against its Mandarin line and the scene. Correct wrong, missing, "
-                    "repeated, unnatural or too long wording and wrong pronouns; return a good draft unchanged.", done)
-    long = [line for line in lines if line["id"] in done
-            and checks.estimated_seconds(done[line["id"]]) > line["seconds"] * TOO_LONG]
-    if long:
-        shorter = ask(long, "Each draft takes longer to say than its seconds allow. Say the same thing shorter, "
-                      "keeping names, numbers, negations and the question.", done)
-        for line in long:  # a rewrite wins only when it is really shorter and introduces no new fault
-            old, new = done[line["id"]], shorter.get(line["id"], "")
-            faults = lambda text: set(checks.check(line["zh"], text, line["seconds"])) - {"too_long_for_timing"}
-            if new and checks.estimated_seconds(new) < checks.estimated_seconds(old) and faults(new) <= faults(old):
-                done[line["id"]] = new
     return done

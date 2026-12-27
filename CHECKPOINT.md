@@ -1,10 +1,12 @@
 # Checkpoint (read first; keep under 40 lines, overwrite, do not append)
 
-**Saved:** 2026-12-27 13:48 (+07) · branch `main` · `~/Freelance/train-models`
+**Saved:** 2026-12-27 14:06 (+07) · branch `main` · `~/Freelance/train-models`
 
 ## Last completed
 30 s film row clean. 5 min row: 4 AI-shortening rounds done, 1 overrun, 1 late, 1 sped-up line remain.
 Voice data imported; translation training test done; checkpoint and status script added.
+
+Host tests 14:05: 233 passed (Docker test waits until no job runs).
 
 ## Next, in order
 1. Let 15 min `cb2d4894e532` finish its rounds; read the log (below). Do not restart it.
@@ -14,12 +16,9 @@ Voice data imported; translation training test done; checkpoint and status scrip
    flagged), update this file and HISTORY.md, commit, push. Never commit data/.
 
 ## Running now (run `python3 scripts/agent/status.py` before acting)
-- `scripts/agent/ai_shorten_app_job.py` (started by the old session, may die with it). Its log:
-  `/private/tmp/claude-501/s/108673738060/scratchpad/shorten.log`
-- `scripts/agent/keep_shortening.py` (detached, survives the session): waits for the script above and
-  reruns it only if it ended without a `FINAL` line. Logs: `data/macos-preview/logs/shorten/`
-  (`keep.log`, `first_run.log`). If both are gone and the 15 min job still has warnings:
-  `python3 scripts/agent/ai_shorten_app_job.py data/macos-preview/logs/shorten cb2d4894e532`
+- 13:58: the old run died; `keep_shortening.py` (pid 1190) restarted `ai_shorten_app_job.py` (pid 19476)
+  for 30 s, 5 min, 15 min. Do not start another. Logs: `data/macos-preview/logs/shorten/`.
+  When both are gone and the 15 min job still has warnings, it has had its rounds: record them.
 - Job status: `curl -s http://127.0.0.1:8600/jobs/cb2d4894e532` · film outputs:
   `data/macos-preview/outputs/<folder ending in the job id>/`
 - Docker `api` and `worker` (current code) and the desktop app: reuse them.

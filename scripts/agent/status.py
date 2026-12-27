@@ -64,7 +64,7 @@ def status():
                              "{{.Names}}={{.Status}}").replace("\n", "; ") or "none running")
     print("images:", run("docker", "images", "shadow-ai-studio", "--format", "{{.Tag}}").replace("\n", ", ") or "none")
     print("desktop app pid:", run("pgrep", "-f", "desktop.launcher").replace("\n", ",") or "not running")
-    print("helper scripts running:", run("pgrep", "-fl", "^[^ ]*[Pp]ython[^ ]* scripts/agent/(ai_|run_)").replace("\n", "; ")[:200] or "none")
+    print("helper scripts running:", run("pgrep", "-fl", "^[^ ]*[Pp]ython[^ ]* ([^ ]*/)?scripts/agent/(ai_|run_|keep_)").replace("\n", "; ")[:200] or "none")
     last = recorded()
     if not last:
         print("tests: no recorded result")

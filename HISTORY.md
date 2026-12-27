@@ -18,3 +18,5 @@ Not needed to resume. Read only to find out why something was done. Details are 
 - OpenSLR 42 (CC BY-SA 4.0) downloaded and imported as `openslr42-km-male`: 2,906 recordings, 16 speakers,
   3.97 h. Zip sha256 `c0ec9c04...2591`. Voice training needs CUDA.
 - Film rows: AI shortening through the app's edit API, labelled "AI-edited".
+
+- 2026-12-27 14:06: resumed. Fixed helper-script detection (status.py showed "none" and keep_shortening could miss a running copy started by full path). Host tests: 233 passed.

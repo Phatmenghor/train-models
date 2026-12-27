@@ -294,6 +294,8 @@ TEXT: dict[str, tuple[str, str]] = {
     "start_training": ("Start Training", "ចាប់ផ្តើមបណ្តុះបណ្តាល"),
     "review_results": ("Review Results", "ពិនិត្យលទ្ធផល"),
     "tools_menu": ("Tools", "ឧបករណ៍"),
+    "lines_ai_edited": ("{count} lines AI-edited, not checked by a Khmer speaker",
+                        "{count} ឃ្លាកែដោយ AI មិនទាន់បានអ្នកនិយាយខ្មែរពិនិត្យ"),
     "overall_progress": ("Overall Progress", "វឌ្ឍនភាពសរុប"),
     "env_ready": ("Environment", "បរិស្ថាន"),
     "models_ready": ("Models", "ម៉ូដែល"),

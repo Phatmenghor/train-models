@@ -13,6 +13,8 @@ import shutil
 from pathlib import Path
 from typing import Any
 
+from desktop.i18n import tr
+
 PROJECT_ROOT = Path(__file__).resolve().parent.parent
 
 VALID_STATUSES = frozenset({
@@ -1439,7 +1441,7 @@ def build_workflow_snapshot(
             if issues:
                 parts.append(str(issues[0]))
             if done.get("ai_edited"):
-                parts.append(f"{done['ai_edited']} lines AI-edited, not checked by a Khmer speaker")
+                parts.append(tr("lines_ai_edited", count=done["ai_edited"]))
             parts.extend(done["warnings"])
             needs_review = bool(issues or done["warnings"])
             movie_steps.append(_make_item(

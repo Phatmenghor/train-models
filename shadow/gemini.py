@@ -21,7 +21,8 @@ from shadow import config
 
 BASE_URL = "https://generativelanguage.googleapis.com/v1beta"
 # The newest stable Flash model the key offers, else Flash-Lite; SHADOW_GEMINI_MODEL overrides.
-MODEL_PATTERNS = (r"gemini-(\d+(?:\.\d+)?)-flash", r"gemini-(\d+(?:\.\d+)?)-flash-lite")
+# gemini-4-helium was preferred over gemini-3.6-flash on 27 of 42 film lines (2 the other way, AI judge).
+MODEL_PATTERNS = (r"gemini-(4)-helium", r"gemini-(\d+(?:\.\d+)?)-flash", r"gemini-(\d+(?:\.\d+)?)-flash-lite")
 BATCH_LINES = 150  # a whole short film goes in one request
 TIMEOUT_SECONDS = 600  # one long wait rather than repeated requests
 _LOCK = threading.Lock()
@@ -246,7 +247,8 @@ _SCHEMA = {"type": "ARRAY", "items": {"type": "OBJECT", "required": ["id", "text
 def instruction(target: str, style: str) -> str:
     text = (f"You are a screenplay translator and dubbing director. Translate Mandarin film dialogue into "
             f"{LANGUAGES[target]} for {STYLES.get(style, STYLES['cinematic'])}, as a voice actor would perform it. "
-            "Translate meaning and intention, not word order. Keep names, numbers, negations and questions. "
+            "Translate meaning and intention, not word order. The Mandarin comes from speech recognition and can "
+            "contain a wrong word or pronoun: go by what the scene shows was meant. Keep names, numbers, negations and questions. "
             "Use the same name for a character and the same terms everywhere. Each line has a time budget in "
             "seconds: when a natural line would not fit, say it shorter without losing essential meaning. "
             "Work out from the whole scene who is speaking to whom and how they are related. For each line also give "

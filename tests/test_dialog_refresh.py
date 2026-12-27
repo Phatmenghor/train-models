@@ -42,3 +42,12 @@ def test_a_woman_gets_the_female_voice_instead_of_a_male_only_one(monkeypatch, t
     assert pipeline._voice_for(run, "W") == pipeline.DUAL_VOICE
     assert pipeline._voice_for(run, "M") == "tts-mms-khm"
     assert pipeline._voice_models(run) == ("tts-mms-khm", pipeline.DUAL_VOICE)
+
+
+def test_every_listed_model_file_is_a_path():
+    from shadow import registry
+
+    for model_id, entry in registry.catalog().items():
+        files = entry.get("model_files")
+        if isinstance(files, dict):
+            assert all(isinstance(value, str) for value in files.values()), model_id

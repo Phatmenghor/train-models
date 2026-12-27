@@ -24,13 +24,14 @@ class SherpaSeparator(Component):
         import sherpa_onnx
 
         root = registry.path_of(self.model_id)
-        files = registry.get(self.model_id)["meta"]["model_files"]
+        meta = registry.get(self.model_id)["meta"]
+        files = meta["model_files"]
         if "uvr" in files:
             family = {"uvr": sherpa_onnx.OfflineSourceSeparationUvrModelConfig(model=str(root / files["uvr"]))}
         else:
             family = {"spleeter": sherpa_onnx.OfflineSourceSeparationSpleeterModelConfig(
                 vocals=str(root / files["vocals"]), accompaniment=str(root / files["accompaniment"]))}
-        self.speech_stem = int(files.get("speech_stem", 0))
+        self.speech_stem = int(meta.get("speech_stem", 0))
         configuration = sherpa_onnx.OfflineSourceSeparationConfig(
             model=sherpa_onnx.OfflineSourceSeparationModelConfig(**family, num_threads=self.threads))
         if not configuration.validate():

@@ -7,10 +7,12 @@ from __future__ import annotations
 
 import os
 from pathlib import Path
-
-from PIL import Image, ImageDraw, ImageFont, features
+from typing import TYPE_CHECKING
 
 from shadow.text import khmer
+
+if TYPE_CHECKING:
+    from PIL import ImageFont
 
 # Burned-in choices: which languages each shows, top line first.
 LANGUAGES = {"khmer": ("km",), "bilingual": ("km", "zh"), "chinese": ("zh",)}
@@ -34,7 +36,7 @@ def font_path(language: str) -> str:
                        "install one, set SHADOW_SUBTITLE_FONT, or choose selectable subtitles")
 
 
-def wrap(text: str, language: str, font: ImageFont.FreeTypeFont, width: int) -> list[str]:
+def wrap(text: str, language: str, font: "ImageFont.FreeTypeFont", width: int) -> list[str]:
     """Greedy wrapping: Khmer breaks at its spaces (phrases) or between syllables, never inside one."""
     if language == "km":
         units = []
@@ -53,8 +55,10 @@ def wrap(text: str, language: str, font: ImageFont.FreeTypeFont, width: int) -> 
     return rows + [current] if current else rows
 
 
-def _layout(texts: list[tuple[str, str]], width: int, size: int) -> list[tuple[str, ImageFont.FreeTypeFont]]:
+def _layout(texts: list[tuple[str, str]], width: int, size: int) -> "list[tuple[str, ImageFont.FreeTypeFont]]":
     """Rows for one moment; the type shrinks, down to two thirds, to keep each caption within two rows."""
+    from PIL import ImageFont
+
     for shrink in (1.0, 0.85, 0.72, 0.66):
         rows, fits = [], True
         for language, text in texts:
@@ -70,6 +74,8 @@ def _layout(texts: list[tuple[str, str]], width: int, size: int) -> list[tuple[s
 def render(segments: list[dict], folder: Path, languages: tuple[str, ...], width: int, height: int,
            duration: float) -> Path:
     """Write caption strips and an ffmpeg concat list covering the whole film; returns the list."""
+    from PIL import Image, ImageDraw, ImageFont, features  # here, so a missing library cannot disable movie jobs
+
     if not features.check("raqm"):
         raise RuntimeError("Pillow lacks libraqm, so Khmer would be drawn wrongly; choose selectable subtitles")
     folder.mkdir(parents=True, exist_ok=True)

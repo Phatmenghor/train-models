@@ -10,7 +10,7 @@ ENV PYTHONDONTWRITEBYTECODE=1 PYTHONUNBUFFERED=1 PIP_DISABLE_PIP_VERSION_CHECK=1
 # APT_MIRROR: optional faster Debian mirror (packages are still signature-checked by apt).
 ARG APT_MIRROR=
 RUN if [ -n "$APT_MIRROR" ]; then sed -i "s#http://deb.debian.org#$APT_MIRROR#g" /etc/apt/sources.list.d/debian.sources; fi \
-    && apt-get update && apt-get install -y --no-install-recommends ffmpeg fonts-khmeros libgomp1 \
+    && apt-get update && apt-get install -y --no-install-recommends ffmpeg fonts-khmeros fonts-noto-cjk libfribidi0 libgomp1 \
     && rm -rf /var/lib/apt/lists/*
 WORKDIR /app
 COPY docker/pip-retry /usr/local/bin/pip-retry

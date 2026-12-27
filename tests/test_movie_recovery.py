@@ -418,3 +418,9 @@ def test_khmer_captions_are_drawn_into_the_picture(tmp_path):
     assert shown[240:].max() > 230 and shown[:120].max() < 200  # white text near the bottom, nothing higher up
     assert frame(burned, 2.6).max() < 200  # gone once the line is over
     assert abs(media.probe(burned)["duration"] - 3) < 0.25
+
+
+def test_chinese_lines_never_end_with_two_punctuation_marks():
+    from shadow.text import chinese
+
+    assert chinese.normalize("离开了这个世界,。眼睛里看不见什么，") == "离开了这个世界。眼睛里看不见什么。"

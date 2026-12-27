@@ -35,7 +35,8 @@ def normalize(text: str) -> str:
     if cjk_count(text):
         text = text.translate(str.maketrans({",": "，", "?": "？", "!": "！", ":": "：", ";": "；"}))
         text = re.sub(r"(?<=[一-鿿])\.(?!\d)", "。", text)
-        if text[-1] not in "。？！…”」":
+        text = re.sub(r"[，、]+(?=[。？！])", "", text).rstrip("，、")  # never "，。"
+        if text[-1:] not in tuple("。？！…”」"):
             text += "。"
     return text
 

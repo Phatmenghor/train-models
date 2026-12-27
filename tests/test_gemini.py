@@ -203,6 +203,24 @@ def test_a_busy_model_hands_over_to_the_next_and_the_line_records_it(data, monke
     assert run.segments()[0]["translated_by"] == "gemini-3.5-flash" and "Trying gemini-3.5-flash" in logged[0]
 
 
+def test_a_used_up_model_does_not_block_the_account_for_other_models(data, monkeypatch):
+    gemini.add("one", FIRST)
+
+    def http(key, path, body=None):
+        if "gemini-3.8-flash:" in path:
+            raise fail(429)
+        return {"ok": True}
+
+    monkeypatch.setattr(gemini, "_http", http)
+    with pytest.raises(gemini.Unavailable):
+        gemini.call("models/gemini-3.8-flash:generateContent", {})
+    assert gemini.call("models/gemini-3.5-flash:generateContent", {})["ok"]
+    assert gemini.accounts()[0]["state"] == "available"
+    with pytest.raises(gemini.Unavailable) as blocked:
+        gemini.call("models/gemini-3.8-flash:generateContent", {})
+    assert blocked.value.retry_after > 0
+
+
 def test_account_routes_never_return_the_key(data):
     from fastapi.testclient import TestClient
 

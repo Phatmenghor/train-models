@@ -124,7 +124,7 @@ def configured() -> bool:
 
 
 def _record(account_id: str, *, tokens: int = 0, failed: bool = False, cooldown: float = 0.0,
-            bad_key: bool | None = None) -> None:
+            bad_key: bool | None = None, model: str = "") -> None:
     with _LOCK:
         stored = _load()
         for account in stored:
@@ -132,7 +132,9 @@ def _record(account_id: str, *, tokens: int = 0, failed: bool = False, cooldown:
                 account["requests"] += 1
                 account["failures"] += failed
                 account["tokens"] += tokens
-                if cooldown:
+                if cooldown and model:  # Google counts quota for each model separately
+                    account.setdefault("model_cooldowns", {})[model] = time.time() + cooldown
+                elif cooldown:
                     account["cooldown_until"] = time.time() + cooldown
                 if bad_key is not None:
                     account["bad_key"] = bad_key
@@ -164,15 +166,19 @@ def call(path: str, body: dict | None = None, *, account_id: str | None = None) 
     stored = [a for a in _load() if a["enabled"] and not a.get("bad_key") and a["id"] == (account_id or a["id"])]
     if not stored:
         raise Unavailable("No usable Gemini account; add or reconnect one in the Gemini screen")
-    ready = sorted((a for a in stored if a.get("cooldown_until", 0) <= time.time()),
-                   key=lambda a: (a["priority"], a["requests"]))
+    model = found[1] if (found := re.match(r"models/([^:?]+):", path)) else ""
+
+    def cooling_until(account: dict) -> float:
+        return max(account.get("cooldown_until", 0), account.get("model_cooldowns", {}).get(model, 0))
+
+    ready = sorted((a for a in stored if cooling_until(a) <= time.time()), key=lambda a: (a["priority"], a["requests"]))
     problem = "every account is waiting out a rate limit"
     for account in ready:
         try:
             reply = _http(account["key"], path, body)
         except urllib.error.HTTPError as error:
             if error.code == 429:
-                _record(account["id"], failed=True, cooldown=_retry_delay(error))
+                _record(account["id"], failed=True, cooldown=_retry_delay(error), model=model)
                 problem = "rate limit reached"
                 continue
             if error.code in (401, 403):
@@ -189,7 +195,7 @@ def call(path: str, body: dict | None = None, *, account_id: str | None = None) 
         else:
             _record(account["id"], tokens=reply.get("usageMetadata", {}).get("totalTokenCount", 0))
             return reply
-    waits = [a.get("cooldown_until", 0) - time.time() for a in _load() if a["enabled"] and not a.get("bad_key")]
+    waits = [cooling_until(a) - time.time() for a in _load() if a["enabled"] and not a.get("bad_key")]
     raise Unavailable(f"Gemini is unavailable: {problem}", max(0.0, min(waits)) if waits else None)
 
 

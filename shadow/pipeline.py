@@ -519,7 +519,7 @@ def _dialogue_slot(segments: list[dict], index: int) -> float:
 # A rate limit this short is waited out; a longer one hands the rest to the local translator or stops the job.
 GEMINI_MAX_WAITS = 1  # one rate-limit wait, then the job pauses rather than asking again and again
 GEMINI_MAX_WAIT = 180.0
-GEMINI_MAX_SWITCHES = 2  # other models to try when one is busy
+GEMINI_MAX_SWITCHES = 4  # other models to try when one is busy or out of its daily quota
 
 
 def _translator(params: dict) -> str:
@@ -572,7 +572,7 @@ def _translate_with_gemini(run: Run, segments: list[dict], pending: list[dict], 
                         run.context.check()
                         time.sleep(1)
                     continue
-                if (retry_after == 0 or "HTTP 404" in str(error)) and len(candidates) > 1 and switched < GEMINI_MAX_SWITCHES:
+                if (retry_after == 0 or (retry_after or 0) > GEMINI_MAX_WAIT or "HTTP 404" in str(error)) and len(candidates) > 1 and switched < GEMINI_MAX_SWITCHES:
                     switched += 1
                     run.context.log(f"{candidates[0]}: {error}. Trying {candidates[1]}.", "warning")
                     candidates = candidates[1:]

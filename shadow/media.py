@@ -185,6 +185,47 @@ def quieten_under_speech(background: Path, voice: Path, reduce_db: float = 8.0) 
     temporary.replace(background)
 
 
+def speech_only_bed(original: Path, separated: Path, speech: list[tuple[float, float]], target: Path, *,
+                    pad: float = 0.35, fade: float = 0.3, join: float = 1.0) -> float:
+    """Use the separated background only where someone speaks; keep the untouched recording everywhere else.
+
+    Separation damages music and effects, so it should not run over scenes without dialogue. `speech` is
+    (start, end) in seconds. Returns the share of the recording that stays original.
+    """
+    info = sf.info(str(separated))
+    matched = target.with_name(f"{target.stem}.original.wav")
+    ffmpeg("-i", str(original), "-ar", str(info.samplerate), "-ac", str(info.channels), "-c:a", "pcm_s16le",
+           str(matched))
+    spans: list[list[float]] = []
+    for start, end in sorted((max(0.0, a - pad), b + pad) for a, b in speech if b > a):
+        if spans and start - spans[-1][1] < join + 2 * fade:  # a bed that keeps switching sounds like pumping
+            spans[-1][1] = max(spans[-1][1], end)
+        else:
+            spans.append([start, end])
+    # Weight of the separated track over time: fully on across each span, ramping outside it.
+    times, weights = [-1.0], [0.0]
+    for start, end in spans:
+        times += [start - fade, start, end, end + fade]
+        weights += [0.0, 1.0, 1.0, 0.0]
+    position = used = 0
+    try:
+        with sf.SoundFile(matched) as dry, sf.SoundFile(separated) as wet, \
+                sf.SoundFile(target, "w", info.samplerate, info.channels, "PCM_16") as out:
+            while True:
+                block = wet.read(info.samplerate * 10, dtype="float32", always_2d=True)
+                if not len(block):
+                    break
+                untouched = dry.read(len(block), dtype="float32", always_2d=True, fill_value=0.0)
+                weight = np.interp((position + np.arange(len(block))) / info.samplerate, times, weights)
+                weight = weight.astype("float32")[:, None]
+                out.write(np.clip(block * weight + untouched * (1 - weight), -1, 1))
+                position += len(block)
+                used += float(weight.sum())
+    finally:
+        matched.unlink(missing_ok=True)
+    return 1.0 - used / max(position, 1)
+
+
 def place_clips(target: Path, clips: list[tuple[float, Path]], duration: float, rate: int = MIX_RATE) -> Path:
     """Write each clip at its start time into a silent mono track, one clip in memory at a time."""
     total = round(duration * rate)

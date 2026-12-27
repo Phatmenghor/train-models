@@ -261,7 +261,7 @@ def fingerprint(run: "Run", stage: str) -> str:
                               profile.context_lines, params.get("glossary"), params.get("characters"), "terse-retry-v1"],
         "synthesize": lambda: [{m: _model_revision(m) for m in _voice_models(run)},
                                params.get("dual_voice"), params.get("speaker_models"), params.get("pronunciations")],
-        "mix": lambda: ["dialogue-fit-v3"],
+        "mix": lambda: ["dialogue-fit-v3", "speech-only-bed-v1"],
         "validate": lambda: ["drift-v2"],
         "render": lambda: [params.get("container", "mp4"), _caption(params), "captions-v1"],
     }
@@ -885,16 +885,35 @@ def fit_boundary_clips(segments: list[dict], base_dir: Path, media_duration: flo
     return clips
 
 
+def _speech_spans(run: Run, segments: list[dict]) -> list[tuple[float, float]]:
+    """Where the original soundtrack has speech: every subtitle line, plus what a voice detector still
+    hears in the separated dialogue track (calls the recogniser missed must not come back)."""
+    from shadow.components.asr import RATE, quiet_speech_regions
+
+    spans = [(s["start"], s["end"]) for s in segments]
+    mono = run.path("original_dialogue_16k.wav")
+    media.ffmpeg("-i", str(run.path("original_dialogue.wav")), "-ar", str(RATE), "-ac", "1", str(mono))
+    audio = sf.read(mono, dtype="float32")[0]
+    mono.unlink()
+    return spans + [(a / RATE, b / RATE) for a, b in quiet_speech_regions(audio)]
+
+
 def mix(run: Run) -> dict:
     info, separation = read_json(run.path("media.json")), read_json(run.path("separation.json"))
     segments = run.segments()
     clips = fit_boundary_clips(segments, run.directory, float(info["duration"]))
     run.save_segments(segments)
     dialogue = media.place_clips(run.path("khmer_dialogue.wav"), clips, info["duration"])
-    media.mix(dialogue, run.path("background.wav"), run.path("movie_khmer_audio.wav"), duck=separation["duck"])
+    bed, original_share = run.path("background.wav"), None
+    if separation["method"].startswith("model:") and run.path("original_dialogue.wav").exists():
+        bed = run.path("background_mix.wav")
+        original_share = media.speech_only_bed(run.path("original.wav"), run.path("background.wav"),
+                                               _speech_spans(run, segments), bed)
+    media.mix(dialogue, bed, run.path("movie_khmer_audio.wav"), duck=separation["duck"])
     delays = [s["audio"]["delay_seconds"] for s in segments if s.get("audio")]
     return {"lines": len(clips), "delayed_lines": sum(d > 0.05 for d in delays),
-            "max_delay_seconds": max([0.0, *delays])}
+            "max_delay_seconds": max([0.0, *delays]),
+            **({} if original_share is None else {"untouched_background_share": round(original_share, 3)})}
 
 
 def write_subtitles(run: Run) -> dict:

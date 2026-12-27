@@ -424,3 +424,18 @@ def test_chinese_lines_never_end_with_two_punctuation_marks():
     from shadow.text import chinese
 
     assert chinese.normalize("离开了这个世界,。眼睛里看不见什么，") == "离开了这个世界。眼睛里看不见什么。"
+
+
+@pytest.mark.skipif(shutil.which("ffmpeg") is None, reason="needs ffmpeg")
+def test_background_stays_original_away_from_speech(tmp_path):
+    rate = 44100
+    sf.write(tmp_path / "original.wav", np.full((rate * 10, 2), 0.5, dtype="float32"), rate)
+    sf.write(tmp_path / "separated.wav", np.full((rate * 10, 2), 0.1, dtype="float32"), rate)
+    share = media.speech_only_bed(tmp_path / "original.wav", tmp_path / "separated.wav", [(4.0, 6.0)],
+                                  tmp_path / "bed.wav")
+    bed = sf.read(tmp_path / "bed.wav", dtype="float32")[0][:, 0]
+    at = lambda second: float(bed[int(second * rate)])
+    assert at(1) == pytest.approx(0.5, abs=0.01) and at(9) == pytest.approx(0.5, abs=0.01)
+    assert at(4) == pytest.approx(0.1, abs=0.01) and at(6) == pytest.approx(0.1, abs=0.01)
+    assert 0.1 < at(3.5) < 0.5 and np.max(np.abs(np.diff(bed))) < 0.001  # a ramp, not a cut
+    assert 0.6 < share < 0.75

@@ -32,3 +32,4 @@ Not needed to resume. Read only to find out why something was done. Details are 
 - 2026-12-27: Opened all 13 Tools pages in the desktop app, ran a translation and a voice test there, checked Khmer mode. Fixed the dialog auto-refresh and one untranslated string (host 268 passed).
 - 2026-12-27: Female characters now get the female voice; distinct pitches per character; UVR KARA 2 separation replaces Spleeter when installed (blind AI listening 7/10 vs 3/10). Docker rebuilt; host 271 passed.
 - 2026-12-27: VoxCPM2 did not fit 16 GB; separation uses all cores; disk check at job start; worker-kill recovery and bad-input tests passed; 5 min film started from the app.
+- 2026-12-27: Gemini made the default translator with pause on failure; native Apple Silicon worker; steady background level; VoxCPM2 removed.

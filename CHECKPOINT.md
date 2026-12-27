@@ -1,6 +1,6 @@
 # Checkpoint (read first; keep under 40 lines, overwrite, do not append)
 
-**Saved:** 2026-12-27 19:45 · branch `main`
+**Saved:** 2026-12-27 20:45 · branch `main`
 
 ## User priorities (latest)
 Shadow AI Studio only (never change the old Shadow Translator). Gemini (official API keys the user pastes into
@@ -8,25 +8,20 @@ the app; local translator kept until Gemini is proven) with multi-account routin
 Khmer; character voices and emotion; cleaner desktop UI; real film tests; remove unused parts only after
 verification. Downloads of open models approved; keep 15 GB free; never accept gated terms for the user.
 
-## Done
-- Real desktop UI test (30 s): import path, Start, Pause, Resume, finish, Review Results playback, Settings.
-  Found and fixed: Docker API lacked Pillow, so every movie job failed ("Unknown job type").
-- Original audio kept away from speech (sensitive VAD; music -3 dB under speech). Antigravity background 4 -> 5/10
-  on 5 min; leaks left at 81 s and 178 s. Lines under 75% of their slot are slowed, at most 15% (not yet heard).
-- VoxPocket works (torch 2.8 in its venv; 0.22x real time, 1.9 GB RSS plus GPU). Blind AI rating 7.2/10 vs
-  VITS 3.4, MMS 2.4; 30 s film with it 4.5/10 (two men sound alike, lines rushed/short). AI, not a Khmer speaker.
-- Gemini router, pipeline and screen built; never called for real (no key). Host tests 264 passed.
+## Done (all in git, host 273 passed, Docker 260 passed before the last disk-check commit)
+- Desktop app tested: film start/pause/resume/review, all 13 Tools pages, Khmer mode. Fixed: Docker Pillow,
+  windows not refreshing, untranslated line, women dubbed by the male voice, doubled subtitles.
+- Separation: `sep-uvr-kara2` used when installed (AI listening 2 min: background 6.5/10, no Mandarin heard).
+  Slow in Docker (~6x real time on 4 threads, about half that on 8); ~1.1x native.
+- VoxCPM2 does not fit 16 GB (swap 17 GB): stopped. VoxPocket stays optional, native only.
+- Recovery: worker killed mid-job resumed and finished; bad/missing/outside-path inputs fail cleanly;
+  disk space checked at start.
+- 2 min dub overall 3/10 (AI): local translation is the main fault; Gemini untested (no key).
 
-- Since 18:50: per-character pitch offsets; women get the female voice (app dubbed a woman as a man);
-  player no longer doubles burned subtitles; separator `sep-uvr-kara2` used when installed (blind AI: 7/10,
-  Spleeter 3/10; ~1.1x real time, 2.9 GB). Host 271 passed; Docker 259 passed before the last two commits.
-
-## Running / local
-- Docker app :8600, desktop app, native API :8601 + worker. VoxCPM2 downloading to
-  `data/experiments/voices/voxcpm2` (revision 7936080b; Khmer listed, Apache-2.0, 2B; check audiovae.pth first).
+## Running
+- 5 min film started from the app (Docker :8600). Desktop app open. Native test instance stopped.
 
 ## Next
-1. Finish 2 min rerun (job 0f64c38beff0), then 5 min through the app; listen.
-2. VoxCPM2 safety check, then same ten lines as VoxPocket (may not fit 16 GB).
-3. Fault injection/recovery, Movie window overflow, voice-test play button, cleanup, report.
-4. Needs the user: Gemini key in Tools -> Gemini; authorized modern Mandarin film; native Khmer listener.
+1. Read the 5 min result and listen. 2. Volume jumps around speech (mix). 3. Consider the native worker
+(`compose.native-worker.yaml`) for speed. 4. Movie window overflow, cleanup (VoxCPM2 4.6 GB: ask first).
+5. Needs the user: Gemini key (Tools -> Gemini); authorized modern Mandarin film; native Khmer listener.

@@ -44,19 +44,15 @@ this file and the two reports win.
    (1,326 `number_lost` flags). Its own `v1` split is all train: train from `alt-zh-km/v1` instead.
    **No rights record was written**: the app's gate requires confirming film dialogue (false for news) and a
    version made of person-reviewed records. So row 03.2 stays Blocked. That is correct.
-2. **Translation training test: running** when this was written. Job `0a3870e9c155`, name
-   `alt-news-smoke` (the word "smoke" keeps it from completing row 07.1), m2m100 LoRA, 30 steps, CPU.
-   Check `GET http://127.0.0.1:8600/jobs/0a3870e9c155`, then record the result here.
-3. **Khmer voice data: downloaded**, not imported.
-   `data/macos-preview/inputs/openslr42/km_kh_male.zip` (866,086,951 bytes, sha256 `c0ec9c04…2591`,
-   2,906 wav files and `km_kh_male/line_index.tsv`, male speakers). Extract, import as a `voice` dataset
-   (licence CC-BY-SA-4.0, consent = owner decision above), validate. Row 03.3 also needs a person to
-   review records, so it stays Blocked. **Voice training cannot run on this Mac** (needs CUDA): 07.2 stays.
-4. **Shorten flagged film lines** in the latest app runs: 30 s `1036b5527d25`, 5 min `3d65b9edb0b3`,
+2. **Translation training test: done.** Job `0a3870e9c155` (`alt-news-smoke`), 30 LoRA steps on CPU,
+   chrF 11.19 to 11.68 on 20 samples: proves the path works, not that the model is better. A full
+   epoch is estimated at 13 h on this Mac and needs authorization.
+3. **Khmer voice data: done.** Dataset `openslr42-km-male` imported and validated (2,906 recordings,
+   16 speakers, 3.97 h, no issues). Row 03.3 still needs person-reviewed records. Voice training needs CUDA.
+4. **Shorten flagged film lines: running** (`scripts/agent/ai_shorten_app_job.py`) in the latest app runs: 30 s `1036b5527d25`, 5 min `3d65b9edb0b3`,
    15 min `cb2d4894e532`. Back up each output folder first. Edit with
    `PATCH /movie/{job}/segments/{id}` `{"km": ..., "editor": "<agent name>"}`, then
-   `POST /jobs/{job}/retry`. **Rebuild `api` and `worker` first** (the `editor` field and the
-   "AI-edited" label are new code).
+   `POST /jobs/{job}/retry`. `api` and `worker` are already rebuilt.
 5. Run tests, check the dashboard, update reports and this file, commit, push.
 
 ## Commands

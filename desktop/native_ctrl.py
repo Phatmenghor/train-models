@@ -136,6 +136,9 @@ def stop_processes() -> None:
         if not any(_is_ours(pid, "shadow") for pid in alive):
             break
         time.sleep(0.5)
+    for pid in alive:  # a worker inside a long model call does not answer; its job is recovered on the next start
+        if _is_ours(pid, "shadow"):
+            os.kill(pid, signal.SIGKILL)
     (_database() / "native.json").unlink(missing_ok=True)
 
 

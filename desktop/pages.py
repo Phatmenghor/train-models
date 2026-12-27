@@ -1965,8 +1965,9 @@ class MoviePage(Page):
         self.form = Form(app, [
             Field("input", "input", "file", required=True),
             Field("mode", "mode", "choice", default="full", options=("subtitle", "dub", "full"), required=True),
-            Field("translator", "translator", "choice", default="auto",
-                  options=("auto", "gemini", "local"), required=True, translated=True),
+            Field("translator", "translator", "choice", default="gemini",
+                  options=("gemini", "local"), required=True, translated=True),
+            Field("local_fallback", "local_fallback", "bool", default=False),
             Field("profile", "profile", "choice", options=PROFILES),
             Field("subtitles", "subtitles", "file"),
             Field("caption", "caption", "choice", default="khmer",
@@ -1984,7 +1985,7 @@ class MoviePage(Page):
         layout = QVBoxLayout(segments)
         self.segments = DataTable([("id", "id"), ("start", "start_time"), ("end", "end_time"),
                                    ("speaker", "speaker_name"), ("zh", "zh"), ("km", "km"),
-                                   ("warnings", "flags")], editable=("zh", "km", "speaker"), name="segments_table")
+                                   ("translated_by", "translated_by"), ("warnings", "flags")], editable=("zh", "km", "speaker"), name="segments_table")
         self.segments.edited.connect(self.edit_segment)
         hint = QLabel(breakable(tr("edit_hint")))
         hint.setProperty("muted", True)

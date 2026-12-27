@@ -1476,16 +1476,16 @@ def test_movie_translator_choice_reaches_api(qtbot, ui_window, monkeypatch):
     open_page(qtbot, ui_window, "movie")
     type_into(qtbot, ui_window, "movie_input", "inputs/clip.mp4")
     choice = find(ui_window, QComboBox, "movie_translator")
-    assert choice.currentData() == "auto"
-    assert [choice.itemData(i) for i in range(choice.count())] == ["auto", "gemini", "local"]
+    assert choice.currentData() == "gemini"
+    assert [choice.itemData(i) for i in range(choice.count())] == ["gemini", "local"]
     click(qtbot, ui_window, "movie_submit")
     wait(qtbot, lambda: len(submitted) == 1)
-    choose(qtbot, ui_window, "movie_translator", "gemini")
+    choose(qtbot, ui_window, "movie_translator", "local")
     click(qtbot, ui_window, "movie_submit")
     wait(qtbot, lambda: len(submitted) == 2)
-    assert [job["params"]["translator"] for job in submitted] == ["auto", "gemini"]
+    assert [job["params"]["translator"] for job in submitted] == ["gemini", "local"]
     ui_window.toggle_language()
     wait(qtbot, lambda: find(ui_window, QComboBox, "movie_translator") is not choice)
     translated = find(ui_window, QComboBox, "movie_translator")
     assert translated.itemText(translated.findData("local")) == TEXT["local"][1]
-    assert translated.currentData() == "gemini"
+    assert translated.currentData() == "local"

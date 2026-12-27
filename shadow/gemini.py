@@ -18,6 +18,7 @@ import urllib.request
 from pathlib import Path
 
 from shadow import config
+from shadow.evaluation import translation_checks as checks
 
 BASE_URL = "https://generativelanguage.googleapis.com/v1beta"
 # The newest stable Flash model the key offers, else Flash-Lite; SHADOW_GEMINI_MODEL overrides.
@@ -228,8 +229,12 @@ LANGUAGES = {"km": "natural spoken Cambodian Khmer", "en": "natural spoken Engli
 STYLES = {"cinematic": "professional movie dubbing", "modern": "modern everyday conversation",
           "historical": "historical Chinese drama", "romance": "romantic drama", "family": "family drama",
           "comedy": "comedy", "action": "action film", "formal": "respectful, formal speech"}
-_SCHEMA = {"type": "ARRAY", "items": {"type": "OBJECT", "required": ["id", "text"],
-                                      "properties": {"id": {"type": "INTEGER"}, "text": {"type": "STRING"}}}}
+EMOTIONS = ("neutral", "calm", "happy", "sad", "angry", "excited", "surprised", "serious", "whisper")
+# A draft whose estimated speaking time passes its budget by more than this is sent back to be shortened.
+TOO_LONG = 1.15
+_SCHEMA = {"type": "ARRAY", "items": {"type": "OBJECT", "required": ["id", "text", "emotion"],
+                                      "properties": {"id": {"type": "INTEGER"}, "text": {"type": "STRING"},
+                                                     "emotion": {"type": "STRING", "enum": list(EMOTIONS)}}}}
 
 
 def instruction(target: str, style: str) -> str:
@@ -238,7 +243,8 @@ def instruction(target: str, style: str) -> str:
             "Translate meaning and intention, not word order. Keep names, numbers, negations and questions. "
             "Use the same name for a character and the same terms everywhere. Each line has a time budget in "
             "seconds: when a natural line would not fit, say it shorter without losing essential meaning. "
-            "Add nothing. Return one item per requested id and no others.")
+            "Work out from the whole scene who is speaking to whom and how they are related. For each line also give "
+            "the emotion the actor should perform. Add nothing. Return one item per requested id and no others.")
     if target == "km":
         text += (" Choose pronouns and politeness from how the speakers are related in the story, not from "
                  "their sex alone. Drop an obvious subject, avoid stiff written forms, and use particles only "
@@ -248,8 +254,10 @@ def instruction(target: str, style: str) -> str:
 
 def translate(lines: list[dict], *, target: str = "km", style: str = "cinematic",
               glossary: dict[str, str] | None = None, characters: str | None = None,
-              context: list[dict] | None = None, review: bool = True, model: str | None = None) -> dict[int, str]:
+              context: list[dict] | None = None, review: bool = True, model: str | None = None,
+              emotions: dict[int, str] | None = None) -> dict[int, str]:
     """{id: translation} for lines of {id, zh, speaker, seconds}. Lines Gemini leaves out are asked once more.
+    `emotions`, when given, is filled with {id: emotion}.
 
     Successful batches are cached, so a resumed job does not pay for them again.
     """
@@ -265,15 +273,17 @@ def translate(lines: list[dict], *, target: str = "km", style: str = "cinematic"
         digest = hashlib.sha256(f"{model}\n{instruction(target, style)}\n{prompt}".encode()).hexdigest()
         stored = cache / f"{digest}.json"
         if stored.is_file():
-            return {int(k): v for k, v in json.loads(stored.read_text(encoding="utf-8")).items()}
-        ids = {line["id"] for line in wanted}
-        answer = generate(model, instruction(target, style), prompt, _SCHEMA)
-        found = {item["id"]: item["text"].strip() for item in answer
-                 if item.get("id") in ids and str(item.get("text", "")).strip()}
-        if set(found) == ids:
-            cache.mkdir(parents=True, exist_ok=True)
-            stored.write_text(json.dumps(found, ensure_ascii=False), encoding="utf-8")
-        return found
+            answer = json.loads(stored.read_text(encoding="utf-8"))
+        else:
+            ids = {line["id"] for line in wanted}
+            answer = [item for item in generate(model, instruction(target, style), prompt, _SCHEMA)
+                      if item.get("id") in ids and str(item.get("text", "")).strip()]
+            if {item["id"] for item in answer} == ids:
+                cache.mkdir(parents=True, exist_ok=True)
+                stored.write_text(json.dumps(answer, ensure_ascii=False), encoding="utf-8")
+        if emotions is not None:
+            emotions.update({item["id"]: item["emotion"] for item in answer if item.get("emotion") in EMOTIONS})
+        return {item["id"]: item["text"].strip() for item in answer}
 
     done = ask(lines, "Translate every line.")
     missing = [line for line in lines if line["id"] not in done]
@@ -283,4 +293,9 @@ def translate(lines: list[dict], *, target: str = "km", style: str = "cinematic"
         checked = [line for line in lines if line["id"] in done]
         done |= ask(checked, "Review each draft against its Mandarin line and the scene. Correct wrong, missing, "
                     "repeated, unnatural or too long wording and wrong pronouns; return a good draft unchanged.", done)
+    long = [line for line in lines if line["id"] in done
+            and checks.estimated_seconds(done[line["id"]]) > line["seconds"] * TOO_LONG]
+    if long:
+        done |= ask(long, "Each draft takes longer to say than its seconds allow. Say the same thing shorter, "
+                    "keeping names, numbers, negations and the question.", done)
     return done

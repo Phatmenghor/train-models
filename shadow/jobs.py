@@ -86,6 +86,10 @@ class JobPaused(Exception):
     pass
 
 
+class JobBlocked(RuntimeError):
+    """The job cannot go on until the user does something. It waits, paused, with this reason shown."""
+
+
 def handler(job_type: str):
     def register(function):
         _HANDLERS[job_type] = function
@@ -270,6 +274,12 @@ def run_job(job_id: str) -> dict:
     except JobPaused:
         context.log("Paused by request")
         return transition(job_id, PAUSED)
+    except JobBlocked as error:
+        reason = redact(str(error))
+        context.log(reason, "error")
+        if get(job_id)["status"] == RUNNING:
+            transition(job_id, PAUSING)
+        return transition(job_id, PAUSED, error=reason, message=reason)
     except Exception as error:
         context.log(traceback.format_exc(), "error")
         return transition(job_id, FAILED, error=redact(f"{type(error).__name__}: {error}"), finished_at=time.time())

@@ -145,7 +145,7 @@ def test_boundary_tempo_tier_resolves_late_cue_after_normal_headroom_is_spent(tm
 
 
 def test_translate_skips_model_for_saved_and_manual_lines(tmp_path):
-    run = p.Run(SimpleNamespace(directory=tmp_path), {"input": "inputs/film.mp4", "segment_ids": [2]})
+    run = p.Run(SimpleNamespace(directory=tmp_path), {"input": "inputs/film.mp4", "translator": "local", "segment_ids": [2]})
 
     def unexpected_component(kind):
         pytest.fail(f"Loaded {kind} despite having no pending translations")
@@ -156,7 +156,7 @@ def test_translate_skips_model_for_saved_and_manual_lines(tmp_path):
         {"id": 2, "start": 1, "end": 2, "zh": "再见", "km": "អរគុណ", "km_manual": True},
     ])
 
-    assert p.translate(run) == {"translated": 0, "flagged": 1}
+    assert p.translate(run).items() >= {"translated": 0, "flagged": 1}.items()
     assert run.segments()[1]["translation_flags"] == ["duplicate"]
 
 
@@ -176,7 +176,7 @@ def test_context_translation_is_per_line_and_scene_bounded(tmp_path):
             return [translations[text]]
 
     context = SimpleNamespace(directory=tmp_path, check=lambda: None, progress=lambda *args: None)
-    run = p.Run(context, {"input": "inputs/film.mp4", "profile": "standard", "glossary": {"名字": "ឈ្មោះ"}})
+    run = p.Run(context, {"input": "inputs/film.mp4", "translator": "local", "profile": "standard", "glossary": {"名字": "ឈ្មោះ"}})
     run.component = lambda kind: nullcontext(Translator())
     p.write_json(run.path("scenes.json"), [0, 4])
     run.save_segments([
@@ -186,7 +186,7 @@ def test_context_translation_is_per_line_and_scene_bounded(tmp_path):
         {"id": 4, "start": 6, "end": 7, "zh": "进来", "speaker": "S2"},
     ])
 
-    assert p.translate(run) == {"translated": 3, "flagged": 0}
+    assert p.translate(run).items() >= {"translated": 3, "flagged": 0}.items()
     assert calls == [
         (["谢谢"], ["S1: 你好 -> សួស្តី"], "Speakers: S1", 1.95, 1.05),
         (["再见"], [], "Speakers: S2", 1.95, 1.05),
@@ -211,7 +211,7 @@ def test_translate_retries_timing_with_tighter_target_and_prefers_shorter_line(t
             return [original if len(calls) == 1 else shorter]
 
     context = SimpleNamespace(directory=tmp_path, check=lambda: None, progress=lambda *args: None)
-    run = p.Run(context, {"input": "inputs/film.mp4"})
+    run = p.Run(context, {"input": "inputs/film.mp4", "translator": "local"})
     run.component = lambda kind: nullcontext(Translator())
     run.save_segments([
         {"id": 1, "start": 0, "end": 0.2, "zh": source},
@@ -220,7 +220,7 @@ def test_translate_retries_timing_with_tighter_target_and_prefers_shorter_line(t
     assert translation_checks.check(source, original, 0.2) == ["too_long_for_timing"]
     assert translation_checks.check(source, shorter, 0.2) == ["too_long_for_timing"]
     # Length is judged against the dubbing slot: the shorter line fits 1.15s but not 0.2s.
-    assert p.translate(run) == {"translated": 1, "flagged": int(next_start < 1)}
+    assert p.translate(run).items() >= {"translated": 1, "flagged": int(next_start < 1)}.items()
     # A line that still does not fit also gets four short-wording attempts, at the tighter target.
     extra = [targets[-1]] * 4 if next_start < 1 else []
     assert calls == targets + extra

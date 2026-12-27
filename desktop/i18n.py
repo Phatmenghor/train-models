@@ -19,6 +19,8 @@ TEXT: dict[str, tuple[str, str]] = {
     # Gemini accounts and movie translator
     "gemini": ("Gemini", "Gemini"),
     "translator": ("Translator", "ប្រព័ន្ធបកប្រែ"),
+    "local_fallback": ("Use the local translator if Gemini fails", "ប្រើប្រព័ន្ធបកប្រែក្នុងម៉ាស៊ីន បើ Gemini បរាជ័យ"),
+    "translated_by": ("Translated by", "បកប្រែដោយ"),
     "auto": ("Auto", "ស្វ័យប្រវត្តិ"),
     "local": ("Local", "ក្នុងម៉ាស៊ីន"),
     "gemini_privacy": ("Movie dialogue is sent to Google when Gemini is used.",

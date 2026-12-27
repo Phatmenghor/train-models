@@ -198,7 +198,7 @@ def _required_models(run: "Run", order: tuple[str, ...]) -> list[str]:
         upstream_invalidated = True
 
         key = stage_model_keys.get(stage_name)
-        if not key:
+        if not key or (stage_name == "translate" and not _may_use_local(run.params)):
             continue
         if stage_name == "transcribe" and run.params.get("subtitles"):
             continue
@@ -285,7 +285,7 @@ def fingerprint(run: "Run", stage: str) -> str:
                                params.get("use_embedded_subtitles", True), params.get("language"), "word-timestamps-v6"],
         "speakers": lambda: [run.models["speaker"], _model_revision(run.models["speaker"]),
                              params.get("num_speakers"), "pitch-gender-v1"],
-        "translate": lambda: [_translator(params), run.models["translate"], _model_revision(run.models["translate"]), profile.beam_size,
+        "translate": lambda: [_translator(params), _may_use_local(params), "gemini-v2", run.models["translate"], _model_revision(run.models["translate"]), profile.beam_size,
                               profile.context_lines, params.get("glossary"), params.get("characters"), "terse-retry-v1"],
         "synthesize": lambda: [{m: _model_revision(m) for m in _voice_models(run)},
                                params.get("dual_voice"), params.get("speaker_models"), params.get("pronunciations")],
@@ -521,23 +521,32 @@ GEMINI_MAX_WAIT = 180.0
 
 
 def _translator(params: dict) -> str:
-    """"auto" (Gemini when the user has added an account), "gemini" or "local"."""
-    value = params.get("translator") or "auto"
+    """"gemini" (the default) or "local". "auto", stored by earlier jobs, means Gemini too."""
+    value = params.get("translator") or "gemini"
     if value not in ("auto", "gemini", "local"):
-        raise ValueError("translator must be auto, gemini or local")
-    return "gemini" if value == "auto" and gemini.configured() else "local" if value == "auto" else value
+        raise ValueError("translator must be gemini or local")
+    return "local" if value == "local" else "gemini"
+
+
+def _may_use_local(params: dict) -> bool:
+    """Local translation happens only when the job asks for it, never by itself."""
+    return _translator(params) == "local" or bool(params.get("local_fallback"))
 
 
 def _translate_with_gemini(run: Run, segments: list[dict], pending: list[dict], positions: dict) -> list[dict]:
     """Translate batch by batch, saving each, and return the lines the local translator still has to do."""
-    required = run.params.get("translator") == "gemini"
+    required = not _may_use_local(run.params)
+    if required and not gemini.configured():
+        raise jobs.JobBlocked("No Gemini account is set up. Add your API key in Tools → Gemini, then resume this job. "
+                           "The separated audio and the transcript are kept.")
     profiles = read_json(run.path("speakers.json"), {})
     name = lambda s: profiles.get(s.get("speaker", "S1"), {}).get("name") or s.get("speaker", "S1")
-    left, model = [], None
+    left, model, emotions = [], None, {}
     for offset in range(0, len(pending), gemini.BATCH_LINES):
         batch = pending[offset:offset + gemini.BATCH_LINES]
         first = positions[batch[0]["id"]]
         lines = [{"id": s["id"], "zh": s["zh"], "speaker": name(s),
+                  "gender": profiles.get(s.get("speaker", "S1"), {}).get("gender") or "unknown",
                   "seconds": round(_dialogue_slot(segments, positions[s["id"]]), 1)} for s in batch]
         earlier = [{"speaker": name(s), "zh": s["zh"], "km": s.get("km", "")}
                    for s in segments[max(0, first - 6):first]]
@@ -547,7 +556,7 @@ def _translate_with_gemini(run: Run, segments: list[dict], pending: list[dict], 
                 model = model or gemini.choose_model(gemini.models())
                 done = gemini.translate(lines, model=model, style=run.params.get("style") or "cinematic",
                                         glossary=run.params.get("glossary"),
-                                        characters=run.params.get("characters"), context=earlier)
+                                        characters=run.params.get("characters"), context=earlier, emotions=emotions)
                 break
             except gemini.Unavailable as error:
                 if error.retry_after is not None and error.retry_after <= GEMINI_MAX_WAIT:
@@ -558,12 +567,12 @@ def _translate_with_gemini(run: Run, segments: list[dict], pending: list[dict], 
                         time.sleep(1)
                     continue
                 if required:
-                    raise RuntimeError(f"{error}. Finished lines are kept; retry the job to continue.") from None
+                    raise jobs.JobBlocked(f"{error}. Finished lines are kept; resume the job to continue.") from None
                 run.context.log(f"{error}. The local translator will do the remaining lines.", "warning")
                 return left + pending[offset:]
             except gemini.GeminiError as error:
                 if required:
-                    raise RuntimeError(f"{error}. Finished lines are kept; retry the job to continue.") from None
+                    raise jobs.JobBlocked(f"{error}. Finished lines are kept; resume the job to continue.") from None
                 run.context.log(f"{error}. The local translator will do these lines.", "warning")
                 done = {}
                 break
@@ -574,13 +583,25 @@ def _translate_with_gemini(run: Run, segments: list[dict], pending: list[dict], 
             segment["km"] = khmer.normalize(done[segment["id"]])
             segment["translation_flags"] = checks.check(segment["zh"], segment["km"],
                                                         _dialogue_slot(segments, positions[segment["id"]]))
-            segment["translated_by"] = model
+            segment["translated_by"], segment["provider"] = model, "gemini"
+            if segment["id"] in emotions:
+                segment["emotion"] = emotions[segment["id"]]
             segment.pop("audio", None)
         run.save_segments(segments)
         _tick(run, "translate", (offset + len(batch)) / len(pending))
     if left and required:
-        raise RuntimeError(f"Gemini left {len(left)} lines untranslated; retry the job to continue.")
+        raise jobs.JobBlocked(f"Gemini left {len(left)} lines untranslated; resume the job to continue.")
     return left
+
+
+def _providers(segments: list[dict]) -> dict[str, int]:
+    """How many lines each provider and model wrote, for the job log and the quality report."""
+    counts: dict[str, int] = {}
+    for segment in segments:
+        source = ("manual" if segment.get("km_manual") else
+                  f"{segment.get('provider', 'unrecorded')}: {segment.get('translated_by', 'unrecorded')}")
+        counts[source] = counts.get(source, 0) + 1
+    return counts
 
 
 def translate(run: Run) -> dict:
@@ -663,13 +684,15 @@ def translate(run: Run) -> dict:
                                     < (len(flags), checks.estimated_seconds(output))):
                                 output, flags = candidate, candidate_flags
                         segment["km"], segment["translation_flags"] = khmer.normalize(output), flags
+                        segment["translated_by"], segment["provider"] = run.models["translate"], "local"
                         segment.pop("audio", None)
                 run.save_segments(segments)
                 _tick(run, "translate", (offset + len(batch)) / len(pending))
     for index in checks.duplicate_neighbours([(s["zh"], s.get("km", "")) for s in segments]):
         segments[index]["translation_flags"] = sorted({*segments[index].get("translation_flags", []), "duplicate"})
     run.save_segments(segments)
-    return {"translated": total, "flagged": sum(bool(s.get("translation_flags")) for s in segments)}
+    return {"translated": total, "flagged": sum(bool(s.get("translation_flags")) for s in segments),
+            "providers": _providers(segments)}
 
 
 def _trim_trailing_silence(path: Path, *, threshold_dbfs: float = TRAILING_SILENCE_DBFS,
@@ -1041,6 +1064,7 @@ def validate(run: Run) -> dict:
         problems.append("subtitle timestamps are invalid or outside the recording")
     if report["duplicate_subtitles"]:
         problems.append("duplicate subtitle cues")
+    report["translation_providers"] = _providers(segments)
     report["missing_translation"] = [s["id"] for s in segments if not s.get("km")]
     report["ai_edited_lines"] = [s["id"] for s in segments if str(s.get("editorial_source", "")).startswith("ai-edit")]
     report["flagged_translation"] = {s["id"]: s["translation_flags"] for s in segments if s.get("translation_flags")}

@@ -247,7 +247,7 @@ def test_pipeline_passes_context_and_characters_to_context_translator(tmp_path):
             self.calls.append({"texts": texts, "context": context})
             return ["អរគុណ" for _ in texts]
 
-    run = pipeline.Run(DummyContext(), {"input": str(media_file), "profile": "standard", "characters": "Drama"})
+    run = pipeline.Run(DummyContext(), {"input": str(media_file), "translator": "local", "profile": "standard", "characters": "Drama"})
     pipeline.write_json(run.path("scenes.json"), [0.0])
     pipeline.write_json(run.path("speakers.json"), {"S1": {"name": "Lead"}, "S2": {"name": "Friend"}})
     run.save_segments([
@@ -587,14 +587,14 @@ def test_pipeline_fingerprint_tracks_revision_and_required_models_skips_done(tmp
     rev = {"v": "rev1"}
     monkeypatch.setattr(registry, "get", lambda mid: {"revision": f"{mid}-{rev['v']}"})
 
-    run = pipeline.Run(DummyContext(), {"input": str(media_file), "mode": "subtitle", "profile": "lite"})
+    run = pipeline.Run(DummyContext(), {"input": str(media_file), "translator": "local", "mode": "subtitle", "profile": "lite"})
     fp1 = pipeline.fingerprint(run, "translate")
     rev["v"] = "rev2"
     fp2 = pipeline.fingerprint(run, "translate")
     assert fp1 != fp2
 
     # External subtitles skip requiring ASR model.
-    run_sub = pipeline.Run(DummyContext(), {"input": str(media_file), "mode": "subtitle", "profile": "lite",
+    run_sub = pipeline.Run(DummyContext(), {"input": str(media_file), "mode": "subtitle", "profile": "lite", "translator": "local", 
                                             "subtitles": "in.srt"})
     req_sub = pipeline._required_models(run_sub, pipeline.MODE_STAGES["subtitle"])
     assert run_sub.models["asr"] not in req_sub and run_sub.models["translate"] in req_sub

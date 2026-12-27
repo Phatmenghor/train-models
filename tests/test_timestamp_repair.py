@@ -75,11 +75,11 @@ def test_chinese_leakage_is_retried_without_surrounding_dialogue(tmp_path):
             return ["有客人。" if len(contexts) < 3 else "មានភ្ញៀវ។"]
 
     job = SimpleNamespace(directory=tmp_path, check=lambda: None, progress=lambda *a: None)
-    run = p.Run(job, {"input": "inputs/film.mp4"})
+    run = p.Run(job, {"input": "inputs/film.mp4", "translator": "local"})
     run.component = lambda kind: nullcontext(Translator())
     run.save_segments([{"id": 1, "start": 0, "end": 1, "zh": "有客人。"},
                        {"id": 2, "start": 1.5, "end": 2, "zh": "再见", "km": "លាហើយ"}])
-    assert p.translate(run) == {"translated": 1, "flagged": 0}
+    assert p.translate(run).items() >= {"translated": 1, "flagged": 0}.items()
     assert len(contexts) == 3 and contexts[-1] == []
     assert run.segments()[0]["km"] == "មានភ្ញៀវ។"
 

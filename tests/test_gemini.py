@@ -119,14 +119,14 @@ def test_newest_plain_model_is_chosen(monkeypatch):
         gemini.choose_model(["embedding-001"])
 
 
-def test_pipeline_uses_gemini_and_leaves_missing_lines_to_the_local_translator(data, monkeypatch):
+def test_local_translation_happens_only_when_the_job_allows_it(data, monkeypatch):
     from types import SimpleNamespace
 
     from shadow import pipeline as p
 
     gemini.add("one", FIRST)
     context = SimpleNamespace(directory=data, check=lambda: None, progress=lambda *a: None, log=lambda *a: None)
-    run = p.Run(context, {"input": "inputs/film.mp4"})
+    run = p.Run(context, {"input": "inputs/film.mp4", "local_fallback": True})
     run.save_segments([{"id": 1, "start": 0, "end": 2, "zh": "你好"}, {"id": 2, "start": 3, "end": 5, "zh": "走吧"}])
     monkeypatch.setattr(gemini, "models", lambda: ["gemini-3.8-flash"])
     monkeypatch.setattr(gemini, "translate", lambda lines, **options: {1: "សួស្តី"})
@@ -143,13 +143,39 @@ def test_pipeline_uses_gemini_and_leaves_missing_lines_to_the_local_translator(d
     assert p.translate(run)["translated"] == 2
     first, second = run.segments()
     assert (first["km"], first["translated_by"]) == ("សួស្តី", "gemini-3.8-flash")
-    assert asked == ["走吧"] and "translated_by" not in second
+    assert asked == ["走吧"] and first["provider"] == "gemini" and second["provider"] == "local"
 
-    run.params = {**run.params, "translator": "gemini"}
+    run.params = {"input": "inputs/film.mp4"}
     run.save_segments([{"id": 1, "start": 0, "end": 2, "zh": "你好"}, {"id": 2, "start": 3, "end": 5, "zh": "走吧"}])
-    with pytest.raises(RuntimeError, match="retry the job"):
+    with pytest.raises(RuntimeError, match="resume the job"):
         p.translate(run)
     assert run.segments()[0]["km"] == "សួស្តី"  # finished lines survive for the retry
+
+
+def test_a_job_without_a_gemini_account_stops_instead_of_translating_locally(data):
+    from types import SimpleNamespace
+
+    from shadow import pipeline as p
+
+    context = SimpleNamespace(directory=data, check=lambda: None, progress=lambda *a: None, log=lambda *a: None)
+    run = p.Run(context, {"input": "inputs/film.mp4"})
+    run.save_segments([{"id": 1, "start": 0, "end": 2, "zh": "你好"}])
+    run.component = lambda kind: pytest.fail("the local translator must not load")
+    with pytest.raises(RuntimeError, match="No Gemini account"):
+        p.translate(run)
+    assert not run.segments()[0].get("km")
+
+
+def test_a_blocked_job_is_paused_with_its_reason_and_can_resume(data, monkeypatch):
+    from shadow import jobs
+
+    def blocked(context, params):
+        raise jobs.JobBlocked("No Gemini account is set up")
+
+    monkeypatch.setattr(jobs, "load_handlers", lambda: {"blocked": blocked})
+    job = jobs.run_job(jobs.create("blocked", {})["id"])
+    assert (job["status"], job["error"]) == ("paused", "No Gemini account is set up")
+    assert jobs.resume(job["id"])["status"] == "queued"
 
 
 def test_account_routes_never_return_the_key(data):

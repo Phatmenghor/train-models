@@ -206,3 +206,14 @@ def test_account_routes_never_return_the_key(data):
                       client.patch(f"/gemini/accounts/{made.json()['id']}", json={"key": "no good"})):
             assert FIRST not in reply.text and "no good" not in reply.text and "short key" not in reply.text
         assert client.delete(f"/gemini/accounts/{made.json()['id']}").status_code == 200
+
+
+def test_a_mixing_change_does_not_repeat_separation(data):
+    """Fingerprint tags belong to the stage whose output they change; separation is slow to repeat."""
+    import inspect
+
+    from shadow import pipeline as p
+
+    source = inspect.getsource(p.fingerprint)
+    separate = source[source.index('"separate": lambda'):source.index('"transcribe": lambda')]
+    assert "steady-gain" not in separate and "steady-gain" in source[source.index('"mix": lambda'):]

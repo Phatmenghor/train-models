@@ -1,6 +1,6 @@
 # Checkpoint (read first; keep under 40 lines, overwrite, do not append)
 
-**Saved:** 2026-12-27 18:50 · branch `main`
+**Saved:** 2026-12-27 19:45 · branch `main`
 
 ## User priorities (latest)
 Shadow AI Studio only (never change the old Shadow Translator). Gemini (official API keys the user pastes into
@@ -17,14 +17,16 @@ verification. Downloads of open models approved; keep 15 GB free; never accept g
   VITS 3.4, MMS 2.4; 30 s film with it 4.5/10 (two men sound alike, lines rushed/short). AI, not a Khmer speaker.
 - Gemini router, pipeline and screen built; never called for real (no key). Host tests 264 passed.
 
+- Since 18:50: per-character pitch offsets; women get the female voice (app dubbed a woman as a man);
+  player no longer doubles burned subtitles; separator `sep-uvr-kara2` used when installed (blind AI: 7/10,
+  Spleeter 3/10; ~1.1x real time, 2.9 GB). Host 271 passed; Docker 259 passed before the last two commits.
+
 ## Running / local
-- Docker app :8600 rebuilt with current code except the last audio/timing commit. Desktop app open.
-- Native test API :8601 + worker (`SHADOW_DATA=data/experiments/native`, VoxPocket enabled).
+- Docker app :8600, desktop app, native API :8601 + worker. VoxCPM2 downloading to
+  `data/experiments/voices/voxcpm2` (revision 7936080b; Khmer listed, Apache-2.0, 2B; check audiovae.pth first).
 
 ## Next
-1. Distinct, stable character voices; finish duration control; separation comparison (Demucs, RoFormer).
-2. UI: all 13 Tools pages open (user allowed full control once). Fixed: open windows never auto-refreshed;
-   untranslated line in Khmer mode. Left: duplicate subtitle in player, Movie window overflows, voice result has
-   no play button. NLLB test line was wrong (scarf -> shirt, question half dropped).
-3. Rebuild Docker, run Docker tests; 2/5/15/30 min and full films through UI; fault injection; cleanup.
+1. Finish 2 min rerun (job 0f64c38beff0), then 5 min through the app; listen.
+2. VoxCPM2 safety check, then same ten lines as VoxPocket (may not fit 16 GB).
+3. Fault injection/recovery, Movie window overflow, voice-test play button, cleanup, report.
 4. Needs the user: Gemini key in Tools -> Gemini; authorized modern Mandarin film; native Khmer listener.

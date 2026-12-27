@@ -30,3 +30,4 @@ Not needed to resume. Read only to find out why something was done. Details are 
   (105). Real model inference was outside this task.
 - 2026-12-27: Tested the real desktop app on the 30 s clip (start, pause, resume, review playback). Fixed a missing Pillow in the Docker API that broke all movie jobs; kept original audio away from speech; VoxPocket benchmarked and used on a 30 s re-render (AI ratings only). Host 264 passed; Docker tests not rerun.
 - 2026-12-27: Opened all 13 Tools pages in the desktop app, ran a translation and a voice test there, checked Khmer mode. Fixed the dialog auto-refresh and one untranslated string (host 268 passed).
+- 2026-12-27: Female characters now get the female voice; distinct pitches per character; UVR KARA 2 separation replaces Spleeter when installed (blind AI listening 7/10 vs 3/10). Docker rebuilt; host 271 passed.

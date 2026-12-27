@@ -51,3 +51,12 @@ def test_every_listed_model_file_is_a_path():
         files = entry.get("model_files")
         if isinstance(files, dict):
             assert all(isinstance(value, str) for value in files.values()), model_id
+
+
+def test_a_film_that_would_not_fit_on_the_disk_is_refused_before_any_work(monkeypatch, tmp_path):
+    from shadow import pipeline
+
+    monkeypatch.setattr(pipeline.shutil, "disk_usage", lambda path: SimpleNamespace(free=2e9))
+    pipeline._require_disk_space(tmp_path, 120)
+    with pytest.raises(RuntimeError, match="Not enough free disk space"):
+        pipeline._require_disk_space(tmp_path, 5400)

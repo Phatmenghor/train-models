@@ -339,8 +339,18 @@ def keep_corrections(segments: list[dict], previous: list[dict]) -> list[dict]:
 
 # --- stages -----------------------------------------------------------------
 
+def _require_disk_space(folder: Path, duration: float) -> None:
+    """Fail before any work when the working audio and renders would not fit. About 2 MB per second of film."""
+    needed = duration * 2_000_000 + 1_000_000_000
+    free = shutil.disk_usage(folder).free
+    if free < needed:
+        raise RuntimeError(f"Not enough free disk space: this film needs about {needed / 1e9:.1f} GB and "
+                           f"{free / 1e9:.1f} GB is free. Free some space, then retry the job.")
+
+
 def probe(run: Run) -> dict:
     info = media.probe(run.source)
+    _require_disk_space(run.directory, info["duration"])
     errors = media.check_integrity(run.source) if run.params.get("check_integrity", True) else []
     info["decode_errors"] = errors
     info["tracks"] = media.choose_tracks(info)

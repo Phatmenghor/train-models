@@ -251,6 +251,9 @@ class MainWindow(QMainWindow):
         self.auto_refresh_toggle.setObjectName("auto_refresh_toggle")
         self.auto_refresh_toggle.setChecked(self._auto_refresh)
         self.auto_refresh_toggle.toggled.connect(self.set_auto_refresh)
+        # The themed indicator is wider than Qt's size hint, which clipped the label on macOS.
+        self.auto_refresh_toggle.setMinimumWidth(
+            self.auto_refresh_toggle.fontMetrics().horizontalAdvance(self.auto_refresh_toggle.text()) + 40)
         layout.addWidget(self.auto_refresh_toggle)
 
         self.refresh_now_btn = QPushButton(tr("refresh_now"))

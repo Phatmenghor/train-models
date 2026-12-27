@@ -38,6 +38,7 @@ from PySide6.QtWidgets import (
 )
 
 from desktop import apple_hardware, workflow
+from desktop import workflow
 from desktop.docker_ctrl import local_data_root
 from desktop.i18n import language, tr
 from desktop.theme import ACCENTS, COLORS, STATE_COLORS, breakable, redact_secrets, state_color
@@ -1125,6 +1126,11 @@ class SinglePageDashboard(QWidget):
         results_layout.addWidget(self.results_table, 1)
         self.drawer_tabs.addTab(results_tab, tr("latest_results"))
 
+        # Drawer Tab 3: what is not finished, why, and what to do, plus a history of status changes
+        self.todo_view = LogViewer("drawer_todo")
+        self.todo_view.set_auto_scroll(False)
+        self.drawer_tabs.addTab(self.todo_view, tr("tab_todo"))
+
         d_layout.addWidget(self.drawer_tabs, 1)
         self.splitter.addWidget(self.drawer_frame)
         self.splitter.setStretchFactor(0, 3)
@@ -1452,7 +1458,8 @@ class SinglePageDashboard(QWidget):
             parts.append(f"<b>{tr('current_activity')} · {len(active)}</b>")
             for j in active[:3]:
                 pct = round((j.get("progress") or 0) * 100)
-                parts.append(clean(f"{j.get('type')} · {j.get('stage')} · {pct}% · {j.get('message') or ''}"))
+                stage = j.get("stage") or tr(str(j.get("status")))
+                parts.append(clean(" · ".join(filter(None, [str(j.get("type")), stage, f"{pct}%", j.get("message")]))))
         if self._active_preview_id and self._preview:
             parts.append(clean(self._preview))
         latest = _latest_movie(self._jobs_data)
@@ -1518,6 +1525,7 @@ class SinglePageDashboard(QWidget):
 
     def apply_workflow_state(self, state: dict[str, Any]) -> None:
         """Render workflow state into readiness bar and workflow tree, preserving UI state."""
+        self._update_todo(state)
         if state == self._workflow_state:
             self._show_details()
             return
@@ -1966,6 +1974,23 @@ class SinglePageDashboard(QWidget):
         if not self._drawer_expanded:
             self.toggle_drawer()
         self.drawer_tabs.setCurrentIndex(tab_index)
+
+    def _update_todo(self, state: dict[str, Any]) -> None:
+        items = workflow.open_items(state, language() == "km")
+        if not state.get("groups"):
+            return
+        lines = [f"{tr('tab_todo')}: {len(items)}", ""]
+        for item in items:
+            lines.append(f"{item['no']}  {item['title']}  [{tr(item['status'])}]")
+            lines.append(f"      {_localized_detail(item['reason'])}")
+            if item["next"]:
+                lines.append(f"      -> {item['next']}")
+        history = workflow.record_status_changes(state, _data_root() / "reports")
+        if history:
+            lines += ["", f"{tr('status_history')} (reports/status_history.log)", *reversed(history)]
+        text = redact_secrets("\n".join(lines))
+        if text != self.todo_view.toPlainText():
+            self.todo_view.set_log_text(text)
 
     def _copy_logs(self) -> None:
         QApplication.clipboard().setText(self.log_viewer.toPlainText())

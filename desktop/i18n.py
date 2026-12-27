@@ -191,6 +191,7 @@ TEXT: dict[str, tuple[str, str]] = {
     "tab_setup": ("Environment Setup", "ការរៀបចំបរិស្ថាន"),
     "tab_tests": ("Test Runner", "កម្មវិធីដំណើរការតេស្ត"),
     "tab_live_logs": ("Live Logs", "កំណត់ហេតុផ្ទាល់"),
+    "tab_todo": ("To Do", "ការងារនៅសល់"), "status_history": ("Status history", "ប្រវត្តិស្ថានភាព"),
     # docker & services
     "docker_status": ("Docker status", "ស្ថានភាព Docker"),
     "docker_start_all": ("Start All", "ចាប់ផ្តើមទាំងអស់"),

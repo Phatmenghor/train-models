@@ -849,7 +849,38 @@ def validate(run: Run) -> dict:
         "flagged_translation", "flagged_transcription", "timing_overruns", "delayed_lines",
         "early_lines", "accelerated_lines") if report.get(key)}
     write_json(run.path("quality_report.json"), report)
+    _log_problem_lines(run, segments, report)
     return {"problems": problems, "review_counts": report["review_counts"]}
+
+
+_LINE_PROBLEMS = {
+    "missing_translation": "no translation", "flagged_translation": "translation needs review",
+    "flagged_transcription": "recognition needs review", "missing_speech": "no voice",
+    "timing_overruns": "too long for its time", "delayed_lines": "starts late", "early_lines": "starts early",
+    "accelerated_lines": "sped up", "cut_off_lines": "cut off",
+    "duplicate_subtitles": "duplicate subtitle", "invalid_timestamps": "invalid time",
+}
+
+
+def _log_problem_lines(run: Run, segments: list[dict], report: dict, limit: int = 200) -> None:
+    """One job-log entry per problem line, so each can be found and fixed from the Logs view."""
+    log = getattr(run.context, "log", None)
+    if not log:
+        return
+    found: dict[int, list[str]] = {}
+    for key, label in _LINE_PROBLEMS.items():
+        for number in report.get(key) or []:
+            found.setdefault(int(number), []).append(label)
+    by_id = {s["id"]: s for s in segments}
+    for number in sorted(found)[:limit]:
+        line = by_id.get(number, {})
+        minutes, seconds = divmod(int(line.get("start", 0)), 60)
+        log(f"Line {number} at {minutes:02d}:{seconds:02d}: {', '.join(found[number])} | "
+            f"{line.get('zh', '')} | {line.get('km', '')}", "warning")
+    if len(found) > limit:
+        log(f"{len(found) - limit} more problem lines are listed in quality_report.json", "warning")
+    log(f"Quality check: {len(found)} of {len(segments)} lines need attention" if found else
+        f"Quality check: all {len(segments)} lines passed the automatic checks", "warning" if found else "info")
 
 
 FUNCTIONS = {"probe": probe, "extract": extract, "scenes": scenes, "separate": separate, "transcribe": transcribe,

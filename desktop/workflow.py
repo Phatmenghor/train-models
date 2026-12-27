@@ -8,6 +8,7 @@ from __future__ import annotations
 
 import json
 import re
+import time
 import shutil
 from pathlib import Path
 from typing import Any
@@ -2249,3 +2250,67 @@ def build_workflow_snapshot(
 
 # Existing callers use the workflow state entry point.
 build_workflow_state = build_workflow_snapshot
+
+
+_NEXT_STEPS = (
+    # (step id prefix, status or "", English, Khmer)
+    ("06_movie_long", "", "Import an authorized modern Mandarin film with Import Modern Movie.",
+     "នាំចូលភាពយន្តចិនទំនើបដែលមានការអនុញ្ញាត ដោយប្រើប៊ូតុងនាំចូលភាពយន្ត។"),
+    ("06_movie", "requires_review", "Open Review, correct the listed lines, then Regenerate & render.",
+     "បើកការពិនិត្យ កែឃ្លាដែលបានរាយ រួចបង្កើតសំឡេង និងវីដេអូឡើងវិញ។"),
+    ("07_train_translate", "blocked",
+     "Needs you: Chinese-Khmer dialogue with training rights. Import it in Datasets and record the rights review.",
+     "ត្រូវការអ្នក៖ សន្ទនាចិន-ខ្មែរដែលមានសិទ្ធិបណ្តុះបណ្តាល។ នាំចូលក្នុងសំណុំទិន្នន័យ ហើយកត់ត្រាការពិនិត្យសិទ្ធិ។"),
+    ("07_train_voice", "blocked",
+     "Needs you: Khmer recordings with the speaker's consent and training rights. Import them in Datasets.",
+     "ត្រូវការអ្នក៖ សំឡេងខ្មែរដែលអ្នកនិយាយយល់ព្រម និងមានសិទ្ធិបណ្តុះបណ្តាល។ នាំចូលក្នុងសំណុំទិន្នន័យ។"),
+    ("03_", "blocked",
+     "Needs you: a dataset with written training rights (and consent for voices). Import it in Datasets.",
+     "ត្រូវការអ្នក៖ ទិន្នន័យដែលមានសិទ្ធិបណ្តុះបណ្តាលជាលាយលក្ខណ៍អក្សរ (និងការយល់ព្រមសម្រាប់សំឡេង)។"),
+    ("07_train", "not_started", "Press Start Training when you are ready.", "ចុចចាប់ផ្តើមបណ្តុះបណ្តាល ពេលអ្នកត្រៀមរួច។"),
+    ("09_", "requires_review", "Needs you: a Khmer speaker must listen to the dub and approve it.",
+     "ត្រូវការអ្នក៖ អ្នកនិយាយភាសាខ្មែរត្រូវស្តាប់ និងអនុម័តសំឡេង។"),
+)
+
+
+def _steps(snapshot: dict[str, Any]) -> list[dict[str, Any]]:
+    """Steps of a raw snapshot ("steps", "no") or of the dashboard's normalised one ("children", "number")."""
+    return [s for g in snapshot.get("groups") or [] for s in g.get("steps") or g.get("children") or []]
+
+
+def open_items(snapshot: dict[str, Any], khmer: bool = False) -> list[dict[str, str]]:
+    """Every required task that is not completed, with why and what to do next."""
+    items = []
+    for step in _steps(snapshot):
+        status = str(step.get("status") or "")
+        if not step.get("required", True) or status in ("completed", "optional"):
+            continue
+        action = next((km if khmer else en for prefix, wanted, en, km in _NEXT_STEPS
+                       if str(step.get("id")).startswith(prefix) and wanted in ("", status)), "")
+        items.append({"id": str(step.get("id")), "no": str(step.get("no") or step.get("number") or ""),
+                      "title": str(step.get("title") or ""), "status": status,
+                      "reason": str(step.get("result") or step.get("activity") or ""), "next": action})
+    return items
+
+
+def record_status_changes(snapshot: dict[str, Any], folder: Path) -> list[str]:
+    """Append task status changes to folder/status_history.log and return its latest lines."""
+    history, state = folder / "status_history.log", folder / "status_state.json"
+    # Keyed by id, not title, so switching language does not look like a change.
+    # "pending" means telemetry has not arrived yet, so it neither replaces nor records anything.
+    previous = _read_json(state) or {}
+    current = {**previous, **{str(s.get("id")): str(s.get("status")) for s in _steps(snapshot)
+                              if s.get("status") != "pending"}}
+    stamp = time.strftime("%Y-%m-%d %H:%M:%S")
+    changes = [f"{stamp}  {name}: {previous.get(name, 'new')} -> {status}" for name, status in current.items()
+               if previous.get(name) != status and (name in previous or status != "completed")]
+    try:
+        if current and current != previous:
+            folder.mkdir(parents=True, exist_ok=True)
+            # Baseline first: if it cannot be saved, the same change must not be appended on every refresh.
+            state.write_text(json.dumps(current, ensure_ascii=False), encoding="utf-8")
+            with history.open("a", encoding="utf-8") as handle:
+                handle.writelines(line + "\n" for line in changes)
+        return history.read_text(encoding="utf-8").splitlines()[-50:]
+    except OSError:
+        return changes[-50:]

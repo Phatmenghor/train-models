@@ -228,3 +228,19 @@ def test_background_reduction_handles_short_and_out_of_phase_audio(tmp_path):
     media.quieten_under_speech(tmp_path / "bed.wav", tmp_path / "voice.wav")
     result, _ = sf.read(tmp_path / "bed.wav")
     assert len(result) == 8000 and abs(result[4000, 0] - 0.05 * 10 ** (-8 / 20)) < 0.002
+
+
+def test_unfinished_tasks_are_listed_with_next_step_and_history(tmp_path):
+    from desktop import workflow
+
+    step = {"id": "07_train_voice", "no": "07.2", "title": "Voice", "status": "blocked", "required": True, "result": "No rights"}
+    done = {**step, "id": "01_x", "no": "01.1", "status": "completed"}
+    snapshot = {"groups": [{"steps": [step, done]}]}
+    items = workflow.open_items(snapshot)
+    assert [i["id"] for i in items] == ["07_train_voice"] and "consent" in items[0]["next"]
+    assert len(workflow.record_status_changes(snapshot, tmp_path)) == 1
+    assert len(workflow.record_status_changes(snapshot, tmp_path)) == 1
+    normalised = {"groups": [{"children": [{**step, "number": "07.2"}]}]}
+    assert workflow.open_items(normalised)[0]["no"] == "07.2"
+    step["status"] = "completed"
+    assert "blocked -> completed" in workflow.record_status_changes(snapshot, tmp_path)[-1]

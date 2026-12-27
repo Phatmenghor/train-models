@@ -299,28 +299,13 @@ models:
     license_note: >-
       10 speakers (6 main male/female). Credit DDD-Cambodia and share under CC-BY-SA-4.0.
 
-  tts-khm-voxpocket:
-    roles: [pretrained, evaluation]
-    component: voice
-    adapter: voxcpm
-    source: huggingface
-    repo: muyleanging/VoxPocket-TTS-Khmer
-    revision: main
-    license: Apache-2.0
-    commercial_use: true
-    languages: [km]
-    parameters: 890000000
-    format: PyTorch
-    license_note: >-
-      0.89B VoxCPM 1.5 Khmer zero-shot candidate (~1.8 GB FP16, fits 6 GB VRAM). Verify speaker consent before cloning.
-
   tts-khm-voxcpm2:
     roles: [pretrained, teacher, evaluation]
     component: voice
     adapter: voxcpm
     source: huggingface
     repo: openbmb/VoxCPM2
-    revision: main
+    revision: 7936080b41163874f38610f46f438e2c0757f9fd
     license: Apache-2.0
     commercial_use: true
     languages: [km, zh]

@@ -1,4 +1,5 @@
 """Regressions for real film recovery, review and casting."""
+import shutil
 from concurrent.futures import ThreadPoolExecutor
 from contextlib import nullcontext
 from types import SimpleNamespace
@@ -386,3 +387,34 @@ def test_utterances_joined_across_silence_become_separate_lines():
     assert (first["start"], first["end"], second["start"], second["end"]) == (469.56, 470.2, 486.54, 487.78)
     assert first["zh"].startswith("郁文") and second["zh"].startswith("老")
     assert asr.split_at_silences(second) == [second]
+
+
+@pytest.mark.skipif(shutil.which("ffmpeg") is None, reason="needs ffmpeg")
+def test_khmer_captions_are_drawn_into_the_picture(tmp_path):
+    from shadow import captions
+
+    try:
+        captions.font_path("km")
+    except RuntimeError:
+        pytest.skip("no Khmer font on this system")
+    folder = tmp_path / "it's [a], test: dir"
+    folder.mkdir()
+    source, audio = folder / "source.mp4", folder / "audio.wav"
+    media.ffmpeg("-f", "lavfi", "-i", "color=c=gray:s=640x360:d=3", "-pix_fmt", "yuv420p", str(source))
+    sf.write(audio, np.zeros(144000, dtype="float32"), 48000)
+    burn = captions.render([{"start": 0.5, "end": 2, "km": "តើអ្នកសុខសប្បាយទេ? " * 3}], folder / "captions",
+                           ("km",), 640, 360, 3.0)
+
+    def frame(movie, at):
+        target = movie.with_suffix(".gray")
+        media.ffmpeg("-ss", str(at), "-i", str(movie), "-frames:v", "1", "-f", "rawvideo", "-pix_fmt", "gray",
+                     str(target))
+        return np.frombuffer(target.read_bytes(), dtype=np.uint8).reshape(360, 640)
+
+    plain = media.render_movie(source, audio, folder / "plain.mp4")
+    burned = media.render_movie(source, audio, folder / "burned.mp4", burn=burn)
+    assert frame(plain, 1).max() < 200
+    shown = frame(burned, 1)
+    assert shown[240:].max() > 230 and shown[:120].max() < 200  # white text near the bottom, nothing higher up
+    assert frame(burned, 2.6).max() < 200  # gone once the line is over
+    assert abs(media.probe(burned)["duration"] - 3) < 0.25

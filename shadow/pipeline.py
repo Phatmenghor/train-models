@@ -19,7 +19,7 @@ from pathlib import Path
 import numpy as np
 import soundfile as sf
 
-from shadow import config, jobs, media, registry, subtitles
+from shadow import captions, config, jobs, media, registry, subtitles
 from shadow.components import create
 from shadow.components.base import rss_mb
 from shadow.evaluation import translation_checks as checks
@@ -82,6 +82,14 @@ def _installed(model_id: str) -> bool:
         return registry.preflight_models([model_id])["ok"]
     except KeyError:  # an incomplete registry entry
         return False
+
+
+def _caption(params: dict) -> str:
+    """What is drawn into the picture: "khmer" (default), "bilingual", "chinese", "soft" or "none"."""
+    value = params.get("caption") or "khmer"
+    if value not in (*captions.LANGUAGES, "soft", "none"):
+        raise ValueError(f"caption must be one of {(*captions.LANGUAGES, 'soft', 'none')}")
+    return value
 
 
 def _voice_models(run: "Run") -> tuple[str, ...]:
@@ -227,7 +235,7 @@ def fingerprint(run: "Run", stage: str) -> str:
                                params.get("dual_voice"), params.get("speaker_models"), params.get("pronunciations")],
         "mix": lambda: ["dialogue-fit-v3"],
         "validate": lambda: ["drift-v2"],
-        "render": lambda: [params.get("container", "mp4")],
+        "render": lambda: [params.get("container", "mp4"), _caption(params), "captions-v1"],
     }
     value = json.dumps(inputs.get(stage, lambda: [])(), sort_keys=True, default=str)
     return hashlib.sha256(value.encode()).hexdigest()[:16]
@@ -771,9 +779,17 @@ def render(run: Run) -> dict:
     container = run.params.get("container", "mp4")
     if container not in ("mp4", "mkv"):
         raise ValueError("container must be mp4 or mkv")
+    caption, burn = _caption(run.params), None
+    if caption in captions.LANGUAGES:
+        picture = info["video"][0]
+        burn = captions.render(run.segments(), run.path("captions"), captions.LANGUAGES[caption],
+                               int(picture["width"]), int(picture["height"]), info["duration"])
+    # A burned-in language needs no second, selectable copy drawn over it.
+    tracks = [] if caption == "none" else [(run.path("movie_khmer.srt"), "khm"),
+                                           (run.path("movie_chinese.srt"), "chi")]
     media.render_movie(run.source, run.path("movie_khmer_audio.wav"), run.path(f"movie_khmer.{container}"),
-                       [(run.path("movie_khmer.srt"), "khm"), (run.path("movie_chinese.srt"), "chi")])
-    return {"file": f"movie_khmer.{container}"}
+                       tracks, burn=burn)
+    return {"file": f"movie_khmer.{container}", "caption": caption}
 
 
 def _has_speech(run: Run, audio: dict | None) -> bool:

@@ -122,7 +122,7 @@ class Review(QDialog):
         side.addWidget(self.voice)
         self.save = QPushButton(label("Save line", "រក្សាទុកឃ្លា"))
         self.save.clicked.connect(self.save_line)
-        self.render = QPushButton(label("Regenerate & render", "បង្កើតសំឡេង និងវីដេអូឡើងវិញ"))
+        self.render = QPushButton(label("Regenerate && render", "បង្កើតសំឡេង និងវីដេអូឡើងវិញ"))
         self.render.clicked.connect(self.regenerate)
         actions = QHBoxLayout()
         actions.addWidget(self.save)

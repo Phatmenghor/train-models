@@ -1343,3 +1343,11 @@ def test_language_switch_preserves_movie_glossary(qtbot, ui_window):
     ui_window.toggle_language()
     wait(qtbot, lambda: ui_window.page("movie") is not page)
     assert ui_window.page("movie").form.inputs["glossary"].toPlainText() == glossary
+
+
+def test_button_labels_keep_their_ampersand(qtbot):
+    from desktop.widgets import button
+
+    widget = button("toggle_drawer")
+    qtbot.addWidget(widget)
+    assert widget.text() == "Logs && Results"  # shown as "Logs & Results", not as a shortcut mark

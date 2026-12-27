@@ -635,7 +635,7 @@ class MainWindow(QMainWindow):
             box.setWindowTitle(tr("close_confirm_title"))
             box.setText(tr("close_confirm_text"))
             keep_btn = box.addButton(tr("close_keep_services"), QMessageBox.AcceptRole)
-            stop_btn = box.addButton(tr("close_stop_jobs"), QMessageBox.DestructiveRole)
+            stop_btn = box.addButton(tr("close_stop_jobs").replace("&", "&&"), QMessageBox.DestructiveRole)
             cancel_btn = box.addButton(tr("cancel"), QMessageBox.RejectRole)
             box.setDefaultButton(keep_btn)
             box.exec()

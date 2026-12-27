@@ -318,7 +318,7 @@ class Dashboard(Page):
         self.tabs = QTabWidget()
         self.tabs.setObjectName("dashboard_tabs")
         self.tabs.addTab(self._build_overview_tab(), tr("tab_overview"))
-        self.tabs.addTab(self._build_docker_tab(), tr("tab_docker"))
+        self.tabs.addTab(self._build_docker_tab(), tr("tab_docker").replace("&", "&&"))
         self.tabs.addTab(self._build_setup_tab(), tr("tab_setup"))
         self.tabs.addTab(self._build_tests_tab(), tr("tab_tests"))
         self.tabs.addTab(self._build_live_logs_tab(), tr("tab_live_logs"))
@@ -1789,6 +1789,8 @@ class MoviePage(Page):
             Field("mode", "mode", "choice", default="full", options=("subtitle", "dub", "full"), required=True),
             Field("profile", "profile", "choice", options=PROFILES),
             Field("subtitles", "subtitles", "file"),
+            Field("caption", "caption", "choice", default="khmer",
+                  options=("khmer", "bilingual", "chinese", "soft", "none"), translated=True),
             Field("dual_voice", "dual_voice", "bool", default=False),
             Field("num_speakers", "num_speakers", "int", advanced=True),
             Field("glossary", "glossary", "glossary", advanced=True)], self.submit, name="movie")

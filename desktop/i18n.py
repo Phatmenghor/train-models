@@ -104,6 +104,10 @@ TEXT: dict[str, tuple[str, str]] = {
     "glossary_bad": ("Glossary lines must look like Chinese=Khmer", "បន្ទាត់សទ្ទានុក្រមត្រូវមានទម្រង់ ចិន=ខ្មែរ"),
     # movie
     "mode": ("Mode", "របៀប"), "subtitles": ("Subtitle file (optional)", "ឯកសារអក្សររត់ (ស្រេចចិត្ត)"),
+    "caption": ("Subtitles in the video", "អក្សររត់ក្នុងវីដេអូ"),
+    "khmer": ("Khmer, always visible", "ខ្មែរ បង្ហាញជាប់"), "bilingual": ("Khmer and Chinese, always visible", "ខ្មែរ និងចិន បង្ហាញជាប់"),
+    "chinese": ("Chinese, always visible", "ចិន បង្ហាញជាប់"), "soft": ("Selectable tracks only", "តែបទដែលអាចជ្រើសរើស"),
+    "none": ("No subtitles", "គ្មានអក្សររត់"),
     "segments": ("Segments", "ឃ្លាសន្ទនា"), "speakers": ("Speakers", "អ្នកនិយាយ"),
     "quality": ("Quality report", "របាយការណ៍គុណភាព"), "retry_segments": ("Retry selected segments", "ដំណើរការឃ្លាដែលបានជ្រើសឡើងវិញ"),
     "apply_edits": ("Re-run with my edits", "ដំណើរការឡើងវិញដោយប្រើការកែរបស់ខ្ញុំ"),

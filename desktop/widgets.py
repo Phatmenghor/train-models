@@ -71,7 +71,7 @@ def commercial(value) -> str:
 
 
 def button(key: str, slot=None, name: str | None = None, *, primary: bool = False, danger: bool = False) -> QPushButton:
-    widget = QPushButton(tr(key))
+    widget = QPushButton(tr(key).replace("&", "&&"))  # a lone & is a shortcut mark and vanishes
     widget.setObjectName(name or key)
     if primary:
         widget.setProperty("primary", True)
@@ -466,6 +466,7 @@ class Field:
     advanced: bool = False
     numeric_text: bool = False  # text field whose digits are sent as a number (batch_size: auto|N)
     extra: dict = field(default_factory=dict)
+    translated: bool = False  # show each choice in the interface language, not as its raw value
 
 
 def load_options(api, source: str, done, fail, owner) -> None:
@@ -552,7 +553,7 @@ class Form(QWidget):
         if not item.required:
             combo.addItem(tr("default"), None)
         for option in options:
-            combo.addItem(str(option), option)
+            combo.addItem(tr(option) if item.translated else str(option), option)
         index = combo.findData(chosen)
         combo.setCurrentIndex(max(index, 0))
 

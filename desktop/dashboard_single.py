@@ -936,7 +936,7 @@ class SinglePageDashboard(QWidget):
         self.continue_menu = QMenu(self)
         self.continue_menu.setObjectName("continue_workflow_menu")
         self.continue_menu.addAction(tr("action_setup_all"), self._run_setup_all)
-        self.continue_menu.addAction(tr("fix_continue"), self._fix_continue)
+        self.continue_menu.addAction(tr("fix_continue").replace("&", "&&"), self._fix_continue)
         self.continue_menu.addAction(tr("verify_completed"), lambda: self._dispatch_action("verify"))
         self.continue_menu.addSeparator()
         self.continue_menu.addAction(tr("docker_start_all"), lambda: self._run_docker_action("up"))
@@ -1063,7 +1063,7 @@ class SinglePageDashboard(QWidget):
 
         drawer_hdr = QHBoxLayout()
         drawer_hdr.setSpacing(8)
-        self.btn_toggle_drawer = QPushButton(f"▾ {tr('toggle_drawer')}")
+        self.btn_toggle_drawer = QPushButton(f"▾ {tr('toggle_drawer').replace('&', '&&')}")
         self.btn_toggle_drawer.setObjectName("btn_toggle_drawer")
         self.btn_toggle_drawer.setFlat(True)
         self.btn_toggle_drawer.setStyleSheet(f"color: {COLORS['subheading']}; font-weight: 600; text-align: left; padding: 2px 6px;")
@@ -1960,14 +1960,14 @@ class SinglePageDashboard(QWidget):
         self._drawer_expanded = not self._drawer_expanded
         self.drawer_tabs.setVisible(self._drawer_expanded)
         if self._drawer_expanded:
-            self.btn_toggle_drawer.setText(f"▾ {tr('toggle_drawer')}")
+            self.btn_toggle_drawer.setText(f"▾ {tr('toggle_drawer').replace('&', '&&')}")
             self.drawer_frame.setMaximumHeight(16777215)
             self.splitter.setSizes(self._last_drawer_sizes)
         else:
             sizes = self.splitter.sizes()
             if len(sizes) == 2 and sizes[1] > 40:
                 self._last_drawer_sizes = sizes
-            self.btn_toggle_drawer.setText(f"▸ {tr('toggle_drawer')}")
+            self.btn_toggle_drawer.setText(f"▸ {tr('toggle_drawer').replace('&', '&&')}")
             self.drawer_frame.setMaximumHeight(max(42, self.btn_toggle_drawer.sizeHint().height() + 14))
 
     def _ensure_drawer_open(self, tab_index: int = 0) -> None:

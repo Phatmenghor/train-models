@@ -232,15 +232,24 @@ def mix(dialogue: Path, background: Path, target: Path, *, duck: bool, loudness:
     return target
 
 
-def render_movie(source: Path, audio: Path, target: Path, subtitles: list[tuple[Path, str]] = ()) -> Path:
-    """Copy the video stream, replace the audio with the Khmer mix, and embed soft subtitles."""
+def render_movie(source: Path, audio: Path, target: Path, subtitles: list[tuple[Path, str]] = (),
+                 burn: Path | None = None) -> Path:
+    """Replace the audio with the Khmer mix and embed soft subtitles.
+
+    The video stream is copied untouched unless `burn` names a caption list (see shadow.captions) to overlay.
+    """
     args = ["-i", str(source), "-i", str(audio)]
     for path, _ in subtitles:
         args += ["-i", str(path)]
-    args += ["-map", "0:v:0", "-map", "1:a:0"]
+    if burn:
+        args += ["-f", "concat", "-safe", "0", "-i", str(burn),
+                 "-filter_complex", f"[0:v:0][{len(subtitles) + 2}:v]overlay=0:H-h:eof_action=pass[picture]"]
+    args += ["-map", "[picture]" if burn else "0:v:0", "-map", "1:a:0"]
     for index in range(len(subtitles)):
         args += ["-map", f"{index + 2}:s:0"]
-    args += ["-c:v", "copy", "-c:a", "aac", "-b:a", "192k", "-metadata:s:a:0", "language=khm"]
+    video = (["-c:v", "libx264", "-preset", "medium", "-crf", "18",
+              "-pix_fmt", "yuv420p"] if burn else ["-c:v", "copy"])
+    args += [*video, "-c:a", "aac", "-b:a", "192k", "-metadata:s:a:0", "language=khm"]
     if subtitles:
         args += ["-c:s", "mov_text" if target.suffix == ".mp4" else "srt"]
         for index, (_, language) in enumerate(subtitles):

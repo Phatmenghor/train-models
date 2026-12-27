@@ -12,6 +12,7 @@ NOTES adds a report from someone who listened to the dub, so those findings are 
 """
 import os
 import sys
+import urllib.parse
 from pathlib import Path
 
 from ai_shorten_app_job import call, codex
@@ -27,24 +28,28 @@ PROMPT = ("You are checking the Khmer dubbing script of the film Spring in a Sma
 
 
 CAST_PROMPT = ("Below is the dialogue of the film Spring in a Small Town (1948) in order (id, start second, "
-               "Mandarin). Characters: the wife Zhou Yuwen, her husband Dai Liyan, his young sister Dai Xiu, the "
+               "Mandarin). Characters: the wife Zhou Yuwen, her husband Dai Liyan, his teenage sister Dai Xiu, the "
                "visiting doctor Zhang Zhichen, the old servant Lao Huang. From who is addressed and what is said, "
-               "give the sex of whoever SPEAKS each line. Do not run commands. Output only JSON "
-               "{\"id\": \"m\" or \"f\"} for every id.\n")
+               "name whoever SPEAKS each line, with m for a man, f for a woman or g for a girl. Use exactly one "
+               "name per character throughout (Yuwen, Liyan, Xiu, Zhichen, Huang). Do not run commands. Output "
+               "only JSON {\"id\": [\"name\", \"m\"|\"f\"|\"g\"]} for every id.\n")
+# One Khmer voice reads everyone; pitch is what tells the cast apart.
+PITCH = {"m": "low", "f": "neutral", "g": "higher"}
 
 
 def cast(folder, job_id, lines):
     rows = [f"{i}\t{lines[i]['start']:.1f}\t{lines[i]['zh']}" for i in sorted(lines)]
     spoken = codex(folder, CAST_PROMPT + "\n".join(rows), f"cast-{job_id}")
-    names = {"m": ("Man", "low"), "f": ("Woman", "neutral")}
-    used = set()
-    for key, sex in spoken.items():
-        if int(key) in lines and sex in names:
-            call("PATCH", f"/movie/{job_id}/segments/{int(key)}", {"speaker": names[sex][0]})
-            used.add(sex)
-    for sex in used:
-        call("PATCH", f"/movie/{job_id}/speakers/{names[sex][0]}", {"voice": names[sex][1]})
-    print(job_id, "cast", len(spoken), "of", len(lines), "lines", flush=True)
+    characters = {}
+    for key, value in spoken.items():
+        if int(key) in lines and isinstance(value, list) and len(value) == 2 and value[1] in PITCH:
+            name = str(value[0]).strip()[:40].replace("/", " ")
+            if name:
+                call("PATCH", f"/movie/{job_id}/segments/{int(key)}", {"speaker": name})
+                characters.setdefault(name, PITCH[value[1]])
+    for name, voice in characters.items():
+        call("PATCH", f"/movie/{job_id}/speakers/{urllib.parse.quote(name)}", {"voice": voice})
+    print(job_id, "cast", len(spoken), "of", len(lines), "lines:", characters, flush=True)
 
 
 def main(folder, job_id):

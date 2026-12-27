@@ -186,7 +186,7 @@ def quieten_under_speech(background: Path, voice: Path, reduce_db: float = 3.0) 
 
 
 def speech_only_bed(original: Path, separated: Path, speech: list[tuple[float, float]], target: Path, *,
-                    pad: float = 0.35, fade: float = 0.3, join: float = 1.0) -> float:
+                    pad: float = 0.35, fade: float = 0.8, join: float = 1.0) -> float:
     """Use the separated background only where someone speaks; keep the untouched recording everywhere else.
 
     Separation damages music and effects, so it should not run over scenes without dialogue. `speech` is
@@ -267,10 +267,28 @@ def mix(dialogue: Path, background: Path, target: Path, *, duck: bool, loudness:
                  "[bed][voice]amix=inputs=2:duration=longest:normalize=0[mixed];")
     # A short soundtrack (or a separator dropping tail samples) must never truncate the dub.
     seconds = sf.info(str(dialogue)).duration
-    graph += f"[mixed]atrim=duration={seconds:.6f},loudnorm=I={loudness}:TP=-1.5:LRA=11,alimiter=limit=0.95[out]"
-    ffmpeg("-i", str(dialogue), "-i", str(background), "-filter_complex", graph, "-map", "[out]",
-           "-ar", str(MIX_RATE), "-c:a", "pcm_s16le", str(target))
+    mixed = target.with_name(f"{target.stem}.mixed.wav")
+    try:
+        ffmpeg("-i", str(dialogue), "-i", str(background), "-filter_complex",
+               graph + f"[mixed]atrim=duration={seconds:.6f}[out]", "-map", "[out]", "-ar", str(MIX_RATE),
+               "-c:a", "pcm_f32le", str(mixed))
+        # One gain for the whole film. Normalising while it plays (single-pass loudnorm) turns the music
+        # up in every pause and down under every line.
+        measured = integrated_loudness(mixed)
+        gain = 0.0 if measured is None else loudness - measured
+        ffmpeg("-i", str(mixed), "-af", f"volume={gain:.2f}dB,alimiter=limit=0.84:level=false", "-ar",
+               str(MIX_RATE), "-c:a", "pcm_s16le", str(target))
+    finally:
+        mixed.unlink(missing_ok=True)
     return target
+
+
+def integrated_loudness(path: Path) -> float | None:
+    """EBU R128 loudness of the whole file in LUFS; None when it is silent."""
+    result = subprocess.run(["ffmpeg", "-nostdin", "-hide_banner", "-i", str(path), "-af", "ebur128", "-f",
+                             "null", "-"], capture_output=True, text=True, errors="replace")
+    found = re.findall(r"I:\s+(-?\d+(?:\.\d+)?) LUFS", result.stderr)
+    return float(found[-1]) if found and float(found[-1]) > -69 else None
 
 
 def render_movie(source: Path, audio: Path, target: Path, subtitles: list[tuple[Path, str]] = (),

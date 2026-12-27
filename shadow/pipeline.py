@@ -279,7 +279,7 @@ def fingerprint(run: "Run", stage: str) -> str:
         "probe": lambda: [str(run.source), run.source.stat().st_size, run.source.stat().st_mtime_ns,
                           params.get("check_integrity", True)],
         "extract": lambda: _extract_version(run),
-        "separate": lambda: [run.models["audio"], _model_revision(run.models["audio"]), "quiet-under-speech-v2"],
+        "separate": lambda: [run.models["audio"], _model_revision(run.models["audio"]), "quiet-under-speech-v2", "steady-gain-v1"],
         "transcribe": lambda: [run.models["asr"], _model_revision(run.models["asr"]), profile.beam_size,
                                profile.compute_type, params.get("subtitles"),
                                params.get("use_embedded_subtitles", True), params.get("language"), "word-timestamps-v6"],

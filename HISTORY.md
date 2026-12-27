@@ -1,0 +1,20 @@
+# History (append-only; newest last)
+
+Not needed to resume. Read only to find out why something was done. Details are in `reports/final/` and `git log`.
+
+## 2026-12-26
+- Fixed Whisper timestamp errors that played dubbed speech up to 73 s early; earlier movie figures were wrong.
+
+## 2026-12-27
+- Better recognition and translation defaults, pitch-based casting, To Do tab, per-line job logs.
+- Disk cleanup approved and done (about 117 GB freed).
+- UI tested by real clicks; five UI bugs fixed (`7547c1c`, `e165d9a`).
+- `asr-whisper-base` downloaded; the failed `ultralite` job then completed.
+- ALT zh-km (news, CC BY 4.0) imported and validated as `alt-zh-km-news`, 18,093 rows, 1,326 `number_lost`
+  flags. No rights record: the gate needs film dialogue and person-reviewed records. Its own split is all
+  train, so train from `alt-zh-km/v1`.
+- Translation training test `0a3870e9c155` (`alt-news-smoke`, 30 LoRA steps, CPU): chrF 11.19 to 11.68 on
+  20 samples. A full epoch is estimated at 13 h.
+- OpenSLR 42 (CC BY-SA 4.0) downloaded and imported as `openslr42-km-male`: 2,906 recordings, 16 speakers,
+  3.97 h. Zip sha256 `c0ec9c04...2591`. Voice training needs CUDA.
+- Film rows: AI shortening through the app's edit API, labelled "AI-edited".

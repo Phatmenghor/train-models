@@ -1,12 +1,11 @@
-# Next Agent Handover (shared memory for Claude, Codex CLI, Antigravity)
+# Project reference (rules, decisions, commands)
 
 **Updated:** 2026-12-27 13:25 (+07)
 **Workspace:** `/Users/shadow/Freelance/train-models`, branch `main`, MacBook M1 Pro 16 GB
 
-This is the single shared memory of the project. `AGENTS.md`, `CLAUDE.md` and `GEMINI.md` point here.
-**Keep it current:** update it after each finished step and each owner decision, then commit and push it.
-Do not rely on a chat or on one tool's private memory. Never write secrets, personal details or
-private media into it.
+Stable reference. **Start with [CHECKPOINT.md](CHECKPOINT.md)**, which says what was done last and what is
+next; open this file only when you need a rule, a decision or a command. Past work is in
+[HISTORY.md](HISTORY.md). Never write secrets, personal details or private media into any of them.
 
 ## Read next
 
@@ -38,28 +37,11 @@ this file and the two reports win.
 | OpenSLR 42 Khmer voice (CC BY-SA 4.0) | Download and accept the publisher's release as consent. The publisher's page itself states nothing about consent; this is the owner's decision. |
 | Film rows "Needs Review" | "u can full apply all if good": AI may shorten lines; the result must be labelled AI-edited and unverified. |
 
-## In progress, in order
-
-1. **Translation data: done.** Dataset `alt-zh-km-news` imported (18,093 rows) and validated
-   (1,326 `number_lost` flags). Its own `v1` split is all train: train from `alt-zh-km/v1` instead.
-   **No rights record was written**: the app's gate requires confirming film dialogue (false for news) and a
-   version made of person-reviewed records. So row 03.2 stays Blocked. That is correct.
-2. **Translation training test: done.** Job `0a3870e9c155` (`alt-news-smoke`), 30 LoRA steps on CPU,
-   chrF 11.19 to 11.68 on 20 samples: proves the path works, not that the model is better. A full
-   epoch is estimated at 13 h on this Mac and needs authorization.
-3. **Khmer voice data: done.** Dataset `openslr42-km-male` imported and validated (2,906 recordings,
-   16 speakers, 3.97 h, no issues). Row 03.3 still needs person-reviewed records. Voice training needs CUDA.
-4. **Shorten flagged film lines: running** (`scripts/agent/ai_shorten_app_job.py`) in the latest app runs: 30 s `1036b5527d25`, 5 min `3d65b9edb0b3`,
-   15 min `cb2d4894e532`. Back up each output folder first. Edit with
-   `PATCH /movie/{job}/segments/{id}` `{"km": ..., "editor": "<agent name>"}`, then
-   `POST /jobs/{job}/retry`. `api` and `worker` are already rebuilt.
-5. Run tests, check the dashboard, update reports and this file, commit, push.
-
 ## Commands
 
 ```bash
 docker compose --profile cpu build api worker && docker compose --profile cpu up -d api worker   # never while a job runs
-PYTHONPATH=. .venv/bin/python -m pytest -q tests                 # 233 passing on 2026-12-27
+python3 scripts/agent/status.py test                             # skips if sources are unchanged since the last pass
 docker compose --profile cpu --profile test build test && docker compose --profile test run --rm test
 SHADOW_DATA_DIR=./data/macos-preview .venv/bin/python -m desktop.launcher
 ```

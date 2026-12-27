@@ -164,3 +164,23 @@ be reclaimed; nothing was deleted.
 
 Best video: `data/macos-preview/outputs/spring_15min_best_final3_ai_edited/movie_khmer.mp4`.
 Local-only: `data/macos-preview/outputs/spring_15min_local_only_v2/movie_khmer.mp4`.
+
+## Fourth round: status log and app runs with the current code
+
+The dashboard has a **To Do** tab (under Logs & Results) listing each unfinished task, why, and
+the next step; status changes go to `reports/status_history.log`; new movie jobs log one line per
+quality problem. The 30-second test clip was recut from 236 s because the opening has no dialogue.
+
+App runs in Docker, `lite` profile, local models only:
+
+| Clip | Lines | Flagged | Overrun | Delayed | Sped up | Run time |
+|---|---|---|---|---|---|---|
+| 30 s | 11 | 0 | 2 | 0 | 0 | 229 s |
+| 5 min | 42 | 1 | 4 | 1 | 1 | 783 s |
+| 15 min | 174 | 4 | 14 | 10 | 14 | 2677 s |
+
+The 15-minute run before these changes had 25 flagged, 23 overruns, 28 delayed and 35 sped up.
+None of these clips is clean, and some translations are wrong in meaning (30 s line 2 renders
+"spring" as "hot season"). Dataset, training and commercial rows remain blocked on licensed data.
+
+ការសាកល្បងក្នុងកម្មវិធីប្រសើរជាងមុន ប៉ុន្តែមិនទាន់ស្អាតទាំងស្រុងទេ ហើយការបកប្រែខ្លះខុសន័យ។

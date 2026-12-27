@@ -506,7 +506,9 @@ class MainWindow(QMainWindow):
             self.timer.stop()
 
     def refresh_now(self) -> None:
-        if self.dashboard is not None and self.api.pending < 6 and not self.dashboard.is_refreshing():
+        # Judged before the main screen adds its own requests, which would otherwise always starve open windows.
+        idle = self.api.pending < 6
+        if self.dashboard is not None and idle and not self.dashboard.is_refreshing():
             self.dashboard.refresh()
         for dlg in list(self._tool_dialogs.values()):
             try:
@@ -542,11 +544,12 @@ class MainWindow(QMainWindow):
         self._check_stale()
         if not self._auto_refresh or self._refresh_ms <= 0:
             return
-        if self.dashboard is not None and self.api.pending < 6 and not self.dashboard.is_refreshing():
+        idle = self.api.pending < 6  # see refresh_now
+        if self.dashboard is not None and idle and not self.dashboard.is_refreshing():
             self.dashboard.refresh()
         for dlg in list(self._tool_dialogs.values()):
             try:
-                if dlg.isVisible() and dlg.page.live and self.api.pending < 6 and not dlg.page.is_refreshing():
+                if dlg.isVisible() and dlg.page.live and idle and not dlg.page.is_refreshing():
                     dlg.page.refresh()
             except RuntimeError:
                 pass

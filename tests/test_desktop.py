@@ -1064,7 +1064,8 @@ def test_tools_menu_and_open_tool_dialog(qtbot, window):
     tools_btn = find(window, QPushButton, "btn_tools_menu")
     menu = tools_btn.menu()
     assert menu is not None
-    assert len(menu.actions()) == 12
+    assert len(menu.actions()) == 13
+    assert any(action.text() == "Gemini" for action in menu.actions())
 
     dlg = window.open_tool("models")
     assert dlg is not None
@@ -1351,3 +1352,140 @@ def test_button_labels_keep_their_ampersand(qtbot):
     widget = button("toggle_drawer")
     qtbot.addWidget(widget)
     assert widget.text() == "Logs && Results"  # shown as "Logs & Results", not as a shortcut mark
+
+
+def test_gemini_account_actions(qtbot, ui_window, monkeypatch):
+    from PySide6.QtWidgets import QDialog, QSpinBox
+
+    from desktop.client import ApiError
+
+    base = "/gemini/accounts"
+    path = f"{base}/account-1"
+    account = {}
+    original_request = ui_window.api.request
+    added = "fake-first-key-12345678"
+    replacement = "fake-next-key-87654321"
+
+    def request(method, url, query=None, body=None, timeout=60):
+        if not url.startswith(base):
+            return original_request(method, url, query, body, timeout)
+        if (method, url) == ("GET", base):
+            return [account.copy()] if account else []
+        if (method, url) == ("POST", base):
+            assert body == {"name": "Studio", "priority": 1, "concurrency": 2, "key": added}
+            account.update(id="account-1", name="Studio", priority=1, concurrency=2, enabled=True,
+                           state="cooling", cooldown_seconds=20, key_hint="…5678", requests=0,
+                           failures=0, tokens=0)
+        elif (method, url) == ("PATCH", path):
+            if body == {"key": replacement}:
+                account.update(key_hint="…4321", state="available", cooldown_seconds=0)
+            elif body == {"key": "invalid"}:
+                raise ApiError("422: invalid key")
+            elif "enabled" in body:
+                assert set(body) == {"enabled"}
+                account.update(enabled=body["enabled"], state="bad_key" if body["enabled"] else "disabled")
+            else:
+                assert body == {"name": "Film", "priority": 3, "concurrency": 4}
+                account.update(body)
+        elif (method, url) == ("POST", f"{path}/test"):
+            assert body is None
+            if account["state"] == "bad_key":
+                raise ApiError("403: Gemini rejected the connection")
+            return {"ok": True, "models": ["gemini-2.5-flash", "gemini-2.5-flash-lite"],
+                    "selected": "gemini-2.5-flash"}
+        else:
+            assert (method, url, body) == ("DELETE", path, None)
+            account.clear()
+            return {}
+        return account.copy()
+
+    monkeypatch.setattr(ui_window.api, "request", request)
+    page = open_page(qtbot, ui_window, "gemini")
+    assert not find(ui_window, QPushButton, "gemini_edit").isEnabled()
+    next_key = added
+    key_inputs = []
+
+    def edit_dialog(dialog):
+        key = dialog.findChild(QLineEdit, "gemini_key_input")
+        name = dialog.findChild(QLineEdit, "gemini_name_input")
+        if key is not None:
+            assert key.echoMode() == QLineEdit.Password
+            assert key.text() == ""
+            key.setText(next_key)
+            key_inputs.append(key)
+        if name is not None:
+            assert name.text() == ("Studio" if key is None else "")
+            name.setText("Film" if key is None else "Studio")
+        if key is None:
+            dialog.findChild(QSpinBox, "gemini_priority_input").setValue(3)
+            dialog.findChild(QSpinBox, "gemini_concurrency_input").setValue(4)
+        return QDialog.Accepted
+
+    monkeypatch.setattr(QDialog, "exec", edit_dialog)
+    click(qtbot, ui_window, "gemini_add")
+    assert key_inputs[-1].text() == ""
+    table = pick_row(qtbot, ui_window, "gemini_accounts", "Studio")
+    assert cells(table, 2) == ["Waiting to retry"]
+    click(qtbot, ui_window, "gemini_edit")
+    wait(qtbot, lambda: cells(table) == ["Film"])
+    assert cells(table, 4) == ["3"]
+    assert cells(table, 5) == ["4"]
+
+    click(qtbot, ui_window, "gemini_toggle")
+    wait(qtbot, lambda: cells(table, 2) == ["Disabled"])
+    click(qtbot, ui_window, "gemini_toggle")
+    wait(qtbot, lambda: cells(table, 2) == ["Key rejected"])
+    click(qtbot, ui_window, "gemini_test")
+    wait(qtbot, lambda: "Gemini rejected the connection" in page.message.text())
+
+    next_key = "invalid"
+    click(qtbot, ui_window, "gemini_reconnect")
+    assert key_inputs[-1].text() == ""
+    wait(qtbot, lambda: "Could not save the account" in page.message.text())
+    assert "invalid" not in page.message.text()
+
+    next_key = replacement
+    click(qtbot, ui_window, "gemini_reconnect")
+    assert key_inputs[-1].text() == ""
+    wait(qtbot, lambda: cells(table, 2) == ["Available"])
+    assert cells(table, 1) == ["…4321"]
+    click(qtbot, ui_window, "gemini_test")
+    wait(qtbot, page.models.isVisible)
+    assert "gemini-2.5-flash" in page.message.text()
+    assert page.models.toPlainText().splitlines() == ["gemini-2.5-flash", "gemini-2.5-flash-lite"]
+
+    monkeypatch.setattr(QMessageBox, "exec", lambda dialog: QMessageBox.No)
+    click(qtbot, ui_window, "gemini_remove")
+    assert cells(table) == ["Film"]
+    monkeypatch.setattr(QMessageBox, "exec", lambda dialog: QMessageBox.Yes)
+    click(qtbot, ui_window, "gemini_remove")
+    wait(qtbot, lambda: table.rowCount() == 0)
+
+
+def test_movie_translator_choice_reaches_api(qtbot, ui_window, monkeypatch):
+    request = ui_window.api.request
+    submitted = []
+
+    def fake_request(method, url, query=None, body=None, timeout=60):
+        if (method, url) == ("POST", "/jobs"):
+            submitted.append(body)
+            return {"id": "fake-movie"}
+        return request(method, url, query, body, timeout)
+
+    monkeypatch.setattr(ui_window.api, "request", fake_request)
+    open_page(qtbot, ui_window, "movie")
+    type_into(qtbot, ui_window, "movie_input", "inputs/clip.mp4")
+    choice = find(ui_window, QComboBox, "movie_translator")
+    assert choice.currentData() == "auto"
+    assert [choice.itemData(i) for i in range(choice.count())] == ["auto", "gemini", "local"]
+    click(qtbot, ui_window, "movie_submit")
+    wait(qtbot, lambda: len(submitted) == 1)
+    choose(qtbot, ui_window, "movie_translator", "gemini")
+    click(qtbot, ui_window, "movie_submit")
+    wait(qtbot, lambda: len(submitted) == 2)
+    assert [job["params"]["translator"] for job in submitted] == ["auto", "gemini"]
+    ui_window.toggle_language()
+    wait(qtbot, lambda: find(ui_window, QComboBox, "movie_translator") is not choice)
+    translated = find(ui_window, QComboBox, "movie_translator")
+    assert translated.itemText(translated.findData("local")) == TEXT["local"][1]
+    assert translated.currentData() == "gemini"

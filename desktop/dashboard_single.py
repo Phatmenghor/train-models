@@ -50,6 +50,7 @@ _DOCKER_POLL_INTERVAL_S = 60.0
 
 _TOOL_MENU_ITEMS: tuple[tuple[str, str], ...] = (
     ("models", "models"),
+    ("gemini", "gemini"),
     ("datasets", "datasets"),
     ("translation", "translation"),
     ("voice", "voice"),
@@ -1746,7 +1747,7 @@ class SinglePageDashboard(QWidget):
         elif norm in (
             "models", "datasets", "training", "optimization", "optimize",
             "translation", "voice", "asr", "speaker", "audio",
-            "evaluation", "benchmarks", "reports", "jobs", "settings",
+            "evaluation", "benchmarks", "reports", "jobs", "settings", "gemini",
         ):
             self.app.open_tool(norm)
         else:

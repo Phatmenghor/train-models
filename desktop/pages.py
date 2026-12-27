@@ -10,8 +10,10 @@ from pathlib import Path
 
 from PySide6.QtCore import QObject, QRunnable, Qt, QThreadPool, QTimer, QUrl, Signal
 from PySide6.QtGui import QDesktopServices
-from PySide6.QtWidgets import (QAbstractItemView, QApplication, QCheckBox, QDialog, QDoubleSpinBox, QFormLayout, QFrame,
-                               QGridLayout, QGroupBox, QHBoxLayout, QLabel, QLineEdit, QMessageBox, QProgressBar,
+from PySide6.QtWidgets import (QAbstractItemView, QApplication, QCheckBox, QDialog, QDialogButtonBox,
+                               QDoubleSpinBox, QFormLayout, QFrame,
+                               QGridLayout, QGroupBox, QHBoxLayout, QLabel, QLineEdit, QMessageBox, QPlainTextEdit,
+                               QProgressBar, QSpinBox,
                                QTableWidget, QTableWidgetItem, QTabWidget, QVBoxLayout, QWidget)
 
 from desktop.docker_ctrl import local_data_root
@@ -1781,12 +1783,190 @@ class OptimizationPage(JobPage):
         self.app.api.get("/optimize/reports", self.reports.set_rows, self.reports.error, self)
 
 
+class GeminiPage(Page):
+    live = False
+    accounts_path = "/gemini/accounts"
+
+    def __init__(self, app):
+        super().__init__(app, "gemini")
+        self.busy = False
+        notice = QLabel(tr("gemini_privacy"))
+        notice.setWordWrap(True)
+        notice.setProperty("muted", True)
+        self.body.addWidget(notice)
+        self.table = DataTable([
+            ("name", "name"), ("key_hint", "gemini_key_hint"),
+            ("state", "status", lambda state: tr(f"gemini_state_{state}")),
+            ("cooldown_seconds", "gemini_cooldown"), ("priority", "gemini_priority"),
+            ("concurrency", "gemini_concurrency"), ("requests", "gemini_requests"),
+            ("failures", "gemini_failures"), ("tokens", "gemini_tokens"),
+        ], name="gemini_accounts")
+        self.table.table.setSelectionMode(QAbstractItemView.SingleSelection)
+        self.add_button = button("gemini_add", lambda: self._edit(), "gemini_add", primary=True)
+        self.refresh_button = button("refresh", self.refresh, "gemini_refresh")
+        self.toggle_button = button("gemini_disable", self._toggle, "gemini_toggle")
+        self.actions = [
+            button("gemini_edit", lambda: self._edit(self.table.current()), "gemini_edit"),
+            self.toggle_button,
+            button("gemini_reconnect", lambda: self._edit(self.table.current(), reconnect=True),
+                   "gemini_reconnect"),
+            button("gemini_test", self._test, "gemini_test"),
+            button("gemini_remove", self._remove, "gemini_remove", danger=True),
+        ]
+        self.body.addLayout(row(self.add_button, self.refresh_button, None))
+        self.body.addWidget(self.table, 1)
+        self.body.addLayout(row(*self.actions, None))
+        self.message = QLabel()
+        self.message.setObjectName("gemini_message")
+        self.message.setTextFormat(Qt.PlainText)
+        self.message.setWordWrap(True)
+        self.body.addWidget(self.message)
+        self.models = QPlainTextEdit()
+        self.models.setObjectName("gemini_models")
+        self.models.setReadOnly(True)
+        self.models.setMaximumHeight(160)
+        self.models.hide()
+        self.body.addWidget(self.models)
+        self.table.selected.connect(self._update_buttons)
+        self._update_buttons()
+
+    def _update_buttons(self, *_):
+        account = self.table.current()
+        self.add_button.setEnabled(not self.busy)
+        self.refresh_button.setEnabled(not self.busy)
+        for action in self.actions:
+            action.setEnabled(not self.busy and account is not None)
+        self.toggle_button.setText(tr("gemini_enable" if account and not account["enabled"] else "gemini_disable"))
+
+    def _set_busy(self, busy):
+        self.busy = busy
+        self._update_buttons()
+
+    def refresh(self):
+        if self.busy:
+            return
+        self._set_busy(True)
+
+        def done(accounts):
+            self.table.set_rows(accounts)
+            self._set_busy(False)
+
+        def failed(_):
+            self.table.error(tr("gemini_load_error"))
+            self._set_busy(False)
+
+        self.app.api.get(self.accounts_path, done, failed, self)
+
+    def _send(self, method, path, body=None, *, test=False):
+        self._set_busy(True)
+        self.message.setText(tr("loading"))
+        self.models.clear()
+        self.models.hide()
+        has_key = body is not None and "key" in body
+
+        def done(result):
+            if test:
+                self.message.setText(tr("gemini_connected", model=result["selected"]))
+                self.models.setPlainText("\n".join(result["models"]))
+                self.models.show()
+            else:
+                self.message.setText(tr("done"))
+            self._set_busy(False)
+            self.refresh()
+
+        def failed(error):
+            self.message.setText(tr("gemini_key_error") if has_key else error)
+            self._set_busy(False)
+            self.refresh()
+
+        self.app.api.send(method, path, body, done, failed, self)
+
+    def _edit(self, account=None, *, reconnect=False):
+        action = "gemini_reconnect" if reconnect else "gemini_edit" if account else "gemini_add"
+        dialog = QDialog(self.window())
+        dialog.setWindowTitle(tr(action))
+        form = QFormLayout(dialog)
+        if not reconnect:
+            name = QLineEdit(account["name"] if account else "")
+            name.setObjectName("gemini_name_input")
+            form.addRow(tr("name"), name)
+            priority = QSpinBox()
+            priority.setObjectName("gemini_priority_input")
+            priority.setRange(-2147483648, 2147483647)
+            priority.setValue(account["priority"] if account else 1)
+            form.addRow(tr("gemini_priority"), priority)
+            concurrency = QSpinBox()
+            concurrency.setObjectName("gemini_concurrency_input")
+            concurrency.setRange(1, 2147483647)
+            concurrency.setValue(account["concurrency"] if account else 2)
+            form.addRow(tr("gemini_concurrency"), concurrency)
+        key = None
+        controls = QDialogButtonBox(QDialogButtonBox.Save | QDialogButtonBox.Cancel)
+        controls.button(QDialogButtonBox.Save).setText(tr("save"))
+        controls.button(QDialogButtonBox.Cancel).setText(tr("cancel"))
+        if not account or reconnect:
+            key = QLineEdit()
+            key.setObjectName("gemini_key_input")
+            key.setEchoMode(QLineEdit.Password)
+            key.setInputMethodHints(Qt.ImhSensitiveData | Qt.ImhNoPredictiveText)
+            form.addRow(tr("gemini_api_key"), key)
+            save = controls.button(QDialogButtonBox.Save)
+            save.setEnabled(False)
+            key.textChanged.connect(lambda value: save.setEnabled(bool(value.strip())))
+        controls.accepted.connect(dialog.accept)
+        controls.rejected.connect(dialog.reject)
+        form.addRow(controls)
+
+        try:
+            if dialog.exec() != QDialog.Accepted:
+                return
+            body = {} if reconnect else {
+                "name": name.text().strip(), "priority": priority.value(), "concurrency": concurrency.value(),
+            }
+            if key is not None:
+                body["key"] = key.text().strip()
+        finally:
+            if key is not None:
+                key.setText("")
+            dialog.deleteLater()
+        if account:
+            self._send("PATCH", f"{self.accounts_path}/{account['id']}", body)
+        else:
+            self._send("POST", self.accounts_path, body)
+
+    def _toggle(self):
+        account = self.table.current()
+        self._send("PATCH", f"{self.accounts_path}/{account['id']}", {"enabled": not account["enabled"]})
+
+    def _test(self):
+        account = self.table.current()
+        self._send("POST", f"{self.accounts_path}/{account['id']}/test", test=True)
+
+    def _remove(self):
+        account = self.table.current()
+        confirm = QMessageBox(self.window())
+        confirm.setIcon(QMessageBox.Question)
+        confirm.setWindowTitle(tr("gemini_remove"))
+        confirm.setTextFormat(Qt.PlainText)
+        confirm.setText(tr("gemini_remove_confirm", name=account["name"]))
+        confirm.setStandardButtons(QMessageBox.Yes | QMessageBox.No)
+        confirm.button(QMessageBox.Yes).setText(tr("gemini_remove"))
+        confirm.button(QMessageBox.No).setText(tr("cancel"))
+        confirm.setDefaultButton(QMessageBox.No)
+        answer = confirm.exec()
+        confirm.deleteLater()
+        if answer == QMessageBox.Yes:
+            self._send("DELETE", f"{self.accounts_path}/{account['id']}")
+
+
 class MoviePage(Page):
     def __init__(self, app):
         super().__init__(app, "movie")
         self.form = Form(app, [
             Field("input", "input", "file", required=True),
             Field("mode", "mode", "choice", default="full", options=("subtitle", "dub", "full"), required=True),
+            Field("translator", "translator", "choice", default="auto",
+                  options=("auto", "gemini", "local"), required=True, translated=True),
             Field("profile", "profile", "choice", options=PROFILES),
             Field("subtitles", "subtitles", "file"),
             Field("caption", "caption", "choice", default="khmer",

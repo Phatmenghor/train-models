@@ -33,6 +33,7 @@ from desktop.pages import (
     BenchmarkPage,
     DatasetsPage,
     EvaluationPage,
+    GeminiPage,
     JobPage,
     JobsPage,
     ModelsPage,
@@ -70,6 +71,8 @@ def _create_tool_page(app: "MainWindow", key: str) -> Page | None:
     norm = _TOOL_ALIASES.get(key, key)
     if norm == "models":
         return ModelsPage(app)
+    if norm == "gemini":
+        return GeminiPage(app)
     if norm == "datasets":
         return DatasetsPage(app)
     if norm == "training":

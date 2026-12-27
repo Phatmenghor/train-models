@@ -610,6 +610,7 @@ def _movie_artifact_record(video: Path) -> dict[str, Any]:
         "warnings": warnings,
         "warning_counts": warning_counts,
         "has_quality": bool(quality),
+        "ai_edited": len(quality.get("ai_edited_lines") or []),
         "legacy_report": bool(report or legacy_media_s),
         "processing_completed": bool(video.suffix.lower() == ".mp4" and media_s and 0 < media_s < float("inf")),
     }
@@ -1437,6 +1438,8 @@ def build_workflow_snapshot(
             issues = done["problems"]
             if issues:
                 parts.append(str(issues[0]))
+            if done.get("ai_edited"):
+                parts.append(f"{done['ai_edited']} lines AI-edited, not checked by a Khmer speaker")
             parts.extend(done["warnings"])
             needs_review = bool(issues or done["warnings"])
             movie_steps.append(_make_item(

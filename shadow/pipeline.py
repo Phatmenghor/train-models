@@ -794,6 +794,7 @@ def validate(run: Run) -> dict:
     if report["duplicate_subtitles"]:
         problems.append("duplicate subtitle cues")
     report["missing_translation"] = [s["id"] for s in segments if not s.get("km")]
+    report["ai_edited_lines"] = [s["id"] for s in segments if str(s.get("editorial_source", "")).startswith("ai-edit")]
     report["flagged_translation"] = {s["id"]: s["translation_flags"] for s in segments if s.get("translation_flags")}
     report["flagged_transcription"] = {s["id"]: s["flags"] for s in segments if s.get("flags")}
     if run.mode != "subtitle":

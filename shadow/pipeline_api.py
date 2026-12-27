@@ -51,6 +51,7 @@ class SegmentEdit(BaseModel):
     zh: str | None = Field(None, min_length=1)
     km: str | None = Field(None, min_length=1)
     speaker: str | None = Field(None, min_length=1, max_length=100, pattern=r"^[^/\\]+$")
+    editor: str | None = Field(None, min_length=1, max_length=100)  # who wrote a Khmer edit, if not a person
 
 
 @router.patch("/{job_id}/segments/{segment_id}")
@@ -72,6 +73,9 @@ def edit_segment(job_id: str, segment_id: int, edit: SegmentEdit):
         segment["km"], segment["km_manual"] = khmer.normalize(edit.km), True
         segment["translation_flags"] = translation_checks.check(
             segment["zh"], segment["km"], segment["end"] - segment["start"])
+        segment.pop("editorial_source", None)
+        if edit.editor:
+            segment["editorial_source"] = f"ai-edit: {edit.editor}"
     if edit.speaker is not None:
         segment["speaker"], segment["speaker_manual"] = edit.speaker, True
         profiles = read_json(folder / "speakers.json", {})

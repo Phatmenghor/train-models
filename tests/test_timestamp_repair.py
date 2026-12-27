@@ -309,3 +309,14 @@ def test_a_passing_test_summary_is_not_coloured_as_an_error():
         assert not _LogHighlighter._ERR.search(line)
     for line in ("passed=1, failed=2", "job failed: boom", "10 failed", "RuntimeError: error"):
         assert _LogHighlighter._ERR.search(line)
+
+
+def test_ai_written_lines_are_reported_on_the_film_row(tmp_path):
+    import json
+
+    from desktop.workflow import _movie_artifact_record
+
+    video = tmp_path / "movie_khmer.mp4"
+    video.write_bytes(b"x")
+    (tmp_path / "quality_report.json").write_text(json.dumps({"ai_edited_lines": [3, 4]}))
+    assert _movie_artifact_record(video)["ai_edited"] == 2

@@ -63,7 +63,10 @@ class Review(QDialog):
         self.sources = QComboBox()
         main.addWidget(self.sources)
         suffix = ".mkv" if job["params"].get("container") == "mkv" else ".mp4"
-        self.sources.addItem(label("Khmer dub", "ភាពយន្តភាសាខ្មែរ"), next((f for f in self.outputs if f.suffix == suffix and f.is_file()), self.folder / ("movie_khmer" + suffix)))
+        self.dub = next((f for f in self.outputs if f.suffix == suffix and f.is_file()), self.folder / ("movie_khmer" + suffix))
+        # Languages already drawn into the dubbed picture; the player must not draw them a second time.
+        self.burned = {"khmer": ("km",), "bilingual": ("km", "zh"), "chinese": ("zh",)}.get(job["params"].get("caption"), ())
+        self.sources.addItem(label("Khmer dub", "ភាពយន្តភាសាខ្មែរ"), self.dub)
         for title, path in [
             (label("Original", "ភាពយន្តដើម"), local_file(self.root, job["params"]["input"])),
             (label("Original dialogue", "សន្ទនាដើម"), self.folder / "original_dialogue.wav"),
@@ -186,8 +189,9 @@ class Review(QDialog):
             self.slider.setValue(ms)
         self.time.setText(f"{ms//60000:02}:{ms//1000%60:02}")
         current = next((s for s in self.rows if s["start"] <= ms/1000 < s["end"]), {})
+        hidden = self.burned if self.sources.currentData() == self.dub else ()
         self.caption.setText("\n".join(current.get(k) or "" for k in
-                            (("zh", "km"), ("zh",), ("km",), ())[self.lang.currentIndex()]))
+                            (("zh", "km"), ("zh",), ("km",), ())[self.lang.currentIndex()] if k not in hidden))
 
     def populate(self, data):
         self.rows = data["segments"]

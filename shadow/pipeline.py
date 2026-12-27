@@ -127,7 +127,7 @@ def _voxcpm_edits(run: "Run") -> list:
         if _voice_for(run, speaker) in models:
             profile = profiles.get(speaker, {})
             edits.append([segment["id"], speaker, voxcpm_style(segment.get("emotion")),
-                          [profile.get(field) for field in ("gender", "age", "speed", "gain_db")]])
+                          [profile.get(field) for field in ("gender", "age", "speed", "gain_db", "pitch_offset")]])
     return edits
 
 
@@ -454,6 +454,27 @@ def _character_context(segments: list[dict], profiles: dict[str, dict], notes: s
     return "; ".join(parts) if parts else None
 
 
+# Semitones given to the second, third... character sharing one voice and gender, so they can be told apart.
+CHARACTER_PITCHES = (0.0, -2.5, 2.0, -4.0, 3.5)
+
+
+def _distinct_pitches(segments: list[dict], profiles: dict[str, dict]) -> None:
+    """Give each character a lasting pitch offset, in order of appearance within its voice and gender."""
+    used: dict[tuple, int] = {}
+    for segment in segments:
+        profile = profiles.get(segment.get("speaker", "S1"))
+        # A voice the user chose stays exactly as chosen.
+        if profile is None or profile.get("_seen") or profile.get("voice", "neutral") != "neutral":
+            continue
+        profile["_seen"] = True
+        group = (profile.get("model_id"), profile.get("gender"))
+        number = used.get(group, 0)
+        used[group] = number + 1
+        profile.setdefault("pitch_offset", CHARACTER_PITCHES[number % len(CHARACTER_PITCHES)])
+    for profile in profiles.values():
+        profile.pop("_seen", None)
+
+
 def _dialogue_slot(segments: list[dict], index: int) -> float:
     segment = segments[index]
     next_start = segments[index + 1]["start"] if index + 1 < len(segments) else segment["end"]
@@ -684,6 +705,7 @@ def synthesize(run: Run) -> dict:
         if profile["model_id"] in voxcpm and "voxcpm_variant" not in profile:
             profile["voxcpm_variant"] = next_variant
             next_variant += 1
+    _distinct_pitches(segments, profiles)
     write_json(run.path("speakers.json"), profiles)
     # Group clips so that even a large cast needs just one loaded voice at a time.
     def model_at(index):
@@ -741,7 +763,8 @@ def synthesize(run: Run) -> dict:
                 if media_duration > 0 and segment["start"] + (natural / max(speed, 0.1)) > media_duration:
                     remaining = max(media_duration - segment["start"] - 0.02, 0.1)
                     speed = max(speed, min(natural / remaining, MAX_BOUNDARY_SPEEDUP))
-                media.shape_speech(raw, target, speed=speed, semitones=voice.pitch_of(profile),
+                media.shape_speech(raw, target, speed=speed,
+                                   semitones=voice.pitch_of(profile) + (float(profile.get("pitch_offset", 0)) if profile.get("voice", "neutral") == "neutral" else 0),
                                    gain_db=float(profile.get("gain_db", 0)))
                 _trim_trailing_silence(target)
                 length = sf.info(str(target)).duration

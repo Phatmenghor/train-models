@@ -17,3 +17,17 @@ def test_an_open_window_refreshes_even_when_the_main_screen_queues_many_requests
                              _refresh_ms=5000, _tool_dialogs={"x": SimpleNamespace(isVisible=lambda: True, page=page)})
     getattr(MainWindow, method)(window)
     assert refreshed == [True]
+
+
+def test_characters_sharing_a_voice_and_gender_get_different_lasting_pitches():
+    from shadow.pipeline import _distinct_pitches
+
+    segments = [{"speaker": name} for name in ("A", "B", "C", "A")]
+    profiles = {"A": {"model_id": "v", "gender": "male"}, "B": {"model_id": "v", "gender": "male"},
+                "C": {"model_id": "v", "gender": "female"}}
+    _distinct_pitches(segments, profiles)
+    assert [profiles[n]["pitch_offset"] for n in "ABC"] == [0.0, -2.5, 0.0]
+    profiles["D"] = {"model_id": "v", "gender": "male"}
+    _distinct_pitches(segments + [{"speaker": "D"}], profiles)
+    assert profiles["B"]["pitch_offset"] == -2.5 and profiles["D"]["pitch_offset"] == 2.0
+    assert all("_seen" not in p for p in profiles.values())

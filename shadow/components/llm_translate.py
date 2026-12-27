@@ -13,6 +13,10 @@ from shadow import registry
 from shadow.components.base import Component
 
 STOP_SEQUENCES = ["\n\n", "Chinese:", "中文:"]
+# For lines that do not fit their time: Hy-MT2 ignores a syllable budget but obeys a plain request to be brief.
+TERSE_PROMPT = ("Translate this Chinese film line into very short colloquial spoken Khmer. Use as few words as "
+                "possible, drop particles and repeated words, keep names, numbers and the main meaning. "
+                "Output only the Khmer:\n")
 _PREFIX_RE = re.compile(
     r"""^(?:["'“「`](?:khmer(?:\s+translation)?|translation|output|ភាសាខ្មែរ)["'”」`]|(?:khmer(?:\s+translation)?|translation|output|ភាសាខ្មែរ))\s*[:：]\s*""",
     re.IGNORECASE,
@@ -117,7 +121,7 @@ class LlamaTranslator(Component):
 
     def translate(self, texts: list[str], *, glossary: dict[str, str] | None = None, context: list[str] | None = None,
                   characters: str | None = None, repetition_penalty: float = 1.05, max_length: int | None = None,
-                  target_seconds: float | None = None, **_unused) -> list[str]:
+                  target_seconds: float | None = None, terse_seed: int | None = None, **_unused) -> list[str]:
         self.last_flags = []
         if max_length is not None and max_length <= 0:
             raise ValueError("max_length must be positive")
@@ -133,10 +137,13 @@ class LlamaTranslator(Component):
             else:
                 token_budget = estimate_max_tokens(text, max_length or 200)
             cache_key = (text, context_tuple, glossary_tuple, characters or "", repetition_penalty, token_budget,
-                         round(target_seconds, 2) if target_seconds else None)
+                         round(target_seconds, 2) if target_seconds else None, terse_seed)
             cached = self._cache.get(cache_key)
             if cached is None:
                 prompt = build_prompt(text, glossary, nearby, characters, target_seconds=target_seconds)
+                if terse_seed is not None:
+                    used = "; ".join(f"{k} = {v}" for k, v in (glossary or {}).items() if k in text)
+                    prompt = TERSE_PROMPT + (f"Use these translations: {used}\n" if used else "") + text
                 if hymt:
                     # Reserve room for role markers and the chat template as well as the raw prompt.
                     available = self.model.n_ctx() - len(self.model.tokenize(prompt.encode("utf-8"))) - 32
@@ -149,8 +156,9 @@ class LlamaTranslator(Component):
                 for budget in budgets:
                     reply = self.model.create_chat_completion(
                         messages=[{"role": "user", "content": prompt}],
-                        temperature=0.2, max_tokens=budget, repeat_penalty=repetition_penalty,
-                        stop=STOP_SEQUENCES, **({"seed": 193} if hymt else {}))
+                        temperature=0.2 if terse_seed in (None, 0) else 0.7, max_tokens=budget,
+                        repeat_penalty=repetition_penalty, stop=STOP_SEQUENCES,
+                        **({"seed": terse_seed or 193} if hymt else {}))
                     choice = reply["choices"][0]
                     if choice.get("finish_reason") != "length":
                         break

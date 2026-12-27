@@ -142,6 +142,49 @@ def shape_speech(source: Path, target: Path, *, speed: float = 1.0, semitones: f
     return target
 
 
+def quieten_under_speech(background: Path, voice: Path, reduce_db: float = 8.0) -> None:
+    """Lower `background` in place while the separated `voice` stem is speaking.
+
+    Separation leaves a faint copy of the actors in the background; it is only audible while they speak,
+    so the bed is turned down there and left alone everywhere else. Both files are read in blocks.
+    """
+    info, stem = sf.info(str(background)), sf.info(str(voice))
+    if info.samplerate != stem.samplerate or not info.frames:
+        return
+    hop = max(1, info.samplerate // 20)
+    frames = -(-info.frames // hop)
+
+    def level(path):
+        result = np.zeros(frames, dtype="float32")
+        # Mean square over every channel: averaging the channels first would cancel out-of-phase audio.
+        for index, block in enumerate(sf.blocks(str(path), blocksize=hop, dtype="float32", always_2d=True,
+                                                frames=min(sf.info(str(path)).frames, info.frames))):
+            result[index] = np.sqrt(np.sum(block ** 2) / (hop * block.shape[1]))
+        return result
+
+    def spread(values, width):
+        """Sum over a centred window, keeping the input's length however short it is."""
+        return np.convolve(values, np.ones(width), "full")[width // 2:width // 2 + len(values)]
+
+    voice_level = level(voice)
+    speaking = (voice_level > 10 ** (-42 / 20)) & (voice_level > level(background))
+    # Stay down through pauses under a second (a bed that keeps resurfacing sounds like pumping), keep
+    # 150 ms around the speech for breaths, and fade over about half a second.
+    # Padded so speech at the very start or end of the file is widened and narrowed like any other.
+    joined = spread(np.pad(speaking.astype("float32"), 20), 21) > 0.5
+    joined = spread(joined.astype("float32"), 15) > 14.5
+    gain = 10 ** (-reduce_db * (spread(joined.astype("float32"), 9) / 9)[20:20 + frames] / 20)
+    centres = np.arange(frames) * hop + hop / 2
+    temporary = background.with_name(f"{background.stem}.quiet{background.suffix}")
+    position = 0
+    with sf.SoundFile(temporary, "w", info.samplerate, info.channels, info.subtype) as writer:
+        for block in sf.blocks(str(background), blocksize=info.samplerate * 10, dtype="float32", always_2d=True):
+            samples = np.arange(position, position + len(block))
+            writer.write(block * np.interp(samples, centres, gain).astype("float32")[:, None])
+            position += len(block)
+    temporary.replace(background)
+
+
 def place_clips(target: Path, clips: list[tuple[float, Path]], duration: float, rate: int = MIX_RATE) -> Path:
     """Write each clip at its start time into a silent mono track, one clip in memory at a time."""
     total = round(duration * rate)

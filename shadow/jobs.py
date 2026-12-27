@@ -158,6 +158,8 @@ def transition(job_id: str, target: str, **fields) -> dict:
         if target not in TRANSITIONS[row["status"]]:
             raise ValueError(f"Job {job_id} cannot go from {row['status']} to {target}")
         fields["status"] = target
+        if target == CANCELLED:
+            fields.setdefault("message", "Cancelled")  # not the last "Running <stage>"
         assignments = ",".join(f"{name}=?" for name in fields)
         connection.execute(f"UPDATE jobs SET {assignments} WHERE id=?", (*fields.values(), job_id))
     return get(job_id)
@@ -290,6 +292,8 @@ def recover_interrupted() -> int:
                 error = f"The worker stopped {job['attempts']} times while running this job"
             connection.execute("UPDATE jobs SET status=?, error=?, finished_at=? WHERE id=?",
                                (target, error, now if target in (CANCELLED, FAILED) else None, job["id"]))
+            if target == CANCELLED:
+                connection.execute("UPDATE jobs SET message=? WHERE id=?", ("Cancelled", job["id"]))
             connection.execute("INSERT INTO job_logs(job_id, ts, level, message) VALUES (?, ?, ?, ?)",
                                (job["id"], now, "warning", f"Recovered after restart from {status}"))
     return len(rows)

@@ -502,6 +502,7 @@ class Form(QWidget):
         for item in fields:
             widget, holder = self._make(item)
             widget.setObjectName(f"{name}_{item.key}")
+            widget.setAccessibleName(tr(item.label))
             self.inputs[item.key] = widget
             self.layout_.addRow(tr(item.label), holder)
             item.extra["holder"] = holder

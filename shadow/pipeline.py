@@ -202,14 +202,14 @@ def fingerprint(run: "Run", stage: str) -> str:
         "probe": lambda: [str(run.source), run.source.stat().st_size, run.source.stat().st_mtime_ns,
                           params.get("check_integrity", True)],
         "extract": lambda: _extract_version(run),
-        "separate": lambda: [run.models["audio"], _model_revision(run.models["audio"])],
+        "separate": lambda: [run.models["audio"], _model_revision(run.models["audio"]), "quiet-under-speech-v1"],
         "transcribe": lambda: [run.models["asr"], _model_revision(run.models["asr"]), profile.beam_size,
                                profile.compute_type, params.get("subtitles"),
                                params.get("use_embedded_subtitles", True), params.get("language"), "word-timestamps-v4"],
         "speakers": lambda: [run.models["speaker"], _model_revision(run.models["speaker"]),
                              params.get("num_speakers"), "pitch-gender-v1"],
         "translate": lambda: [run.models["translate"], _model_revision(run.models["translate"]), profile.beam_size,
-                              profile.context_lines, params.get("glossary"), params.get("characters")],
+                              profile.context_lines, params.get("glossary"), params.get("characters"), "terse-retry-v1"],
         "synthesize": lambda: [{m: _model_revision(m) for m in _voice_models(run)},
                                params.get("dual_voice"), params.get("speaker_models"), params.get("pronunciations")],
         "mix": lambda: ["dialogue-fit-v3"],
@@ -297,6 +297,7 @@ def separate(run: Run) -> dict:
         with run.component("audio") as separator:
             separator.separate(run.path("original.wav"), background, run.path("original_dialogue.wav"),
                                check=run.context.check)
+        media.quieten_under_speech(background, run.path("original_dialogue.wav"))
         method, duck = f"model:{run.models['audio']}", False
     else:
         shutil.copyfile(run.path("original.wav"), background)
@@ -419,7 +420,8 @@ def translate(run: Run) -> dict:
                                     for scene, lines in scene_segments.items()}
             # Context adapters share one prompt context across their input list.
             # Surrounding dialogue can make a context model echo Chinese, so the last retry drops it.
-            retry_settings = (({"repetition_penalty": 1.3}, {"context": [], "characters": None})
+            retry_settings = (({"repetition_penalty": 1.3}, {"context": [], "characters": None},
+                               *({"terse_seed": seed} for seed in (0, 7, 11, 29)))
                               if supports_context else RETRY_SETTINGS)
             for offset in range(0, len(pending), 8):
                 batch = pending[offset:offset + 8]
@@ -451,6 +453,9 @@ def translate(run: Run) -> dict:
                                 break
                             if "context" in settings and not {"untranslated_chinese", "not_khmer"} & set(flags):
                                 continue
+                            if "terse_seed" in settings and not (
+                                    {"too_long_for_timing", "untranslated_chinese", "not_khmer"} & set(flags)):
+                                continue
                             retry_options = options | settings
                             if supports_context and "too_long_for_timing" in flags:
                                 retry_options["target_seconds"] = round(min(slot, max(0.15, slot * 0.8)), 2)
@@ -462,6 +467,8 @@ def translate(run: Run) -> dict:
                                 continue  # silence is never an improvement on a flawed line
                             candidate_flags = checks.check(segment["zh"], candidate, duration)
                             candidate_flags += (getattr(translator, "last_flags", None) or [[]])[0]
+                            if set(candidate_flags) - set(flags) - {"too_long_for_timing"}:
+                                continue  # never trade a long line for a lost number or another new fault
                             if ((len(candidate_flags), checks.estimated_seconds(candidate))
                                     < (len(flags), checks.estimated_seconds(output))):
                                 output, flags = candidate, candidate_flags

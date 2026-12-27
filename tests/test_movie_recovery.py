@@ -220,7 +220,9 @@ def test_translate_retries_timing_with_tighter_target_and_prefers_shorter_line(t
     assert translation_checks.check(source, shorter, 0.2) == ["too_long_for_timing"]
     # Length is judged against the dubbing slot: the shorter line fits 1.15s but not 0.2s.
     assert p.translate(run) == {"translated": 1, "flagged": int(next_start < 1)}
-    assert calls == targets
+    # A line that still does not fit also gets four short-wording attempts, at the tighter target.
+    extra = [targets[-1]] * 4 if next_start < 1 else []
+    assert calls == targets + extra
     assert run.segments()[0]["km"] == shorter
 
 

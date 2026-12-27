@@ -124,3 +124,43 @@ after. Docker is still far slower than native macOS, which uses the GPU. The `li
 CPU threads; 8 threads translated a test sentence in 3.4 s against 5.8 s.
 
 Docker ល្បឿនបកប្រែលឿនជាងមុនប្រហែលពីរដង ប៉ុន្តែនៅយឺតជាងដំណើរការផ្ទាល់លើ macOS ច្រើន។
+
+## Third round: shorter local Khmer, quieter leaks, dashboard audit
+
+### ខ្មែរ (សង្ខេប)
+
+- ការបកប្រែក្នុងម៉ាស៊ីន៖ ឃ្លាយឺតក្នុងភាពយន្ត ១៥ នាទី ថយពី ១៩ មកនៅ ១។ ឃ្លាខ្លីខ្លះបាត់ន័យ ឬខុសន័យ ត្រូវការជនជាតិខ្មែរពិនិត្យ។
+- សំឡេងចិនដើមដែលលេចចេញ៖ ថយច្រើន ប៉ុន្តែនៅសល់ព្យាង្គខ្លីមួយនៅនាទី 5:03។
+- ផ្ទាំងគ្រប់គ្រង៖ បានចុចប៊ូតុងទាំងអស់ (មិនបានបង្កើតការងារពិត) និងកែបញ្ហាដែលរកឃើញ។
+
+### Local translation (15 minutes, turbo + Hy-MT2 + glossary, no cloud AI)
+
+| | Flagged | Overrun | Delayed | Sped up |
+|---|---|---|---|---|
+| Before | 19 | 19 | 19 | 21 |
+| With the short-wording retry | 1 | 8 | 1 | 3 |
+
+Lines that do not fit are retried with a "very short colloquial" prompt. This trades detail for
+timing and some short versions are wrong, so these numbers measure fit, not meaning.
+
+### Original-language leaks
+
+A stronger separator (UVR-MDX-NET Voc_FT) was tried and not adopted: it left as many recognisable
+Chinese characters in the background as Spleeter (8 against 5, out of 1,236) and was far slower.
+Instead the background is lowered 8 dB while the original actors speak. On the 03:50-05:30
+excerpt Antigravity now hears one clear syllable (05:03) and two faint traces, slight music
+ducking, and rates intelligibility 8/10. Two hand-added shouts had been placed a second early.
+
+### Dashboard audit
+
+Every button on 14 screens was clicked in English and Khmer with an offscreen window; server
+writes, processes and dialogs were stubbed, so this checks that controls respond without
+errors, not that each operation succeeds. No application exceptions. Fixed: warning text left in
+English on the Khmer screen, form fields without accessible names, cancelled jobs still saying
+"Running". Not checked: the visible macOS window, keyboard-only use, screen readers.
+
+Note: the disk is 98% full (about 10 GB free). Docker images and build cache use most of what can
+be reclaimed; nothing was deleted.
+
+Best video: `data/macos-preview/outputs/spring_15min_best_final3_ai_edited/movie_khmer.mp4`.
+Local-only: `data/macos-preview/outputs/spring_15min_local_only_v2/movie_khmer.mp4`.

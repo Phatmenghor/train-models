@@ -185,3 +185,46 @@ def test_pitch_casting_ignores_bad_cue_times_and_a_strong_second_harmonic(tmp_pa
 
     chosen = {"voice": "neutral", "gender": "male", "voice_manual": True}
     assert _cast_profile(Run(), "S1", chosen) == chosen
+
+
+def test_background_is_lowered_only_while_the_actor_speaks(tmp_path):
+    import numpy as np
+    import soundfile as sf
+
+    from shadow import media
+
+    bed, voice = np.full((16000 * 3, 2), 0.05, dtype="float32"), np.zeros((16000 * 3, 2), dtype="float32")
+    voice[16000:32000] = 0.3
+    sf.write(tmp_path / "bed.wav", bed, 16000)
+    sf.write(tmp_path / "voice.wav", voice, 16000)
+    media.quieten_under_speech(tmp_path / "bed.wav", tmp_path / "voice.wav")
+    result, _ = sf.read(tmp_path / "bed.wav")
+    assert abs(result[24000, 0] - 0.05 * 10 ** (-8 / 20)) < 0.002
+    assert abs(result[4000, 0] - 0.05) < 0.001 and abs(result[44000, 0] - 0.05) < 0.001
+
+
+def test_cancelled_jobs_say_so_and_khmer_warnings_are_translated():
+    from desktop import dashboard_single, i18n
+    from shadow import jobs
+
+    job = jobs.create("movie", {"input": "inputs/film.mp4"})["id"]
+    assert jobs.cancel(job)["message"] == "Cancelled"
+    i18n.set_language("km")
+    try:
+        text = dashboard_single._localized_detail("2 overruns (#1) · 1 missing speech (#2) · 1 cut off (#3)")
+    finally:
+        i18n.set_language("en")
+    assert not any(word in text for word in ("overruns", "missing speech", "cut off"))
+
+
+def test_background_reduction_handles_short_and_out_of_phase_audio(tmp_path):
+    import numpy as np
+    import soundfile as sf
+
+    from shadow import media
+
+    sf.write(tmp_path / "bed.wav", np.full((8000, 2), 0.05), 16000)
+    sf.write(tmp_path / "voice.wav", np.tile([0.3, -0.3], (8000, 1)), 16000)
+    media.quieten_under_speech(tmp_path / "bed.wav", tmp_path / "voice.wav")
+    result, _ = sf.read(tmp_path / "bed.wav")
+    assert len(result) == 8000 and abs(result[4000, 0] - 0.05 * 10 ** (-8 / 20)) < 0.002

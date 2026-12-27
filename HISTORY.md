@@ -28,3 +28,4 @@ Not needed to resume. Read only to find out why something was done. Details are 
 - 2026-12-27: Added the optional local VoxPocket voice via an isolated VoxCPM worker, with persistent
   character references, per-line emotion, and existing tempo fit. Fake-child and related host tests passed
   (105). Real model inference was outside this task.
+- 2026-12-27: Tested the real desktop app on the 30 s clip (start, pause, resume, review playback). Fixed a missing Pillow in the Docker API that broke all movie jobs; kept original audio away from speech; VoxPocket benchmarked and used on a 30 s re-render (AI ratings only). Host 264 passed; Docker tests not rerun.

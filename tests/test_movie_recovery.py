@@ -372,3 +372,17 @@ def test_lite_removes_original_voices_when_the_separator_is_installed(monkeypatc
     context = SimpleNamespace(directory=tmp_path)
     run = p.Run(context, {"input": str(source), "profile": "lite", "models": overrides})
     assert run.models["audio"] == expected
+
+
+def test_utterances_joined_across_silence_become_separate_lines():
+    from shadow.components import asr
+
+    def word(text, start, end):
+        return {"word": text, "start": start, "end": end, "probability": 0.5}
+
+    words = [word("郁", 469.56, 470.04), word("文，", 470.04, 470.2), word("老", 486.54, 487.78)]
+    joined = {"start": 469.56, "end": 487.78, "zh": "郁文，老。", "words": words, "flags": []}
+    first, second = asr.split_at_silences(joined)
+    assert (first["start"], first["end"], second["start"], second["end"]) == (469.56, 470.2, 486.54, 487.78)
+    assert first["zh"].startswith("郁文") and second["zh"].startswith("老")
+    assert asr.split_at_silences(second) == [second]

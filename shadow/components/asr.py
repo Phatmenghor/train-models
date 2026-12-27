@@ -21,6 +21,7 @@ DISPLACED_MAX_SECONDS = 0.35
 MAX_LINE_SECONDS = 7.0
 MIN_LINE_SECONDS = 1.0
 SPLIT_PAUSE_SECONDS = 0.5
+SILENT_GAP_SECONDS = 3.0
 
 
 def speech_regions(audio: np.ndarray, offset: float) -> list[tuple[float, float]]:
@@ -115,6 +116,20 @@ def split_long_segment(segment: dict) -> list[dict]:
         text = chinese.normalize("".join(w["word"] for w in part))
         parts.append({**segment, "start": part[0]["start"], "end": part[-1]["end"], "words": part, "zh": text})
     return [line for part in parts for line in split_long_segment(part)]
+
+
+def split_at_silences(segment: dict) -> list[dict]:
+    """Two utterances joined across seconds of silence are two lines, however short either one is.
+
+    Left joined, the line also hides any speech in the gap from the missed-speech pass.
+    """
+    words = segment.get("words") or []
+    cuts = [i + 1 for i in range(len(words) - 1) if words[i + 1]["start"] - words[i]["end"] >= SILENT_GAP_SECONDS]
+    if not cuts:
+        return [segment]
+    parts = [words[a:b] for a, b in zip([0, *cuts], [*cuts, len(words)])]
+    return [{**segment, "start": part[0]["start"], "end": part[-1]["end"], "words": part,
+             "zh": chinese.normalize("".join(w["word"] for w in part))} for part in parts]
 
 
 def merge_degenerate_repeats(segments: list[dict], speech: list[tuple[float, float]]) -> list[dict]:
@@ -238,6 +253,8 @@ class WhisperASR(Component):
                 if progress:
                     progress((index + min(1.0, (segment["end"] - offset) / (len(audio) / RATE))) / len(bounds))
             chunk = merge_degenerate_repeats(chunk, speech)
+            if lang == "zh":
+                chunk = [line for s in chunk for line in split_at_silences(s)]
             results.extend(chunk)
             results.extend(self._missed_speech(audio, offset, beam_size, results, language=lang))
         results = [line for s in results if not chinese.is_subtitle_credit(s["zh"])

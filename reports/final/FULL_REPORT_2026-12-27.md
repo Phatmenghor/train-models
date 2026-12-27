@@ -9,6 +9,40 @@ unedited, and training is blocked on licensed data.
 
 **គម្រោងមិនទាន់ចប់ទេ។** កម្មវិធីដំណើរការបានពីដើមដល់ចប់ ហើយតេស្តស្វ័យប្រវត្តិទាំងអស់បានឆ្លងកាត់។ ប៉ុន្តែមិនទាន់មានអ្នកនិយាយភាសាខ្មែរណាម្នាក់អនុម័តវីដេអូដែលបានបញ្ចូលសំឡេងជាភាសាខ្មែរនៅឡើយទេ។ ការបកប្រែនៅលើម៉ាស៊ីនមិនទាន់ត្រឹមត្រូវគ្រប់គ្រាន់សម្រាប់ចេញផ្សាយដោយមិនកែសម្រួល ហើយការបណ្តុះបណ្តាលមិនទាន់អាចចាប់ផ្តើមបាន ដោយសារខ្វះទិន្នន័យដែលមានអាជ្ញាបណ្ណសម្រាប់ប្រើក្នុងការបណ្តុះបណ្តាល។
 
+## 0. Corrected movies, later on 2026-12-27 / វីដេអូដែលបានកែតម្រូវ
+
+Folder: `data/macos-preview/outputs/best_2026-12-27/<length>/movie_khmer.mp4`. Earlier renders are kept.
+
+Rendered natively on the M1 Pro GPU with the `professional` profile (large-v3-turbo recognition, voice
+separation, female VITS lowered for men), then every line checked by Codex and flagged lines shortened.
+
+| Clip | Before: overrun / delayed / sped up / flagged | After | Lines rewritten by AI | Antigravity by ear (after) |
+|---|---|---|---|---|
+| 30 s | 2 / 0 / 0 / 0 | 0 / 0 / 0 / 0 | 12 of 13 | 5/10 |
+| 2 min | not recorded | 0 / 0 / 0 / 0 | 4 of 5 | 7.5/10 |
+| 5 min | 4 / 1 / 1 / 1 | 0 / 0 / 0 / 0 | 45 of 48 | 5/10 |
+| 15 min | 14 / 10 / 14 / 4 | 0 / 0 / 0 / 0 | 140 of 166 | SCORE900 |
+
+The "before" figures are the earlier `lite` runs in section 4 (the old 30 s video that was listened to
+was `ultralite`). The scores were given before the last corrections to the 30 s and 5 min files, and
+different listening runs are not strictly comparable.
+
+**Read this before using them:** most of the Khmer is now AI text that no Khmer speaker has checked.
+The local pipeline alone does not reach this. The dialogue was sent to a cloud service.
+
+**Still wrong (heard by Antigravity):** flat single voice for all men; some words pronounced badly by
+the Khmer voice model (និទាឃរដូវ, បន្តិចម្ដងៗ, ទ្វារ, បន្ទប់); Mandarin reported audible at a few
+places in the 5 min film. A test with speech recognition found almost none in the separated background,
+so the mix was not changed. Listen there yourself.
+
+ខ្មែរ៖ ការព្រមានស្វ័យប្រវត្តិទាំងអស់ក្នុងវីដេអូថ្មីទាំងបួនគឺសូន្យ ប៉ុន្តែអត្ថបទខ្មែរភាគច្រើនត្រូវបាន AI
+សរសេរឡើងវិញ ហើយ **មិនទាន់មានអ្នកនិយាយភាសាខ្មែរពិនិត្យទេ**។ សំឡេងនៅតែរាបស្មើ ពាក្យខ្លះបញ្ចេញសំឡេងមិនច្បាស់
+ហើយកន្លែងខ្លះអាចនៅឮសំឡេងចិន។
+
+Also fixed: `lite` now separates voices when the model is installed; ten desktop UI defects; review
+findings from Codex. Tests: 247 passed on macOS; 240 passed and 7 skipped in Docker (its image has no
+video module).
+
 ## 1. What works / អ្វីដែលដំណើរការ
 
 | Area | Evidence | ភស្តុតាង |

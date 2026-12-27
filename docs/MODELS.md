@@ -30,5 +30,5 @@ Whisper is used for Chinese only.
 | tencent/HY-MT1.5-1.8B | | license excludes the EU, UK and South Korea |
 | Qwen3 0.6B–1.7B | Apache-2.0 | Khmer quality unverified |
 | sengtha/khmer-tts-female-v2 (ONNX) | CC-BY-SA-4.0, commercial-friendly voice | needs an adapter and a listening test |
-| openbmb/VoxCPM2 | Apache-2.0, lists Khmer, expressive | needs a GPU of about 8 GB |
+| openbmb/VoxCPM2 | Apache-2.0, lists Khmer, expressive | tried on the 16 GB M1 Pro: swap reached 17 GB, no audio; removed |
 | SenseVoice, Paraformer | lighter Mandarin ASR | no adapter |

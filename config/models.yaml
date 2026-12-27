@@ -300,17 +300,3 @@ models:
     license_note: >-
       10 speakers (6 main male/female). Credit DDD-Cambodia and share under CC-BY-SA-4.0.
 
-  tts-khm-voxcpm2:
-    roles: [pretrained, teacher, evaluation]
-    component: voice
-    adapter: voxcpm
-    source: huggingface
-    repo: openbmb/VoxCPM2
-    revision: 7936080b41163874f38610f46f438e2c0757f9fd
-    license: Apache-2.0
-    commercial_use: true
-    languages: [km, zh]
-    parameters: 2000000000
-    format: PyTorch
-    license_note: >-
-      2B native Khmer zero-shot TTS (~5 GB FP16 weights, ~8 GB VRAM baseline; requires >8 GB VRAM or INT4/INT8 quantization on GTX 1660 SUPER 6 GB).

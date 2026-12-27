@@ -458,7 +458,7 @@ def test_khmer_pronunciation_dict_and_currency_for_speech(tmp_path, monkeypatch)
 
 def test_khmer_voice_candidates_registered_in_catalog():
     models = registry.catalog()
-    for model_id in ("tts-khm-male-vits", "tts-khm-multispeaker-vits", "tts-khm-voxpocket", "tts-khm-voxcpm2"):
+    for model_id in ("tts-khm-male-vits", "tts-khm-multispeaker-vits", "tts-khm-voxpocket"):
         assert model_id in models
         entry = models[model_id]
         assert entry["component"] == "voice"

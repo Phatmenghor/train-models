@@ -23,7 +23,6 @@ Shadow AI Studio · 2026-12-26T16:53:19+07:00 · Generated from project_status.j
 | tts-khm-male-vits | 138.54 | vits | CC-BY-SA-4.0 | True |
 | tts-khm-multispeaker-vits | — | vits | CC-BY-SA-4.0 | — |
 | tts-khm-voxpocket | — | voxcpm | Apache-2.0 | — |
-| tts-khm-voxcpm2 | — | voxcpm | Apache-2.0 | — |
 
 Licenses above come from the catalog. See cards.json for publisher checks. Missing or conflicting metadata requires review. The five individual baseline ZIPs passed independent offline checksum and inference tests. No custom package is approved. The combined size target remains experimental.
 

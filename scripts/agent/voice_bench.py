@@ -33,7 +33,7 @@ CHARACTERS = {"older_man": "An older man, deep warm voice, slow and kind",
               "young_man": "A young man, clear firm voice",
               "young_woman": "A young woman, soft clear voice"}
 # The VITS voices have no characters of their own; men are the male checkpoint where one exists.
-ENGINES = {"voxcpm2": "tts-khm-voxcpm2", "voxpocket": "tts-khm-voxpocket", "vits-female": "tts-khm-female-vits",
+ENGINES = {"voxpocket": "tts-khm-voxpocket", "vits-female": "tts-khm-female-vits",
            "vits-male": "tts-khm-male-vits", "mms": "tts-mms-khm"}
 
 

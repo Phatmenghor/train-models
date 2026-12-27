@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 from functools import wraps
+from typing import Literal
 
 from fastapi import APIRouter
 from pydantic import BaseModel, ConfigDict, Field
@@ -51,6 +52,7 @@ class SegmentEdit(BaseModel):
     zh: str | None = Field(None, min_length=1)
     km: str | None = Field(None, min_length=1)
     speaker: str | None = Field(None, min_length=1, max_length=100, pattern=r"^[^/\\]+$")
+    emotion: str | None = Field(None, max_length=100)
     editor: str | None = Field(None, min_length=1, max_length=100)  # who wrote a Khmer edit, if not a person
 
 
@@ -58,7 +60,7 @@ class SegmentEdit(BaseModel):
 @_exclusive_edit
 def edit_segment(job_id: str, segment_id: int, edit: SegmentEdit):
     if not edit.model_dump(exclude_none=True):
-        raise ValueError("Provide Chinese, Khmer or a speaker ID")
+        raise ValueError("Provide Chinese, Khmer, a speaker ID or an emotion")
     folder = _folder(job_id)
     segments = read_json(folder / "segments.json", [])
     segment = next((s for s in segments if s["id"] == segment_id), None)
@@ -76,6 +78,8 @@ def edit_segment(job_id: str, segment_id: int, edit: SegmentEdit):
         segment.pop("editorial_source", None)
         if edit.editor:
             segment["editorial_source"] = f"ai-edit: {edit.editor}"
+    if edit.emotion is not None:
+        segment["emotion"], segment["emotion_manual"] = edit.emotion, True
     if edit.speaker is not None:
         segment["speaker"], segment["speaker_manual"] = edit.speaker, True
         profiles = read_json(folder / "speakers.json", {})
@@ -92,6 +96,8 @@ class SpeakerEdit(BaseModel):
     name: str | None = Field(None, min_length=1)
     voice: str | None = None
     speed: float | None = Field(None, ge=0.5, le=1.35)
+    gender: Literal["male", "female", "unspecified"] | None = None
+    age: Literal["young", "adult", "older"] | None = None
     gain_db: float | None = Field(None, ge=-60, le=24)
     merge_into: str | None = Field(None, min_length=1)
 
@@ -120,6 +126,8 @@ def edit_speaker(job_id: str, speaker_id: str, edit: SpeakerEdit):
         if edit.voice is not None and edit.voice not in VOICE_PROFILES:
             raise ValueError(f"Unknown voice {edit.voice!r}. Choose one of {sorted(VOICE_PROFILES)}")
         profiles[speaker_id].update(edit.model_dump(exclude_none=True, exclude={"merge_into"}))
+        if edit.gender is not None:
+            profiles[speaker_id]["gender_manual"] = True
         if edit.voice is not None:
             profiles[speaker_id]["voice_manual"] = True  # "neutral" chosen by hand means no automatic lowering
         for segment in segments:

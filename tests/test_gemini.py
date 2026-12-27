@@ -1,0 +1,119 @@
+import io
+import json
+import stat
+import urllib.error
+
+import pytest
+
+from shadow import config, gemini
+
+FIRST, SECOND = "A" * 30 + "1111", "B" * 30 + "2222"
+
+
+@pytest.fixture(autouse=True)
+def data(tmp_path, monkeypatch):
+    monkeypatch.setattr(config, "DATA", tmp_path)
+    monkeypatch.setattr(gemini.time, "sleep", lambda seconds: None)
+    return tmp_path
+
+
+def fail(code, body=None):
+    return urllib.error.HTTPError("https://x", code, "no", {}, io.BytesIO(json.dumps(body or {}).encode()))
+
+
+def answer(items):
+    return {"candidates": [{"content": {"parts": [{"text": json.dumps(items)}]}}],
+            "usageMetadata": {"totalTokenCount": 7}}
+
+
+def test_keys_are_stored_privately_and_never_shown(data):
+    shown = gemini.add("Mine", FIRST)
+    assert FIRST not in json.dumps([shown, gemini.accounts()]) and shown["key_hint"] == "…1111"
+    assert stat.S_IMODE((data / "secrets" / "gemini_accounts.json").stat().st_mode) == 0o600
+    with pytest.raises(ValueError):
+        gemini.add("Again", FIRST)
+    with pytest.raises(ValueError):
+        gemini.add("Bad", "not a key")
+    gemini.update(shown["id"], name="Work", enabled=False)
+    assert gemini.accounts()[0]["state"] == "disabled" and not gemini.configured()
+    gemini.remove(shown["id"])
+    assert gemini.accounts() == []
+
+
+def test_rate_limited_account_waits_and_another_answers(monkeypatch):
+    gemini.add("one", FIRST, priority=1)
+    gemini.add("two", SECOND, priority=2)
+    used = []
+
+    def http(key, path, body=None):
+        used.append(key)
+        if key == FIRST:
+            raise fail(429, {"error": {"details": [{"retryDelay": "42s"}]}})
+        return {"ok": True, "usageMetadata": {}}
+
+    monkeypatch.setattr(gemini, "_http", http)
+    assert gemini.call("models")["ok"]
+    assert gemini.call("models")["ok"]
+    assert used == [FIRST, SECOND, SECOND]  # the limited account is left alone until its time is up
+    first = gemini.accounts()[0]
+    assert first["state"] == "cooling" and 35 < first["cooldown_seconds"] <= 42
+
+
+def test_all_accounts_limited_reports_when_to_resume(monkeypatch):
+    gemini.add("one", FIRST)
+
+    def http(*args):
+        raise fail(429, {"error": {"details": [{"retryDelay": "30s"}]}})
+
+    monkeypatch.setattr(gemini, "_http", http)
+    with pytest.raises(gemini.Unavailable) as caught:
+        gemini.call("models")
+    assert 25 < caught.value.retry_after <= 30 and FIRST not in str(caught.value)
+
+
+def test_rejected_key_is_set_aside_and_outage_is_retried(monkeypatch):
+    gemini.add("one", FIRST, priority=1)
+    gemini.add("two", SECOND, priority=2)
+    outages = [fail(503)]
+
+    def http(key, path, body=None):
+        if key == FIRST:
+            raise fail(403)
+        if outages:
+            raise outages.pop()
+        return {"ok": True}
+
+    monkeypatch.setattr(gemini, "_http", http)
+    assert gemini.call("models")["ok"]
+    assert [a["state"] for a in gemini.accounts()] == ["bad_key", "available"]
+
+
+def test_translation_asks_again_for_missing_lines_reviews_and_caches(monkeypatch):
+    gemini.add("one", FIRST)
+    prompts = []
+
+    def http(key, path, body=None):
+        payload = json.loads(body["contents"][0]["parts"][0]["text"])
+        prompts.append(payload["task"])
+        ids = [line["id"] for line in payload["lines"]]
+        if len(prompts) == 1:
+            ids = ids[:1]  # one line is left out at first
+        return answer([{"id": i, "text": f"ខ្មែរ {i}"} for i in [*ids, 99]])
+
+    monkeypatch.setattr(gemini, "_http", http)
+    lines = [{"id": 1, "zh": "你好", "speaker": "A", "seconds": 1.5}, {"id": 2, "zh": "走吧", "speaker": "B", "seconds": 1}]
+    result = gemini.translate(lines, model="gemini-test")
+    assert result == {1: "ខ្មែរ 1", 2: "ខ្មែរ 2"}
+    assert len(prompts) == 3 and prompts[1].startswith("These lines were left out") and prompts[2].startswith("Review")
+    calls = len(prompts)
+    gemini.translate(lines, model="gemini-test")
+    assert len(prompts) == calls + 1  # only the incomplete first answer was not cached
+
+
+def test_newest_plain_model_is_chosen(monkeypatch):
+    monkeypatch.delenv("SHADOW_GEMINI_MODEL", raising=False)
+    offered = ["gemini-3.5-flash-lite", "gemini-2.5-flash", "gemini-3.8-flash", "gemini-4.0-flash-preview-tts"]
+    assert gemini.choose_model(offered) == "gemini-3.8-flash"
+    assert gemini.choose_model(offered[:1]) == "gemini-3.5-flash-lite"
+    with pytest.raises(gemini.GeminiError):
+        gemini.choose_model(["embedding-001"])

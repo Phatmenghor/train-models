@@ -1,12 +1,11 @@
-"""Khmer speech synthesis with a VITS checkpoint (facebook/mms-tts-khm: one speaker).
-
-The profiles below are pitch and tempo variants of that one voice, made with signal processing.
-They are not different people, and the model has no emotion control.
-"""
+"""Khmer speech synthesis with VITS or a separate VoxCPM runtime."""
 from __future__ import annotations
 
 import json
+import os
+import subprocess
 from pathlib import Path
+from tempfile import TemporaryDirectory
 
 import numpy as np
 import soundfile as sf
@@ -145,4 +144,137 @@ class VitsOnnxVoice(VitsVoice):
         if not audio:
             raise ValueError("The text contains nothing this voice can pronounce")
         sf.write(target, np.concatenate(audio[:-1]), rate, subtype="PCM_16")
+        return target
+
+
+VOXCPM_STYLES = {
+    "whisper": "whispering quietly",
+    "angry": "angry and upset tone",
+    "happy": "happy, smiling tone",
+    "surprised": "surprised and amazed tone",
+    "sad": "sad, low and slow tone",
+    "excited": "excited and energetic",
+    "calm": "calm, slow and steady",
+    "serious": "serious and clear news-reader tone",
+}
+VOXCPM_REFERENCE_TEXT = "ថ្ងៃនេះអាកាសធាតុល្អណាស់។ យើងអាចដើរលេងជុំវិញភូមិ ហើយនិយាយគ្នាបន្តិច។"
+
+
+def voxcpm_style(emotion: str | None) -> str:
+    label = (emotion or "").strip().lower()
+    if label == "whispering":
+        label = "whisper"
+    return VOXCPM_STYLES.get(label, label if label in VOXCPM_STYLES.values() else "")
+
+
+def voxcpm_description(gender: str, age: str, variant: int) -> str:
+    person = {"male": "man", "female": "woman"}.get(gender, "person")
+    resonance = ("bright", "warm", "rounded", "light")[variant % 4]
+    texture = ("smooth", "airy", "slightly grainy", "clear")[variant // 4 % 4]
+    delivery = ("even", "lilting", "crisp", "gentle")[variant // 16 % 4]
+    pace = 125 + variant // 64
+    article = "An" if age in ("adult", "older") else "A"
+    return f"{article} {age} {person}, {resonance} resonance, {texture} voice, {delivery} delivery at {pace} words per minute"
+
+
+class VoxCPMVoice(Component):
+    """Keep the model in its own venv, with one child per loaded adapter."""
+
+    gpu_capable = False  # Device selection happens inside VoxCPM.
+
+    def _load(self):
+        python = os.environ.get("SHADOW_VOXCPM_PYTHON")
+        if not python:
+            raise RuntimeError("VoxCPM needs SHADOW_VOXCPM_PYTHON set to the interpreter with voxcpm 2.0.3")
+        path = registry.path_of(self.model_id).resolve()
+        worker = Path(__file__).with_name("voxcpm_worker.py")
+        env = {**os.environ, "HF_HUB_OFFLINE": "1", "TRANSFORMERS_OFFLINE": "1",
+               "TORCH_FORCE_WEIGHTS_ONLY_LOAD": "1"}
+        env.pop("TORCH_FORCE_NO_WEIGHTS_ONLY_LOAD", None)
+        try:
+            child = subprocess.Popen([python, "-I", "-u", str(worker), str(path), str(self.threads)],
+                                     stdin=subprocess.PIPE, stdout=subprocess.PIPE, text=True, encoding="utf-8",
+                                     env=env)
+        except OSError as error:
+            raise RuntimeError(f"Cannot start VoxCPM with {python!r}: {error}") from error
+        try:
+            self._reply(child, "loading model")
+        except BaseException:
+            self._stop(child)
+            raise
+        return child
+
+    @staticmethod
+    def _reply(child, action: str) -> None:
+        line = child.stdout.readline()
+        if not line:
+            code = child.poll()
+            raise RuntimeError(f"VoxCPM child closed its output while {action} (exit status: {code})")
+        try:
+            reply = json.loads(line)
+        except ValueError as error:
+            raise RuntimeError(f"Invalid VoxCPM response while {action}: {line.strip()!r}") from error
+        if not isinstance(reply, dict) or not reply.get("ok"):
+            detail = reply.get("error", reply) if isinstance(reply, dict) else reply
+            raise RuntimeError(f"VoxCPM failed while {action}: {detail}")
+
+    @staticmethod
+    def _stop(child) -> None:
+        try:
+            try:
+                child.stdin.close()  # EOF is the normal shutdown request.
+            except BrokenPipeError:
+                pass
+            try:
+                child.wait(timeout=5)
+            except subprocess.TimeoutExpired:
+                child.terminate()
+                try:
+                    child.wait(timeout=2)
+                except subprocess.TimeoutExpired:
+                    child.kill()
+                    child.wait()
+        finally:
+            child.stdout.close()
+
+    def unload(self) -> None:
+        try:
+            if self._model is not None:
+                self._stop(self._model)
+        finally:
+            super().unload()
+
+    def pitch_of(self, profile: dict) -> float:
+        return 0.0
+
+    def _generate(self, text: str, target: Path, seed: int, **prompt) -> None:
+        child = self.model
+        request = {"text": text, "target": str(target.resolve()), "seed": seed, "prompt": prompt}
+        try:
+            child.stdin.write(json.dumps(request) + "\n")
+            child.stdin.flush()
+        except OSError as error:
+            raise RuntimeError(f"Cannot send speech request to VoxCPM: {error}") from error
+        self._reply(child, "generating speech")
+
+    def synthesize(self, text: str, target: Path, pronunciations: dict | None = None, seed: int = 555,
+                   *, description: str = "An adult speaker with a clear, steady voice",
+                   reference: Path | None = None, style: str = "") -> Path:
+        text = khmer.verbalize(text, pronunciations)
+        if not text.strip():
+            raise ValueError("The text contains nothing this voice can pronounce")
+        if reference is None:
+            design = f"{description}, {style}" if style else description
+            self._generate(f"({design}){text}", target, seed)
+            return target
+        if not reference.is_file():
+            reference.parent.mkdir(parents=True, exist_ok=True)
+            with TemporaryDirectory(dir=reference.parent) as staging:
+                clip = Path(staging) / "reference.wav"
+                self._generate(f"({description}){VOXCPM_REFERENCE_TEXT}", clip, seed)
+                if sf.info(clip).frames == 0:
+                    raise RuntimeError("VoxCPM generated an empty character reference")
+                clip.replace(reference)
+        self._generate(f"({style}){text}" if style else text, target, seed,
+                       prompt_wav_path=str(reference.resolve()), prompt_text=VOXCPM_REFERENCE_TEXT)
         return target

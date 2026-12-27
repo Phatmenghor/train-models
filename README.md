@@ -33,6 +33,19 @@ Put a video in `data/inputs/`, then:
 
 Results appear in `data/outputs/<name>-<job id>/`.
 
+## Optional offline VoxPocket voice
+
+Register an existing local copy of `muyleanging/VoxPocket-TTS-Khmer` with the model registry. For a local folder, call
+`registry.register_local("tts-khm-voxpocket", Path("/path/to/local/model"), registry.catalog()["tts-khm-voxpocket"])`
+with `registry` from `shadow` and `Path` from `pathlib`. Set `SHADOW_VOXCPM_PYTHON` in the worker environment
+to the Python executable in a separate environment with `voxcpm==2.0.3` already installed.
+
+Set `"models": {"voice": "tts-khm-voxpocket"}` in the movie job, or use
+`"speaker_models": {"S1": "tts-khm-voxpocket"}` to cast one speaker. Set a character's `gender` (`male`, `female`, or `unspecified`)
+and `age` (`young`, `adult`, or `older`) in the job's `speakers.json` or through the speaker edit API.
+Designed reference WAVs live in the job's `voice_references/` folder. Segment `emotion` values can be
+`whisper`, `angry`, `happy`, `surprised`, `sad`, `excited`, `calm`, or `serious`.
+
 ## Documentation
 | Topic | File |
 |---|---|

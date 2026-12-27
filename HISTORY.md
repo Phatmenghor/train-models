@@ -25,3 +25,6 @@ Not needed to resume. Read only to find out why something was done. Details are 
 - 2026-12-27: Docker test had hung on a new UI test (image has no QtMultimedia); those tests now skip there. Fixed Codex review findings (isolated renderer guard, partial separator install, stale report re-render, API token, stale dataset search, paths with spaces). Host 247 passed; Docker 240 passed, 7 skipped.
 - 2026-12-27: Antigravity on the 15 min film: husband in a female voice (speaker clusters merged people) and undubbed Mandarin (lines stretched over 15 s of silence). Split at 3 s silences (test added), added AI casting to ai_review_job.py. 248 tests passed.
 - 2026-12-27: Khmer subtitles burned into the picture by default (shadow/captions.py; Mac ffmpeg has no libass), with a UI choice; button "&" labels fixed; per-character casting in ai_review_job.py. Host 250 passed; Docker 240 passed, 7 skipped. 15 min job 4dcfa52a2936 re-rendered with 5 characters, no automated warnings (not yet re-listened). Codex's VAD-free recovery pass not merged: over 40 min on the 15 min audio without finishing.
+- 2026-12-27: Added the optional local VoxPocket voice via an isolated VoxCPM worker, with persistent
+  character references, per-line emotion, and existing tempo fit. Fake-child and related host tests passed
+  (105). Real model inference was outside this task.

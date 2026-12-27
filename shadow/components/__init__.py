@@ -11,6 +11,7 @@ ADAPTERS = {
     "ct2-translation": ("shadow.components.translate", "CT2Translator"),
     "hf-translation": ("shadow.components.translate", "TransformersTranslator"),
     "llama-translation": ("shadow.components.llm_translate", "LlamaTranslator"),
+    "voxcpm": ("shadow.components.voice", "VoxCPMVoice"),
     "vits": ("shadow.components.voice", "VitsVoice"),
     "vits-onnx": ("shadow.components.voice", "VitsOnnxVoice"),
     "vits-onnx-graphemes": ("shadow.components.voice", "GraphemeVitsVoice"),

@@ -12,6 +12,7 @@ import json
 import shutil
 import time
 from bisect import bisect_left
+from collections.abc import Iterable
 from difflib import SequenceMatcher
 from contextlib import ExitStack
 from pathlib import Path
@@ -20,10 +21,11 @@ import numpy as np
 import soundfile as sf
 
 from shadow import captions, config, jobs, media, registry, subtitles
-from shadow.components import create
+from shadow.components import adapter_name, create
 from shadow.components.base import rss_mb
 from shadow.evaluation import translation_checks as checks
-from shadow.pitch import speaker_genders
+from shadow.components.voice import VOXCPM_REFERENCE_TEXT, voxcpm_description, voxcpm_style
+from shadow.pitch import MALE_BELOW_HZ, speaker_genders
 from shadow.text import khmer
 
 MODES = ("subtitle", "dub", "full")
@@ -98,6 +100,32 @@ def _voice_models(run: "Run") -> tuple[str, ...]:
         raise ValueError("speaker_models must map speaker IDs to voice model IDs")
     defaults = (DUAL_VOICE,) if run.params.get("dual_voice") else (run.models["voice"],)
     return tuple(dict.fromkeys((*defaults, *overrides.values())))
+
+
+def _voxcpm_models(model_ids: Iterable[str]) -> set[str]:
+    found = set()
+    for model_id in model_ids:
+        try:
+            if adapter_name(model_id) == "voxcpm":
+                found.add(model_id)
+        except registry.ModelNotInstalled:
+            pass
+    return found
+
+
+def _voxcpm_edits(run: "Run") -> list:
+    models = _voxcpm_models(_voice_models(run))
+    if not models:
+        return []
+    profiles = read_json(run.path("speakers.json"), {})
+    edits = []
+    for segment in run.segments():
+        speaker = segment.get("speaker", "S1")
+        if _voice_for(run, speaker) in models:
+            profile = profiles.get(speaker, {})
+            edits.append([segment["id"], speaker, voxcpm_style(segment.get("emotion")),
+                          [profile.get(field) for field in ("gender", "age", "speed", "gain_db")]])
+    return edits
 
 
 def _voice_for(run: "Run", speaker: str) -> str:
@@ -199,7 +227,7 @@ class Run:
         write_json(self.path("segments.json"), segments)
 
 
-MANUAL = ("zh_manual", "km_manual", "speaker_manual")
+MANUAL = ("zh_manual", "km_manual", "speaker_manual", "emotion_manual")
 
 
 def _extract_version(run: Run) -> list[str]:
@@ -237,7 +265,10 @@ def fingerprint(run: "Run", stage: str) -> str:
         "validate": lambda: ["drift-v2"],
         "render": lambda: [params.get("container", "mp4"), _caption(params), "captions-v1"],
     }
-    value = json.dumps(inputs.get(stage, lambda: [])(), sort_keys=True, default=str)
+    settings = inputs.get(stage, lambda: [])()
+    if stage == "synthesize" and (edits := _voxcpm_edits(run)):
+        settings.append(edits)
+    value = json.dumps(settings, sort_keys=True, default=str)
     return hashlib.sha256(value.encode()).hexdigest()[:16]
 
 
@@ -272,7 +303,7 @@ def keep_corrections(segments: list[dict], previous: list[dict]) -> list[dict]:
         if best is None or shared(best) < 0.5 * min(old["end"] - old["start"],
                                                                       best["end"] - best["start"]):
             continue
-        for flag, field in zip(MANUAL, ("zh", "km", "speaker")):
+        for flag, field in zip(MANUAL, ("zh", "km", "speaker", "emotion")):
             if old.get(flag):
                 best[field], best[flag] = old[field], True
     return segments
@@ -375,11 +406,20 @@ def speakers(run: Run) -> dict:
     run.save_segments(segments)
     previous = read_json(run.path("speakers.json"), {})
     genders = speaker_genders(run.path("speech_16k.wav"), segments)
-    write_json(run.path("speakers.json"), {
-        # A measurement from an earlier run may belong to different lines, so it is never carried over.
-        name: {**{k: v for k, v in previous.get(name, {"name": name, "voice": "neutral"}).items()
-                  if k not in ("gender", "pitch_hz")}, **genders.get(name, {})}
-        for name in sorted({s["speaker"] for s in segments})})
+    profiles = {}
+    for name in sorted({s["speaker"] for s in segments}):
+        profile = previous.get(name, {"name": name, "voice": "neutral"}).copy()
+        gender, pitch = profile.pop("gender", None), profile.pop("pitch_hz", None)
+        measured = None if pitch is None else ("male" if pitch < MALE_BELOW_HZ else "female")
+        profile.update(genders.get(name, {}))
+        if "voxcpm_variant" in profile or profile.get("gender_manual") or (gender and gender != measured):
+            # Keep an explicit choice or the gender already used for a designed reference.
+            if gender:
+                profile["gender"] = gender
+            else:
+                profile.pop("gender", None)
+        profiles[name] = profile
+    write_json(run.path("speakers.json"), profiles)
     write_json(run.path("turns.json"), turns)
     return {"speakers": len(names), "turns": len(turns)}
 
@@ -559,11 +599,18 @@ def synthesize(run: Run) -> dict:
     folder = run.path("clips")
     folder.mkdir(exist_ok=True)
     failed = []
+    last_voxcpm_error = None
     revisions = {m: _model_revision(m) for m in _voice_models(run)}
+    voxcpm = _voxcpm_models(revisions)
+    next_variant = 1 + max((p.get("voxcpm_variant", -1) for p in profiles.values()), default=-1)
+    job_seed = int.from_bytes(hashlib.sha256(run.directory.name.encode()).digest()[:4], "big")
     for segment in segments:
         speaker = segment.get("speaker", "S1")
         profile = profiles.setdefault(speaker, {"name": speaker, "voice": "neutral"})
         profile["model_id"] = _voice_for(run, speaker)
+        if profile["model_id"] in voxcpm and "voxcpm_variant" not in profile:
+            profile["voxcpm_variant"] = next_variant
+            next_variant += 1
     write_json(run.path("speakers.json"), profiles)
     # Group clips so that even a large cast needs just one loaded voice at a time.
     def model_at(index):
@@ -579,11 +626,23 @@ def synthesize(run: Run) -> dict:
             profile = _cast_profile(run, speaker, profiles[speaker])
             model_id = profile["model_id"]
             inputs = [model_id, revisions[model_id], profile, segment.get("km"), run.params.get("pronunciations")]
+            options = {}
+            if model_id in voxcpm:
+                gender = profile.get("gender") or "unspecified"
+                variant = profile["voxcpm_variant"]
+                description = voxcpm_description(gender, profile.get("age") or "adult", variant)
+                seed = (job_seed + variant) % (2 ** 32)
+                identity = [speaker, model_id, revisions[model_id], description, seed, VOXCPM_REFERENCE_TEXT]
+                key = hashlib.sha256(json.dumps(identity).encode()).hexdigest()[:24]
+                reference = run.path("voice_references") / f"{key}.wav"
+                style = voxcpm_style(segment.get("emotion"))
+                options = {"description": description, "seed": seed, "reference": reference, "style": style}
+                inputs.extend([identity, style])
             if "ៗ" in (segment.get("km") or ""):
                 inputs.append("spoken-repetition-v1")  # re-voice clips made before the sign was expanded
             signature = hashlib.sha256(json.dumps(inputs, sort_keys=True).encode()).hexdigest()[:16]
             if (target.exists() and segment.get("audio", {}).get("signature") == signature
-                    and segment["id"] not in wanted):
+                    and segment["id"] not in wanted and (not options or reference.is_file())):
                 continue
             segment.pop("audio", None)
             if not segment.get("km"):
@@ -596,7 +655,7 @@ def synthesize(run: Run) -> dict:
                 active_model = model_id
             raw = folder / f"{segment['id']:05d}.raw.wav"
             try:
-                voice.synthesize(segment["km"], raw, pronunciations=run.params.get("pronunciations"))
+                voice.synthesize(segment["km"], raw, pronunciations=run.params.get("pronunciations"), **options)
                 _trim_trailing_silence(raw)
                 # The next line's start is the real deadline: a line may use the pause after it.
                 slot = _dialogue_slot(segments, index)
@@ -616,6 +675,8 @@ def synthesize(run: Run) -> dict:
                                     "model": model_id, "signature": signature,
                                     "speed": round(speed, 3), "overrun_seconds": round(max(0, length - slot), 3)}
             except Exception as error:
+                if options:
+                    last_voxcpm_error = error
                 run.context.log(f"Segment {segment['id']}: speech failed: {error}", "warning")
                 failed.append(segment["id"])
                 segment.pop("audio", None)
@@ -626,6 +687,8 @@ def synthesize(run: Run) -> dict:
             _tick(run, "synthesize", count / len(segments))
     run.save_segments(segments)
     if failed and len(failed) == len(segments):
+        if last_voxcpm_error is not None:
+            raise RuntimeError(f"Speech synthesis failed for every line: {last_voxcpm_error}") from last_voxcpm_error
         raise RuntimeError("Speech synthesis failed for every line")
     return {"failed_segments": failed, "speaker_models": {s: p.get("model_id") for s, p in profiles.items()}}
 

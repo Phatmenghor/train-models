@@ -757,7 +757,8 @@ class RouterHub(QWidget):
             doing = DOING.get(self.job.get("stage"), ("", "Starting"))[1]
             parts = [f"[● {word}]", f"{doing}… [{percent}%]", *self.timing()]
         else:
-            last = self.message or (self.log_rows[-1]["message"] if self.log_rows else "Ready: choose a film")
+            readable = [row["message"] for row in self.log_rows if "{" not in row["message"]]  # not raw data
+            last = self.message or (readable[-1] if readable else "Ready: choose a film")
             parts = [f"[● {word}]  {percent}%", last.replace("\n", " ")[:160]]
         self.summary.setText("  |  ".join(parts))
         self.log_toggle.setText(f"{'▼' if self.terminal_open else '▲'} {self.text['terminal']}")

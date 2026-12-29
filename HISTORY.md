@@ -37,3 +37,4 @@ Not needed to resume. Read only to find out why something was done. Details are 
 ## 2026-12-29: all-in-one app and Router Connect Hub
 - Removed the need for the API server, port 8600, worker daemon and Docker in the default mode.
 - New hub page (glass theme, neon pipes, inspector, terminal bar), per-job processes, batch folder, VoxCPM2 4-bit MLX adapter. Host tests 290 passed.
+- Hub polish (SVG icons, hover previews, live load). VoxCPM2 4-bit installed; 30 s film end to end in the app: 164 s, 4 lines overran. Tests 293 passed.

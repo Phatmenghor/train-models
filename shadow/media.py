@@ -4,6 +4,7 @@ from __future__ import annotations
 import json
 import re
 import subprocess
+import tempfile
 from pathlib import Path
 
 import numpy as np
@@ -11,6 +12,9 @@ import soundfile as sf
 
 MEDIA_SUFFIXES = {".mp4", ".mkv", ".mov", ".avi", ".webm", ".ts", ".m4v", ".wav", ".mp3", ".flac", ".m4a"}
 MIX_RATE = 48_000
+LINE_LOUDNESS = -16.0  # LUFS of every dubbed line, and of the finished mix
+PEAK_CEILING_DB = -1.5
+DUCK_DB, DUCK_ATTACK, DUCK_RELEASE = 7.0, 0.06, 0.2
 
 
 class MediaError(RuntimeError):
@@ -226,7 +230,23 @@ def speech_only_bed(original: Path, separated: Path, speech: list[tuple[float, f
     return 1.0 - used / max(position, 1)
 
 
-def place_clips(target: Path, clips: list[tuple[float, Path]], duration: float, rate: int = MIX_RATE) -> Path:
+def line_gain(data: np.ndarray, rate: int, level: float) -> float:
+    """The gain that brings one line to `level` LUFS without its peak passing the ceiling."""
+    peak = float(np.max(np.abs(data), initial=0.0))
+    if peak <= 1e-4:
+        return 1.0
+    with tempfile.TemporaryDirectory() as folder:
+        sample = Path(folder) / "line.wav"
+        # A meter needs a few seconds: a short line is repeated for the measurement only.
+        sf.write(sample, np.tile(data, max(1, -(-3 * rate // len(data)))), rate)
+        measured = integrated_loudness(sample)
+    if measured is None:
+        return 1.0
+    return min(10 ** ((level - measured) / 20), 10 ** (PEAK_CEILING_DB / 20) / peak)
+
+
+def place_clips(target: Path, clips: list[tuple[float, Path]], duration: float, rate: int = MIX_RATE,
+                level: float | None = None) -> Path:
     """Write each clip at its start time into a silent mono track, one clip in memory at a time."""
     total = round(duration * rate)
     with sf.SoundFile(target, "w", rate, 1, "PCM_16") as out:
@@ -242,7 +262,9 @@ def place_clips(target: Path, clips: list[tuple[float, Path]], duration: float, 
             data = data[: max(0, total - position)]
             if not len(data):
                 continue
-            fade = min(int(0.008 * rate), len(data) // 2)
+            if level is not None:
+                data = data * line_gain(data, rate, level)
+            fade = min(int(0.020 * rate), len(data) // 2)
             if fade:
                 data[:fade] *= np.linspace(0, 1, fade, dtype="float32")
                 data[-fade:] *= np.linspace(1, 0, fade, dtype="float32")
@@ -255,7 +277,32 @@ def place_clips(target: Path, clips: list[tuple[float, Path]], duration: float, 
     return target
 
 
-def mix(dialogue: Path, background: Path, target: Path, *, duck: bool, loudness: float = -18.0) -> Path:
+def duck_under(background: Path, voice: Path, target: Path, reduce_db: float = DUCK_DB) -> Path:
+    """Copy `background`, lowered by `reduce_db` while `voice` speaks, with a smooth attack and release."""
+    info = sf.info(str(background))
+    hop = max(1, info.samplerate // 100)
+    stem = sf.info(str(voice))
+    levels = [float(np.max(np.abs(block), initial=0.0))
+              for block in sf.blocks(str(voice), blocksize=max(1, stem.samplerate // 100), dtype="float32")]
+    frames = -(-info.frames // hop)
+    speaking = np.zeros(frames, dtype="float32")
+    speaking[:min(frames, len(levels))] = np.array(levels[:frames]) > 10 ** (-40 / 20)
+    attack, release = np.exp(-0.01 / DUCK_ATTACK), np.exp(-0.01 / DUCK_RELEASE)
+    envelope, now = np.empty(frames, dtype="float32"), 0.0
+    for index, wanted in enumerate(speaking):
+        keep = attack if wanted > now else release
+        envelope[index] = now = keep * now + (1 - keep) * wanted
+    gain = 10 ** (-reduce_db * envelope / 20)
+    centres = np.arange(frames) * hop + hop / 2
+    position = 0
+    with sf.SoundFile(target, "w", info.samplerate, info.channels, "FLOAT") as out:
+        for block in sf.blocks(str(background), blocksize=info.samplerate * 10, dtype="float32", always_2d=True):
+            out.write(block * np.interp(position + np.arange(len(block)), centres, gain).astype("float32")[:, None])
+            position += len(block)
+    return target
+
+
+def mix(dialogue: Path, background: Path, target: Path, *, duck: bool, loudness: float = LINE_LOUDNESS) -> Path:
     """Lay dubbed speech over the background. `duck` lowers an unseparated original while lines play."""
     if duck:
         graph = ("[0:a]aformat=channel_layouts=stereo,asplit=2[voice][key];"
@@ -268,6 +315,9 @@ def mix(dialogue: Path, background: Path, target: Path, *, duck: bool, loudness:
     # A short soundtrack (or a separator dropping tail samples) must never truncate the dub.
     seconds = sf.info(str(dialogue)).duration
     mixed = target.with_name(f"{target.stem}.mixed.wav")
+    lowered = target.with_name(f"{target.stem}.ducked.wav")
+    if not duck:  # a separated bed only needs to make room for the words
+        background = duck_under(background, dialogue, lowered)
     try:
         ffmpeg("-i", str(dialogue), "-i", str(background), "-filter_complex",
                graph + f"[mixed]atrim=duration={seconds:.6f}[out]", "-map", "[out]", "-ar", str(MIX_RATE),
@@ -280,6 +330,7 @@ def mix(dialogue: Path, background: Path, target: Path, *, duck: bool, loudness:
                str(MIX_RATE), "-c:a", "pcm_s16le", str(target))
     finally:
         mixed.unlink(missing_ok=True)
+        lowered.unlink(missing_ok=True)
     return target
 
 

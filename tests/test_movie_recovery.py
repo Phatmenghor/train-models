@@ -65,7 +65,7 @@ def test_consecutive_clip_overruns_do_not_cascade(tmp_path):
         name = f"{index}.wav"
         sf.write(tmp_path / name, samples, rate)
         segments.append({"start": start, "end": start + 3,
-                         "audio": {"file": name, "seconds": 3.25, "speed": 1.30}})
+                         "audio": {"file": name, "seconds": 3.25, "speed": 1.0}})
 
     assert p.schedule(segments)[-1][0] - segments[-1]["start"] > 5
     clips = p.fit_boundary_clips(segments, tmp_path, 80)
@@ -73,8 +73,9 @@ def test_consecutive_clip_overruns_do_not_cascade(tmp_path):
     assert clips[0][0] < segments[0]["start"]
     delays = [segment["audio"]["delay_seconds"] for segment in segments]
     assert min(delays) >= -p.SAFE_EARLY_SHIFT
-    assert max(delays) <= 0.25
-    assert 1.30 < max(segment["audio"]["speed"] for segment in segments) <= p.MAX_BOUNDARY_SPEEDUP
+    # Never crushed past the ceiling: what cannot fit starts late, by less than with no fitting at all.
+    assert max(delays) < p.schedule([{**s, "audio": {**s["audio"]}} for s in segments])[-1][0]
+    assert max(segment["audio"]["speed"] for segment in segments) <= p.MAX_BOUNDARY_SPEEDUP
     for (start, path), (following, _) in zip(clips, clips[1:]):
         assert start + sf.info(path).duration <= following + 0.001
 
@@ -119,13 +120,13 @@ def test_safe_advance_avoids_early_warning_and_extra_tempo(tmp_path):
     first = tmp_path / "first.wav"
     sf.write(first, np.sin(np.arange(int(1.30 * rate)) / 30) * 0.1, rate)
     segments = [
-        {"start": 1.0, "end": 1.75, "audio": {"file": first.name, "seconds": 1.30, "speed": 1.35}},
+        {"start": 1.0, "end": 1.75, "audio": {"file": first.name, "seconds": 1.30, "speed": p.MAX_SPEEDUP}},
         {"start": 2.0, "end": 2.75, "audio": {"file": "next.wav", "seconds": 0.75}},
     ]
     p.fit_boundary_clips(segments, tmp_path, 4)
     first_audio, next_audio = [segment["audio"] for segment in segments]
     assert first_audio["delay_seconds"] == -0.24
-    assert first_audio["speed"] == 1.35
+    assert first_audio["speed"] == p.MAX_SPEEDUP
     assert next_audio["delay_seconds"] == 0.06
 
 
@@ -134,14 +135,14 @@ def test_boundary_tempo_tier_resolves_late_cue_after_normal_headroom_is_spent(tm
     first = tmp_path / "first.wav"
     sf.write(first, np.sin(np.arange(int(1.6 * rate)) / 30) * 0.1, rate)
     segments = [
-        {"start": 0, "end": 1.3, "audio": {"file": first.name, "seconds": 1.6, "speed": 1.35}},
+        {"start": 0, "end": 1.3, "audio": {"file": first.name, "seconds": 1.6, "speed": p.MAX_SPEEDUP}},
         {"start": 1.3, "end": 2, "audio": {"file": "next.wav", "seconds": 0.7}},
     ]
 
     p.fit_boundary_clips(segments, tmp_path, 3)
 
-    assert segments[0]["audio"]["speed"] == 1.45
-    assert 0 < segments[1]["audio"]["delay_seconds"] <= 0.25
+    assert segments[0]["audio"]["speed"] == pytest.approx(p.MAX_BOUNDARY_SPEEDUP, abs=0.001)
+    assert 0 < segments[1]["audio"]["delay_seconds"] <= 0.3
 
 
 def test_translate_skips_model_for_saved_and_manual_lines(tmp_path):

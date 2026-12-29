@@ -12,7 +12,7 @@ import psutil
 from PySide6.QtCore import QEasingCurve, Qt, QTimer, QUrl, QVariantAnimation
 from PySide6.QtGui import QDesktopServices, QFontMetrics
 from PySide6.QtWidgets import (
-    QApplication, QButtonGroup, QComboBox, QDoubleSpinBox, QFileDialog, QFormLayout, QFrame, QHBoxLayout, QLabel,
+    QApplication, QButtonGroup, QCheckBox, QComboBox, QDoubleSpinBox, QFileDialog, QFormLayout, QFrame, QHBoxLayout, QLabel,
     QLineEdit, QMenu, QPlainTextEdit, QProgressBar, QPushButton, QScrollArea, QSpinBox, QToolButton, QVBoxLayout,
     QWidget,
 )
@@ -24,7 +24,7 @@ from desktop.hub.node_card import TEXT_SPACE, status_font
 from desktop.hub.preview import Preview
 from desktop.hub.config import HubConfig
 from desktop.hub.connection_map import NODES, ORDER, ConnectionMap
-from shadow import translation
+from shadow import translation, voice_cast
 
 VIDEO_SUFFIXES = {".mp4", ".mkv", ".mov", ".avi", ".webm", ".m4v"}
 # pipeline stage -> node
@@ -468,6 +468,29 @@ class RouterHub(QWidget):
                               ("Speaker clip", clip_row), ("Clip transcript", self.clip_text),
                               ("cfg_value", self.cfg), ("inference_timesteps", self.steps)):
             form.addRow(label, widget)
+        self.cast_speaker = QComboBox()
+        self.cast_speaker.setObjectName("cast_speaker")
+        self._fit(self.cast_speaker, 22)
+        self.cast_speaker.currentIndexChanged.connect(lambda _: self.render_cast())
+        self.cast_preset = QComboBox()
+        self.cast_preset.setObjectName("cast_preset")
+        self.cast_preset.addItem("Automatic", "")
+        for key, label in voice_cast.PRESET_LABELS.items():
+            self.cast_preset.addItem(label, key)
+        self._fit(self.cast_preset, 22)
+        self.cast_preset.activated.connect(lambda _: self.set_preset())
+        self.cast_play = self._button("cast_play", "Play actor's clip", self.play_clip)
+        self.cast_note = QLabel("")
+        self.cast_note.setObjectName("cast_note")
+        self.cast_note.setWordWrap(True)
+        self.clone_voices = QCheckBox("I may clone these actors")
+        self.clone_voices.setObjectName("cast_clone")
+        self.clone_voices.setChecked(self.config.clone_film_voices)
+        self.clone_voices.toggled.connect(lambda on: self.set_config(clone_film_voices=on))
+        for label, widget in (("Character", self.cast_speaker), ("Voice preset", self.cast_preset)):
+            form.addRow(label, widget)
+        for widget in (self.cast_play, self.cast_note, self.clone_voices):
+            form.addRow(widget)
         layout.addWidget(self.voice_box)
         self.node_actions: dict[str, QPushButton] = {}
         for key, label, slot in (("input", "Choose films…", self.choose_files),
@@ -605,6 +628,39 @@ class RouterHub(QWidget):
         for button in (self.copy_button, self.export_button, self.import_button):
             button.setEnabled(stopped and bool(total) and not self.watch)
         self.resume_button.setEnabled(self.can_resume())
+
+    # --- character voices -------------------------------------------------------------------------
+    def render_cast(self) -> None:
+        profiles = self._read(self.job, "speakers.json", {})
+        cast = self._read(self.job, "voice_cast.json", {"speakers": {}, "similar": []})
+        names = sorted(profiles, key=lambda n: (len(n), n))
+        if names != [self.cast_speaker.itemData(i) for i in range(self.cast_speaker.count())]:
+            self.cast_speaker.blockSignals(True)
+            self.cast_speaker.clear()
+            for name in names:
+                self.cast_speaker.addItem(profiles[name].get("name") or name, name)
+            self.cast_speaker.blockSignals(False)
+        speaker = self.cast_speaker.currentData()
+        self.cast_preset.setCurrentIndex(max(0, self.cast_preset.findData(profiles.get(speaker, {}).get("preset", ""))))
+        stopped = bool(self.job) and self.job["status"] not in (*ACTIVE, "queued") and not self.watch
+        self.cast_preset.setEnabled(stopped and bool(speaker))
+        self.cast_play.setEnabled(bool(cast["speakers"].get(speaker, {}).get("reference")))
+        alike = [next(n for n in pair["speakers"] if n != speaker) for pair in cast["similar"]
+                 if speaker in pair["speakers"]]
+        self.cast_note.setText(f"Sounds like {', '.join(alike[:4])}: merge them in Review, or give them "
+                               "different presets." if alike else "" if names else "No characters yet")
+
+    def set_preset(self) -> None:
+        if self.job and (speaker := self.cast_speaker.currentData()):
+            self.app.api.send("PATCH", f"/movie/{self.job['id']}/speakers/{speaker}",
+                              {"preset": self.cast_preset.currentData()}, ok=lambda _: self.refresh(),
+                              fail=self.app.notify_error, owner=self)
+
+    def play_clip(self) -> None:
+        from shadow import config as paths
+
+        clip = paths.JOBS / self.job["id"] / "voice_cast" / f"{self.cast_speaker.currentData()}.wav"
+        QDesktopServices.openUrl(QUrl.fromLocalFile(str(clip)))
 
     # --- actions ----------------------------------------------------------------------------------
     def set_config(self, **changes) -> None:
@@ -956,6 +1012,8 @@ class RouterHub(QWidget):
         self.inspector_info.setText("\n".join(line for line in lines if line))
         if self.selected == "translator":
             self.render_translator()
+        if self.selected == "voice":
+            self.render_cast()
 
     # --- hover preview ----------------------------------------------------------------------------
     def show_preview(self, key: str, on: bool) -> None:

@@ -7,7 +7,7 @@ from typing import Literal
 from fastapi import APIRouter
 from pydantic import BaseModel, ConfigDict, Field
 
-from shadow import config, db, jobs, web_bridge
+from shadow import config, db, jobs, voice_cast, web_bridge
 from shadow.components.voice import VOICE_PROFILES
 from shadow.evaluation import translation_checks
 from shadow.pipeline import invalidate, read_json, write_json
@@ -100,6 +100,7 @@ class SpeakerEdit(BaseModel):
     age: Literal["young", "adult", "older"] | None = None
     gain_db: float | None = Field(None, ge=-60, le=24)
     merge_into: str | None = Field(None, min_length=1)
+    preset: str | None = None  # a voice_cast preset; "" returns to the automatic voice
 
 
 @router.patch("/{job_id}/speakers/{speaker_id}")
@@ -125,7 +126,13 @@ def edit_speaker(job_id: str, speaker_id: str, edit: SpeakerEdit):
     else:
         if edit.voice is not None and edit.voice not in VOICE_PROFILES:
             raise ValueError(f"Unknown voice {edit.voice!r}. Choose one of {sorted(VOICE_PROFILES)}")
-        profiles[speaker_id].update(edit.model_dump(exclude_none=True, exclude={"merge_into"}))
+        if edit.preset and edit.preset not in voice_cast.PRESETS:
+            raise ValueError(f"Unknown preset {edit.preset!r}. Choose one of {sorted(voice_cast.PRESETS)}")
+        profiles[speaker_id].update(edit.model_dump(exclude_none=True, exclude={"merge_into", "preset"}))
+        if edit.preset is not None:
+            profiles[speaker_id].pop("preset", None)
+            if edit.preset:
+                profiles[speaker_id]["preset"] = edit.preset
         if edit.gender is not None:
             profiles[speaker_id]["gender_manual"] = True
         if edit.voice is not None:

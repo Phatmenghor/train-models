@@ -18,6 +18,7 @@ class HubConfig:
     translator_mode: str = "api"  # api | web
     batch_size: int = 600
     workers: int = 2
+    clone_film_voices: bool = False  # the user confirms they may clone this film's actors
     theme: str = "dark"
 
     @classmethod
@@ -40,6 +41,7 @@ class HubConfig:
     def job_params(self, source: str, uploaded_clip: str = "") -> dict:
         params = {"input": source, "mode": self.mode, "models": {"voice": "tts-voxcpm2"},
                   "cfg_value": self.cfg_value, "inference_timesteps": self.inference_timesteps,
+                  "clone_film_voices": self.clone_film_voices,
                   **self.translate_params()}
         if self.style:
             params["voice_style"] = self.style

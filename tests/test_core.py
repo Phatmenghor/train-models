@@ -478,17 +478,17 @@ def test_end_of_clip_boundary_fitting_prevents_cutoff(tmp_path):
     assert round(sf.info(str(short_tail)).duration, 3) == short_len
 
     # End-of-clip segment (like Test 01: 30.03s clip, last line at 27.5..29.99s) fits cleanly
-    # after trailing silence trim + bounded shift (<= 0.35s) + bounded speedup (<= 1.45x).
+    # after trailing silence trim + bounded shift (<= 0.35s) + bounded speedup (<= 1.18x).
     prev_clip = clips_dir / "00001.wav"
     prev_len = write_tone_with_tail(prev_clip, 1.0, 0.0)
     last_clip = clips_dir / "00002.wav"
-    last_len = write_tone_with_tail(last_clip, 3.0, 0.45)  # 3.45s -> would end at 30.95s (> 30.03s)
+    last_len = write_tone_with_tail(last_clip, 2.7, 0.45)  # 3.15s -> would end at 30.65s (> 30.03s)
 
     segments = [
         {"id": 1, "start": 25.0, "end": 26.0,
          "audio": {"file": "clips/00001.wav", "seconds": prev_len, "speed": 1.0, "overrun_seconds": 0.0}},
         {"id": 2, "start": 27.5, "end": 29.99,
-         "audio": {"file": "clips/00002.wav", "seconds": last_len, "speed": 1.2, "overrun_seconds": 0.96}},
+         "audio": {"file": "clips/00002.wav", "seconds": last_len, "speed": 1.1, "overrun_seconds": 0.96}},
     ]
     fitted = pipeline.fit_boundary_clips(segments, tmp_path, media_duration=30.03)
     start_2 = fitted[1][0]
@@ -499,12 +499,12 @@ def test_end_of_clip_boundary_fitting_prevents_cutoff(tmp_path):
     assert end_2 <= 30.03 + 0.05
     assert segments[1]["start"] + segments[1]["audio"]["delay_seconds"] + segments[1]["audio"]["seconds"] <= 30.03 + 0.05
 
-    # Genuine overflow beyond 1.45x + 0.35s shift is still honestly flagged as cut off.
+    # Genuine overflow beyond 1.18x + 0.35s shift is still honestly flagged as cut off.
     huge_clip = clips_dir / "00003.wav"
     huge_len = write_tone_with_tail(huge_clip, 5.0, 0.0)
     overflow_segments = [
         {"id": 1, "start": 27.5, "end": 29.99,
-         "audio": {"file": "clips/00003.wav", "seconds": huge_len, "speed": 1.2, "overrun_seconds": 2.51}},
+         "audio": {"file": "clips/00003.wav", "seconds": huge_len, "speed": 1.1, "overrun_seconds": 2.51}},
     ]
     fitted_huge = pipeline.fit_boundary_clips(overflow_segments, tmp_path, media_duration=30.03)
     assert overflow_segments[0]["audio"]["speed"] <= pipeline.MAX_BOUNDARY_SPEEDUP + 0.01

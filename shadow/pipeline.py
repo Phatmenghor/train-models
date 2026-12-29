@@ -19,11 +19,11 @@ from pathlib import Path
 import numpy as np
 import soundfile as sf
 
-from shadow import captions, config, gemini, jobs, media, registry, subtitles, translation
+from shadow import captions, config, gemini, jobs, media, registry, subtitles, translation, voice_cast
 from shadow.components import adapter_name, create
 from shadow.components.base import rss_mb
 from shadow.evaluation import translation_checks as checks
-from shadow.components.voice import VOXCPM_REFERENCE_TEXT, voxcpm_description, voxcpm_style
+from shadow.components.voice import VOXCPM_REFERENCE_TEXT, voxcpm_style
 from shadow.pitch import MALE_BELOW_HZ, speaker_genders
 from shadow.text import khmer
 
@@ -36,11 +36,11 @@ MODE_STAGES = {
             "mix", "subtitles", "validate"),
     "full": STAGES,
 }
-MAX_SPEEDUP = 1.35
+MAX_SPEEDUP = 1.15
 # A line that finishes long before the actor stops talking is spoken a little slower, never below this.
-MIN_SLOWDOWN = 0.85
+MIN_SLOWDOWN = 0.90
 SHORT_LINE_SHARE = 0.75
-MAX_BOUNDARY_SPEEDUP = 1.45
+MAX_BOUNDARY_SPEEDUP = 1.18
 SAFE_EARLY_SHIFT = 0.24
 MAX_BOUNDARY_SHIFT = 0.35
 MAX_GAP_ADVANCE = 1.5
@@ -238,7 +238,7 @@ def fingerprint(run: "Run", stage: str) -> str:
                                *[params[k] for k in ("voice_description", "voice_style", "voice_clip",
                                                      "voice_clip_text", "cfg_value", "inference_timesteps")
                                  if params.get(k) is not None]],
-        "mix": lambda: ["steady-gain-v1", "dialogue-fit-v3", "speech-only-bed-v2"],
+        "mix": lambda: ["steady-gain-v1", "dialogue-fit-v3", "speech-only-bed-v2", "line-loudness-duck-v1"],
         "validate": lambda: ["drift-v2"],
         "render": lambda: [params.get("container", "mp4"), _caption(params), "captions-v1"],
     }
@@ -454,6 +454,34 @@ def speakers(run: Run) -> dict:
     return {"speakers": len(names), "turns": len(turns)}
 
 
+def _cast_voices(run: Run, segments: list[dict], profiles: dict[str, dict], job_seed: int) -> dict[str, dict]:
+    """Fix every character's voice before any line is spoken, and record it in voice_cast.json."""
+    stems = run.path("original_dialogue.wav"), run.path("background.wav")
+    cast, clips = {}, {}
+    for name in sorted({s.get("speaker", "S1") for s in segments}):
+        profile = profiles[name]
+        variant = profile["voxcpm_variant"]
+        entry = {"preset": profile.get("preset"), "seed": (job_seed + variant) % (2 ** 32),
+                 "description": profile.get("description") or run.params.get("voice_description")
+                 or voice_cast.description(profile, variant),
+                 "pitch_offset": profile.get("pitch_offset", 0), "reference": None}
+        if all(path.is_file() for path in stems):
+            entry["reference"] = voice_cast.best_reference(segments, name, *stems,
+                                                           run.path("voice_cast") / f"{name}.wav")
+        if entry["reference"]:
+            clips[name] = run.path("voice_cast") / entry["reference"]["file"]
+            if run.params.get("clone_film_voices"):  # only with the user's confirmation of permission
+                entry["clone"] = {"file": entry["reference"]["file"], "text": entry["reference"]["text"]}
+        cast[name] = entry
+    pitches = {name: profiles[name]["pitch_hz"] for name in cast if profiles[name].get("pitch_hz")}
+    alike = voice_cast.similar(pitches, voice_cast.embeddings(run.models["speaker"], clips))
+    write_json(run.path("voice_cast.json"), {"speakers": cast, "similar": alike})
+    if alike:
+        run.context.log("Voices that sound alike (merge them or give them different presets): "
+                        + ", ".join("+".join(item["speakers"]) for item in alike[:10]), "warning")
+    return cast
+
+
 # Semitones given to the second, third... character sharing one voice and gender, so they can be told apart.
 CHARACTER_PITCHES = (0.0, -2.5, 2.0, -4.0, 3.5)
 
@@ -652,6 +680,7 @@ def synthesize(run: Run) -> dict:
             next_variant += 1
     _distinct_pitches(segments, profiles)
     write_json(run.path("speakers.json"), profiles)
+    cast = _cast_voices(run, segments, profiles, job_seed)
     voice = None
     with ExitStack() as stack:
         for count, segment in enumerate(segments, 1):
@@ -662,19 +691,21 @@ def synthesize(run: Run) -> dict:
             profile = profiles[speaker]
             gender = profile.get("gender") or "unspecified"
             variant = profile["voxcpm_variant"]
-            custom = profile.get("description") or run.params.get("voice_description")  # this speaker's first
-            description = custom or voxcpm_description(gender, profile.get("age") or "adult", variant)
-            seed = (job_seed + variant) % (2 ** 32)
+            description, seed = cast[speaker]["description"], cast[speaker]["seed"]
             identity = [speaker, model_id, revision, description, seed, VOXCPM_REFERENCE_TEXT]
             key = hashlib.sha256(json.dumps(identity).encode()).hexdigest()[:24]
-            reference = run.path("voice_references") / f"{key}.wav"
+            # A preset's anchor is designed once and shared by every film; other voices belong to their film.
+            anchors = config.DATA / "voices" / "presets" if profile.get("preset") else run.path("voice_references")
+            reference = anchors / f"{key}.wav"
             style = voxcpm_style(segment.get("emotion")) or run.params.get("voice_style") or ""
             options = {"description": description, "seed": seed, "reference": reference, "style": style}
             if clip := run.params.get("voice_clip"):
                 options.update(clip=config.safe_path(clip, roots=(config.INPUTS,)),
                                clip_text=run.params.get("voice_clip_text") or "")
+            elif own := cast[speaker].get("clone"):
+                options.update(clip=run.path("voice_cast") / own["file"], clip_text=own["text"])
             inputs = [model_id, revision, profile, segment.get("km"), run.params.get("pronunciations"), identity, style,
-                      "tag-not-spoken-v1", _voice_tuning(run), run.params.get("voice_clip"),
+                      "tag-not-spoken-v1", _voice_tuning(run), run.params.get("voice_clip"), cast[speaker].get("clone"),
                       run.params.get("voice_clip_text")]
             if "ៗ" in (segment.get("km") or ""):
                 inputs.append("spoken-repetition-v1")  # re-voice clips made before the sign was expanded
@@ -887,7 +918,8 @@ def mix(run: Run) -> dict:
     segments = run.segments()
     clips = fit_boundary_clips(segments, run.directory, float(info["duration"]))
     run.save_segments(segments)
-    dialogue = media.place_clips(run.path("khmer_dialogue.wav"), clips, info["duration"])
+    dialogue = media.place_clips(run.path("khmer_dialogue.wav"), clips, info["duration"],
+                                 level=media.LINE_LOUDNESS)
     bed, original_share = run.path("background.wav"), None
     if separation["method"].startswith("model:") and run.path("original_dialogue.wav").exists():
         bed = run.path("background_mix.wav")

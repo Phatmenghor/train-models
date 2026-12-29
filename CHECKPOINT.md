@@ -12,8 +12,8 @@
   speaker labels merged and ages set by hand): 69 lines, 5 long (max 0.73 s), 3 late (max 0.73 s).
   Older 3 min versions are in the Trash (`shadow-older-3min-2026-12-29`).
 
-- Smoother voices: very short neighbouring lines are joined, slowing limited to 0.97. Same job, `movie_khmer (2).mp4`
-  (compare with `movie_khmer.mp4`): 57 lines, 2 long, 2 late (max 0.51 s).
+- Smoother voices: very short neighbouring lines are joined, slowing limited to 0.97. Same job, `movie_khmer.mp4`
+  (the user chose it; previous version is in the Trash): 57 lines, 2 long, 2 late (max 0.51 s).
 
 ## Next
 1. User listens to the new clip and the bank voices.

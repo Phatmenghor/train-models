@@ -51,6 +51,12 @@ KM = {
     # short words on the node cards
     "READY": "រួចរាល់", "MISSING": "ខ្វះ", "WAITING": "រង់ចាំ", "NO FILE": "គ្មានឯកសារ", "NO KEY": "គ្មានកូនសោ",
     "NOT INSTALLED": "មិនទាន់ដំឡើង", "IDLE": "ទំនេរ", "WATCHING": "កំពុងតាមដាន", "APP DATA": "ក្នុងកម្មវិធី",
+    "INSPECTING": "ពិនិត្យ", "EXTRACTING": "ទាញសំឡេង", "SCENES": "ឈុត", "SPLITTING": "បំបែកសំឡេង",
+    "TRANSCRIBING": "សរសេរសំដី", "SPEAKERS": "អ្នកនិយាយ", "TRANSLATING": "កំពុងបកប្រែ", "VOICING": "បញ្ចេញសំឡេង",
+    "MIXING": "លាយសំឡេង", "SUBTITLES": "អក្សររត់", "RENDERING": "បង្កើតវីដេអូ", "CHECKING": "ផ្ទៀងផ្ទាត់",
+    "TEXT ONLY": "តែអត្ថបទ", "young woman, gentle voice": "ស្ត្រីវ័យក្មេង សំឡេងទន់ភ្លន់",
+    "a recording you may clone": "សំឡេងដែលអ្នកមានសិទ្ធិចម្លង",
+    "exact words in the clip (optional)": "ពាក្យពិតក្នុងសំឡេង (ស្រេចចិត្ត)",
     "DONE": "រួច", "FAILED": "បរាជ័យ", "PAUSED": "បានផ្អាក", "STARTING": "ចាប់ផ្តើម",
 }
 _PATTERNS = ((r"(\d+) QUEUED", r"\1 រង់ចាំ"), (r"(\d+) FILMS?", r"\1 ការងារ"), (r"(\w+) SELECTED", r"បានជ្រើស \1"),

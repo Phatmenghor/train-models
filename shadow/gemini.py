@@ -282,7 +282,7 @@ def models(account_id: str | None = None) -> list[str]:
 
 
 MODEL_CACHE_SECONDS = 6 * 3600
-MAX_SILENT_MODELS = 3  # this many without any answer and the problem is not the model
+MAX_SILENT_MODELS = 4  # this many without any answer and the problem is not the model
 # names that are not plain text-in, text-out models
 _NOT_TEXT = re.compile(r"embed|tts|audio|live|image|banana|lyria|genie|veo|imagen|omni|decision|robotics|"
                        r"computer-use|transcribe|aqa|customtools|-latest$")

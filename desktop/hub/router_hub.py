@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import json
+from html import escape
 import re
 import subprocess
 import time
@@ -12,8 +13,8 @@ import psutil
 from PySide6.QtCore import QEasingCurve, Qt, QTimer, QUrl, QVariantAnimation
 from PySide6.QtGui import QDesktopServices, QFontMetrics
 from PySide6.QtWidgets import (
-    QApplication, QButtonGroup, QCheckBox, QComboBox, QDoubleSpinBox, QFileDialog, QFormLayout, QFrame, QHBoxLayout, QLabel,
-    QLineEdit, QMenu, QPlainTextEdit, QProgressBar, QPushButton, QScrollArea, QSpinBox, QToolButton, QVBoxLayout,
+    QApplication, QButtonGroup, QCheckBox, QComboBox, QDoubleSpinBox, QFileDialog, QFormLayout, QFrame, QHBoxLayout, QInputDialog, QLabel,
+    QLineEdit, QMenu, QMessageBox, QPlainTextEdit, QProgressBar, QPushButton, QScrollArea, QSpinBox, QToolButton, QVBoxLayout,
     QWidget,
 )
 
@@ -21,6 +22,7 @@ from desktop import theme
 from desktop.apple_hardware import gpu_sample
 from desktop.khmer import localize, say
 from desktop.hub import icons
+from shadow import gemini, voice_bank, voice_memory
 from shadow.quota import badge
 from desktop.hub.node_card import TEXT_SPACE, status_font
 from desktop.hub.preview import Preview
@@ -523,6 +525,27 @@ class RouterHub(QWidget):
             form.addRow(label, widget)
         for widget in (self.cast_play, self.cast_note, self.clone_voices):
             form.addRow(widget)
+        # voices per character, remembered for reruns and later episodes
+        self.cast_table = QLabel("")
+        self.cast_table.setObjectName("cast_table")
+        self.cast_table.setTextFormat(Qt.RichText)
+        self.cast_table.setWordWrap(True)
+        form.addRow(self.cast_table)
+        self.bank_combos: dict[str, QComboBox] = {}
+        for slot, label in (("primary_voice_id", "Bank voice"), ("angry", "When angry"), ("excited", "When excited"),
+                            ("warm", "When warm"), ("fx", "Sound effect")):
+            combo = QComboBox()
+            combo.setObjectName(f"bank_{slot}")
+            self._fit(combo, 22)
+            combo.activated.connect(lambda _, name=slot: self.set_voice(name))
+            self.bank_combos[slot] = combo
+            form.addRow(label, combo)
+        for name, label, slot in (("bank_play", "Play bank voice", self.play_bank),
+                                  ("bank_import", "Import a voice…", self.import_voice),
+                                  ("bank_revoice", "Re-voice this character", self.revoice)):
+            button = self._button(name, label, slot)
+            setattr(self, name, button)
+            form.addRow(button)
         layout.addWidget(self.voice_box)
         self.node_actions: dict[str, QPushButton] = {}
         for key, label, slot in (("input", "Choose films…", self.choose_files),
@@ -692,6 +715,100 @@ class RouterHub(QWidget):
         self.cast_note.setText(f"Sounds like {', '.join(alike[:4])}: merge them in Review, or give them "
                                "different presets." if alike else "" if names else say("No characters yet"))
 
+    def _memory(self) -> tuple[str, str]:
+        """(project, remembered character) of the speaker shown, empty when there is no film."""
+        speaker = self.cast_speaker.currentData()
+        if not self.job or not speaker:
+            return "", ""
+        cast = self._read(self.job, "voice_cast.json", {}).get("speakers", {})
+        return voice_memory.project(self.job["params"]), cast.get(speaker, {}).get("memory_id") or speaker
+
+    def render_bank(self) -> None:
+        project, character = self._memory()
+        bank = voice_bank.voices()
+        entry = voice_memory.load(project).get(character, {}) if project else {}
+        for slot, combo in self.bank_combos.items():
+            if slot == "fx":
+                options = [(say(label), key) for key, label in (("", "Automatic"), ("phone", "Telephone"),
+                           ("pa_reverb", "Loudspeaker hall"), ("indoor_warm", "Room"))]
+                value = entry.get("fx", "")
+            else:
+                first = "Automatic" if slot == "primary_voice_id" else "Same as usual"
+                options = [(say(first), "")] + [(voice["name"], key) for key, voice in bank.items()]
+                value = (entry.get(slot, "") if slot == "primary_voice_id"
+                         else entry.get("emotions", {}).get(slot, ""))
+            if [combo.itemData(i) for i in range(combo.count())] != [key for _, key in options]:
+                combo.clear()
+                for label, key in options:
+                    combo.addItem(label, key)
+            combo.setCurrentIndex(max(0, combo.findData(value)))
+            combo.setEnabled(bool(project) and not self.watch)
+        chosen = voice_bank.get(entry.get("primary_voice_id"))
+        self.bank_play.setEnabled(bool(chosen and chosen["file"].is_file()))
+        self.bank_revoice.setEnabled(bool(project) and not self.watch and self.job["status"] not in (*ACTIVE, "queued"))
+        self.cast_table.setText(self.cast_summary(project, bank))
+
+    def cast_summary(self, project: str, bank: dict) -> str:
+        segments = self._read(self.job, "segments.json", []) if project else []
+        if not segments:
+            return ""
+        cast = self._read(self.job, "voice_cast.json", {}).get("speakers", {})
+        memory, counts = voice_memory.load(project), {}
+        for segment in segments:
+            counts[segment.get("speaker", "S1")] = counts.get(segment.get("speaker", "S1"), 0) + 1
+        rows = []
+        for speaker, lines in sorted(counts.items(), key=lambda item: -item[1]):
+            entry = memory.get(cast.get(speaker, {}).get("memory_id") or speaker, {})
+            voice = bank.get(entry.get("primary_voice_id"), {}).get("name") or say("Automatic")
+            age = (entry.get("gender_age") or "").replace("_", " ")
+            rows.append(f"<tr><td>{escape(entry.get('display_name') or speaker)}<br><small>{escape(age)} · "
+                        f"{escape(voice)}</small></td><td align='right'>{lines}</td></tr>")
+        return f"<table width='100%' cellspacing='2'>{''.join(rows)}</table>"
+
+    def set_voice(self, slot: str) -> None:
+        project, character = self._memory()
+        if not project:
+            return
+        value = self.bank_combos[slot].currentData()
+        change = {slot: value} if slot in ("primary_voice_id", "fx") else {"emotions": {slot: value}}
+        voice_memory.update(project, character, **change)
+        self.render_state()
+
+    def play_bank(self) -> None:
+        if voice := voice_bank.get(self.bank_combos["primary_voice_id"].currentData()):
+            QDesktopServices.openUrl(QUrl.fromLocalFile(str(voice["file"])))
+
+    def import_voice(self) -> None:
+        path, _ = QFileDialog.getOpenFileName(self, say("Choose a 3 to 8 second recording"), "",
+                                              "Audio (*.wav *.mp3 *.m4a *.flac)")
+        if not path:
+            return
+        name, ok = QInputDialog.getText(self, say("Import a voice…"), say("Voice name"), text=Path(path).stem)
+        if not ok:
+            return
+        age, ok = QInputDialog.getItem(self, say("Import a voice…"), say("Age and sex"),
+                                       list(gemini.ARCHETYPES), 0, False)
+        if not ok:
+            return
+        allowed = QMessageBox.question(self, say("Import a voice…"),
+                                       say("Do you have permission from this person to use their voice?"))
+        try:
+            voice_bank.add(Path(path), name, age, permission=allowed == QMessageBox.Yes)
+        except (ValueError, RuntimeError, OSError) as error:
+            self.app.notify_error(str(error))
+        self.render_state()
+
+    def revoice(self) -> None:
+        speaker = self.cast_speaker.currentData()
+        if not self.job or not speaker or self.job["status"] in (*ACTIVE, "queued"):
+            return
+        from shadow import config as paths
+
+        voice_memory.revoice(paths.JOBS / self.job["id"], speaker)
+        action = "resume" if self.job["status"] == "paused" else "retry"
+        self.app.api.send("POST", f"/jobs/{self.job['id']}/{action}", {}, ok=lambda _: self.refresh(),
+                          fail=self.app.notify_error, owner=self)
+
     def set_preset(self) -> None:
         if self.job and (speaker := self.cast_speaker.currentData()):
             self.app.api.send("PATCH", f"/movie/{self.job['id']}/speakers/{speaker}",
@@ -703,6 +820,7 @@ class RouterHub(QWidget):
 
         clip = paths.JOBS / self.job["id"] / "voice_cast" / f"{self.cast_speaker.currentData()}.wav"
         QDesktopServices.openUrl(QUrl.fromLocalFile(str(clip)))
+        self.render_bank()
 
     # --- actions ----------------------------------------------------------------------------------
     def set_config(self, **changes) -> None:

@@ -115,6 +115,10 @@ def with_retry(request, models: list[str], *, stop: threading.Event, report, sta
         if reason := gemini.unavailable_reason(model):
             report(f"{model} skipped: {reason}")
             continue
+        # Two bigger models said nothing: go straight to the high-quota ones, which usually still answer.
+        if silent >= 2 and gemini.model_class(model) != "lite" \
+                and any(gemini.model_class(later) == "lite" for later in models[position + 1:]):
+            continue
         for attempt in range(len(BACKOFF_SECONDS) + 1):
             if stop.is_set():
                 raise Stopped

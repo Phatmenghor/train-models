@@ -360,3 +360,18 @@ def test_a_pasted_web_reply_in_the_same_format_sets_speaker_and_emotion(tmp_path
     web_bridge.import_reply(tmp_path, {}, f"1|S2A|warm|0|{KHMER}")
     line = pipeline.read_json(tmp_path / "segments.json")[0]
     assert (line["speaker"], line["speaker_heard"], line["emotion"], line["km"]) == ("S2A", "S2", "warm", KHMER)
+
+
+def test_after_two_silent_models_the_high_quota_ones_are_asked(monkeypatch):
+    monkeypatch.setattr(translation, "BACKOFF_SECONDS", ())
+    asked = []
+
+    def request(model):
+        asked.append(model)
+        if model.endswith("lite"):
+            return "ok"
+        raise gemini.Unavailable("no answer from Gemini", None, None)
+
+    models = ["gemini-4-helium", "gemini-4-hydrogen", "gemini-3.8-flash", "gemini-3.6-flash", "gemini-3.5-flash-lite"]
+    answer, _ = translation.with_retry(request, models, stop=threading.Event(), report=lambda _: None)
+    assert answer == "ok" and asked == ["gemini-4-helium", "gemini-4-hydrogen", "gemini-3.5-flash-lite"]

@@ -66,6 +66,12 @@ KM = {
     "cfg_value": "កម្រិតតាមការណែនាំ (cfg)", "inference_timesteps": "ចំនួនជំហានបង្កើតសំឡេង",
     "DONE": "រួច", "CACHED": "មានស្រាប់", "Total": "សរុប", "Quota tier": "ប្រភេទគណនី",
     "Quota left today (app's estimate)": "កូតានៅសល់ថ្ងៃនេះ (ប៉ាន់ស្មាន)", "Quota left": "កូតានៅសល់", "Send frames to Gemini": "ផ្ញើរូបភាពទៅ Gemini",
+    "Bank voice": "សំឡេងក្នុងបណ្ណាល័យ", "When angry": "ពេលខឹង", "When excited": "ពេលរំភើប", "When warm": "ពេលកក់ក្តៅ",
+    "Sound effect": "បែបផែនសំឡេង", "Play bank voice": "ស្ដាប់សំឡេង", "Import a voice…": "បញ្ចូលសំឡេង…",
+    "Re-voice this character": "បញ្ចេញសំឡេងតួនេះឡើងវិញ", "Same as usual": "ដូចធម្មតា", "Telephone": "ទូរស័ព្ទ",
+    "Loudspeaker hall": "ឧបករណ៍បំពងសំឡេង", "Room": "ក្នុងបន្ទប់", "Voice name": "ឈ្មោះសំឡេង", "Age and sex": "អាយុ និងភេទ",
+    "Choose a 3 to 8 second recording": "ជ្រើសរើសសំឡេង ៣ ដល់ ៨ វិនាទី",
+    "Do you have permission from this person to use their voice?": "តើអ្នកមានការអនុញ្ញាតឱ្យប្រើសំឡេងរបស់មនុស្សនេះឬទេ?",
     "Text and one small frame per line are sent to Gemini; audio and video files stay on this computer.":
         "អត្ថបទ និងរូបភាពតូចមួយក្នុងមួយជួរត្រូវបានផ្ញើទៅ Gemini។ ឯកសារសំឡេង និងវីដេអូនៅលើកុំព្យូទ័រនេះ។", "FAILED": "បរាជ័យ", "PAUSED": "បានផ្អាក", "STARTING": "ចាប់ផ្តើម",
 }

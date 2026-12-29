@@ -109,11 +109,11 @@ def with_retry(request, models: list[str], *, stop: threading.Event, report, sta
     """`request(model)` with exponential backoff and jitter, then the next model. Returns (answer, position).
 
     A rejected key or a refused request is raised at once: trying again cannot help."""
-    last = None
+    last, silent = None, 0
     for position in range(min(start, len(models) - 1), len(models)):
         model = models[position]
-        if model in gemini.exhausted:
-            report(f"{model} skipped: {gemini.exhausted[model]} earlier in this run")
+        if reason := gemini.unavailable_reason(model):
+            report(f"{model} skipped: {reason}")
             continue
         for attempt in range(len(BACKOFF_SECONDS) + 1):
             if stop.is_set():
@@ -124,16 +124,17 @@ def with_retry(request, models: list[str], *, stop: threading.Event, report, sta
             except gemini.GeminiError as error:
                 last = error
                 status = getattr(error, "status", None)
-                if status == 404 or "HTTP 404" in str(error):
-                    break
                 note = f"(translation pass, {gemini.outcome(error)} after {time.monotonic() - began:.0f} s)"
                 if gemini.spent(model, error):
-                    report(f"{model}: {error}; not used again in this run {note}")
+                    report(f"{model}: {error}; {gemini.unavailable_reason(model)} {note}")
                     break
                 if status in (401, 403) or re.search(r"HTTP 4(?!29)\d\d", str(error)):
                     raise
                 if status is None and "HTTP" not in str(error):
                     # No answer within the limit: the next model at once.
+                    silent += 1
+                    if silent >= gemini.MAX_SILENT_MODELS:
+                        raise
                     break
                 if attempt == len(BACKOFF_SECONDS):
                     break
@@ -172,6 +173,7 @@ def run(segments: list[dict], todo: list[tuple[int, list[dict], list[dict]]], *,
             if not shared["models"]:
                 shared["models"] = with_retry(lambda _: gemini.ranked_models(gemini.models()), [""], stop=stop,
                                               report=messages.put)[0]
+                messages.put(f"Gemini models found, best first: {', '.join(shared['models'][:5])}")
         emotions, translated, model, error = {}, {}, "", None
         try:
             translated, model = ask(lines, before, emotions)

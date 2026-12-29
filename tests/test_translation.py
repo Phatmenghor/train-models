@@ -287,9 +287,45 @@ def test_a_quota_or_billing_refusal_moves_on_without_waiting_and_is_remembered(m
     assert any("a skipped" in note for note in notes)
 
 
-def test_the_preferred_models_are_used_and_the_spent_ones_left_out():
-    offered = ["gemini-4-carbon", "gemini-3.1-pro-preview", *reversed(gemini.PREFERRED_MODELS)]
-    assert gemini.ranked_models(offered) == list(gemini.PREFERRED_MODELS)
+def test_text_models_are_ranked_by_generation_then_tier_and_others_are_left_out():
+    offered = ["gemini-2.5-flash", "gemini-3.5-flash-lite", "gemini-3.8-flash", "gemini-4-hydrogen", "gemini-4-carbon",
+               "gemini-helium", "gemini-3.1-pro-preview", "gemini-3.1-flash-lite", "gemini-3-flash-preview",
+               "gemini-3.8-flash-tts", "gemini-3.1-flash-image", "gemini-omni-flash-preview", "gemini-embedding-001",
+               "gemini-flash-latest", "gemini-2.5-computer-use-preview", "gemma-4-31b-it"]
+    assert gemini.ranked_models(offered) == [
+        "gemini-4-carbon", "gemini-helium", "gemini-4-hydrogen", "gemini-3.8-flash", "gemini-3.5-flash-lite",
+        "gemini-3.1-pro-preview", "gemini-3.1-flash-lite", "gemini-3-flash-preview", "gemini-2.5-flash"]
+    assert gemini.ranked_models(["gemini-4-flash", "gemini-5-argon"])[0] == "gemini-5-argon"  # a new name sorts itself
+    assert gemini.short_pass_models(offered) == ["gemma-4-31b-it"]
+
+
+def test_a_minute_limit_cools_a_model_a_daily_one_ends_it_and_a_forbidden_one_stays_out():
+    minute = gemini.Unavailable("slow down", 30.0, 429, "RPM")
+    day = gemini.Unavailable("done", 30.0, 429, "RPD")
+    forbidden = gemini.GeminiError("no")
+    forbidden.status = 403
+    assert gemini.spent("a", minute) and gemini.spent("b", day) and gemini.spent("c", forbidden)
+    assert not gemini.spent("d", gemini.Unavailable("busy", None, 503))
+    assert "RPM limit" in gemini.unavailable_reason("a") and "daily" in gemini.unavailable_reason("b")
+    gemini.cooling["a"] = (0.0, "over")
+    assert not gemini.unavailable_reason("a")
+    gemini.new_run()
+    assert not gemini.unavailable_reason("b") and "403" in gemini.unavailable_reason("c")
+
+
+def test_gemma_rescues_only_a_short_rewrite(monkeypatch):
+    asked = []
+
+    def generate(model, instruction, prompt):
+        asked.append(model)
+        if model.startswith("gemini"):
+            raise gemini.Unavailable("quota", 60.0, 429)
+        return f"1|{KHMER}"
+
+    monkeypatch.setattr(gemini, "generate", generate)
+    monkeypatch.setattr(gemini, "models", lambda: ["gemini-4-hydrogen", "gemini-3.8-flash", "gemma-4-31b-it"])
+    assert gemini.fit([{"id": 1, "zh": "好", "km": KHMER, "seconds": 1, "spoken": 2}]) == {1: KHMER}
+    assert asked == ["gemini-4-hydrogen", "gemini-3.8-flash", "gemma-4-31b-it"]
 
 
 def test_an_optional_pass_gets_fifty_seconds(monkeypatch):
@@ -324,22 +360,3 @@ def test_a_pasted_web_reply_in_the_same_format_sets_speaker_and_emotion(tmp_path
     web_bridge.import_reply(tmp_path, {}, f"1|S2A|warm|0|{KHMER}")
     line = pipeline.read_json(tmp_path / "segments.json")[0]
     assert (line["speaker"], line["speaker_heard"], line["emotion"], line["km"]) == ("S2A", "S2", "warm", KHMER)
-
-
-def test_the_fallback_order_is_newest_first_and_gemma_only_rescues_short_passes(monkeypatch):
-    assert gemini.PREFERRED_MODELS == (
-        "gemini-helium", "gemini-4-hydrogen", "gemini-3.8-flash", "gemini-3.6-flash", "gemini-3-flash-preview",
-        "gemini-3.5-flash-lite", "gemini-3.1-flash-lite", "gemini-2.5-flash-lite")
-    asked = []
-
-    def generate(model, instruction, prompt):
-        asked.append(model)
-        if model.startswith("gemini"):
-            gemini.exhausted[model] = "HTTP 429"
-            raise gemini.Unavailable("quota", 60.0, 429)
-        return f"1|{KHMER}"
-
-    monkeypatch.setattr(gemini, "generate", generate)
-    monkeypatch.setattr(gemini, "models", lambda: [*gemini.PREFERRED_MODELS, *gemini.SHORT_PASS_MODELS])
-    assert gemini.fit([{"id": 1, "zh": "好", "km": KHMER, "seconds": 1, "spoken": 2}]) == {1: KHMER}
-    assert asked == [*gemini.PREFERRED_MODELS, "gemma-4-31b-it"]

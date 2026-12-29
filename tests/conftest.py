@@ -16,3 +16,5 @@ def fresh_gemini_run():
     from shadow import gemini
 
     gemini.new_run()
+    gemini.blocked.clear()
+    gemini.forget_models()

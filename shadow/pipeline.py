@@ -752,8 +752,6 @@ def _translate_with_gemini(run: Run, segments: list[dict], positions: dict, want
         status()
 
     status()
-    run.context.log(f"Gemini models in order: {', '.join(gemini.PREFERRED_MODELS)}; others are not used "
-                    "unless SHADOW_GEMINI_MODEL names one")
     glossary, characters = series.notes(run.params)
     options = {"style": run.params.get("style") or "cinematic", "glossary": glossary, "characters": characters}
     failure = translation.run(segments, todo, workers=workers, options=options, check=run.context.check,

@@ -198,6 +198,15 @@ def _limit(error: urllib.error.HTTPError) -> tuple[float, str]:
     return delay, quota
 
 
+def _reason(error: urllib.error.HTTPError, key: str) -> str:
+    """Google's own sentence about a refusal, such as an empty prepaid balance."""
+    try:
+        message = str(json.load(error)["error"]["message"]).replace(key, "***")
+    except (ValueError, KeyError, TypeError, AttributeError, OSError):
+        return ""
+    return f": {message.split('. ')[0][:160]}"
+
+
 def call(path: str, body: dict | None = None, *, account_id: str | None = None) -> dict:
     """Send one request through the best available account, moving on when one cannot serve it."""
     stored = [a for a in _load() if a["enabled"] and not a.get("bad_key") and a["id"] == (account_id or a["id"])]
@@ -222,13 +231,13 @@ def call(path: str, body: dict | None = None, *, account_id: str | None = None) 
                 _record(account["id"], failed=True, cooldown=delay, model=model)
                 problem = describe(429, quota)
                 continue
-            if error.code in (401, 403):
+            if error.code == 401 or (error.code == 403 and not model):
                 _record(account["id"], failed=True, bad_key=True)
                 problem = describe(error.code)
                 continue
             _record(account["id"], failed=True)
             if error.code < 500:
-                refused = GeminiError(f"Gemini refused the request (HTTP {error.code})")
+                refused = GeminiError(f"Gemini refused the request (HTTP {error.code}){_reason(error, account['key'])}")
                 refused.status = error.code
                 raise refused from None
             problem = describe(error.code)
@@ -243,48 +252,99 @@ def call(path: str, body: dict | None = None, *, account_id: str | None = None) 
 
 
 def models(account_id: str | None = None) -> list[str]:
+    """What the account offers for generateContent, asked at most every six hours."""
+    cached = _models_cache.get(account_id or "")
+    if cached and time.time() - cached[0] < MODEL_CACHE_SECONDS:
+        return cached[1]
     reply = call("models?pageSize=200", account_id=account_id)
-    return sorted(m["name"].removeprefix("models/") for m in reply.get("models", [])
-                  if "generateContent" in m.get("supportedGenerationMethods", []))
+    found = sorted(m["name"].removeprefix("models/") for m in reply.get("models", [])
+                   if "generateContent" in m.get("supportedGenerationMethods", []))
+    _models_cache[account_id or ""] = (time.time(), found)
+    return found
 
 
-# Newest and strongest free-tier models first, then the larger daily allowances (the owner's AI Studio limits,
-# 2026-12-29). Paid-only models are deliberately absent. A model that answers 429 is skipped for the run.
-PREFERRED_MODELS = ("gemini-helium", "gemini-4-hydrogen", "gemini-3.8-flash", "gemini-3.6-flash",
-                    "gemini-3-flash-preview", "gemini-3.5-flash-lite", "gemini-3.1-flash-lite",
-                    "gemini-2.5-flash-lite")
-# small token allowance: only for short rewrites, after every model above
-SHORT_PASS_MODELS = ("gemma-4-31b-it", "gemma-4-26b-a4b-it")
+MODEL_CACHE_SECONDS = 6 * 3600
+MAX_SILENT_MODELS = 3  # this many without any answer and the problem is not the model
+# names that are not plain text-in, text-out models
+_NOT_TEXT = re.compile(r"embed|tts|audio|live|image|banana|lyria|genie|veo|imagen|omni|decision|robotics|"
+                       r"computer-use|transcribe|aqa|customtools|-latest$")
+_TIERS = {"flash-lite": 2, "flash": 3, "pro": 4, "hydrogen": 5, "helium": 6, "neon": 7, "carbon": 8}
+_models_cache: dict[str, tuple[float, list[str]]] = {}
+# why a model is being left alone: for this run (daily quota, billing), until a time (per-minute limit),
+# or for as long as the app runs (the key cannot use it)
+cooling: dict[str, tuple[float, str]] = {}
+blocked: dict[str, str] = {}
+
+
+def forget_models() -> None:
+    _models_cache.clear()
+
+
+def _score(name: str, newest: float) -> tuple | None:
+    """(generation, tier, stable) of a text model, or None for anything else. A codename without a number
+    (gemini-helium) belongs to the newest generation; an unknown codename counts as a flagship."""
+    if _NOT_TEXT.search(name) or not name.startswith("gemini-"):
+        return None
+    found = re.fullmatch(r"gemini-(?:(\d+(?:\.\d+)?)-)?([a-z]+(?:-lite)?)(-preview[\w-]*|-exp[\w-]*|-\d{3})?", name)
+    if not found:
+        return None
+    version, tier, suffix = found.groups()
+    return (float(version) if version else newest), _TIERS.get(tier, _TIERS["neon"]), suffix is None
+
+
+def unavailable_reason(model: str) -> str:
+    """Why `model` should not be asked now; empty when it can be."""
+    if reason := blocked.get(model) or exhausted.get(model):
+        return reason
+    until, reason = cooling.get(model, (0.0, ""))
+    return f"{reason}, {until - time.time():.0f} s left" if until > time.time() else ""
+
+
 # models that said 429 or 402 during this run, with why; cleared when a new run starts
 exhausted: dict[str, str] = {}
 
 
 def new_run() -> None:
     exhausted.clear()
+    cooling.clear()
 
 
 def spent(model: str, error: Exception) -> bool:
-    """A quota (429) or billing (402) refusal: this model is left alone for the rest of the run."""
+    """A refusal that another model can answer at once: a rate or daily quota (429), billing (402), or a model
+    this key may not use (403, 404). Remembers how long to leave the model alone."""
     status = getattr(error, "status", None)
-    if status not in (402, 429):
+    quota, wait = getattr(error, "quota", ""), getattr(error, "retry_after", None)
+    if status in (403, 404) and not isinstance(error, Unavailable):  # Unavailable 403 means the key itself
+        blocked[model] = f"HTTP {status}: not available to this key"
+    elif status == 402:
+        exhausted[model] = "HTTP 402: billing"
+    elif status == 429 and (quota == "RPD" or (wait or 0) > 600):
+        exhausted[model] = f"HTTP 429 {quota or ''}: daily quota".replace("  ", " ")
+    elif status == 429:
+        cooling[model] = (time.time() + (wait or 60.0), f"HTTP 429 {quota or 'rate'} limit")
+    else:
         return False
-    exhausted[model] = f"HTTP {status}" + (f" {quota}" if (quota := getattr(error, "quota", "")) else "")
     return True
 
 
 def ranked_models(available: list[str]) -> list[str]:
-    """The models to try, best first. A model named in SHADOW_GEMINI_MODEL leads; accounts offering none of the
-    preferred ones fall back to the newest Flash, then Flash-Lite."""
-    wanted = os.environ.get("SHADOW_GEMINI_MODEL")
+    """The text models among `available`, newest and strongest first; new names sort themselves in.
+    GEMINI_MODEL_OVERRIDE (or SHADOW_GEMINI_MODEL) pins one to the front."""
+    wanted = os.environ.get("GEMINI_MODEL_OVERRIDE") or os.environ.get("SHADOW_GEMINI_MODEL")
+    versions = [float(v) for name in available if (v := (re.match(r"gemini-(\d+(?:\.\d+)?)", name) or [None, None])[1])]
+    newest = max(versions, default=0.0)
+    scored = [(score, name) for name in available if (score := _score(name, newest))]
     ranked = [wanted] if wanted else []
-    if preferred := [name for name in PREFERRED_MODELS if name in available and name != wanted]:
-        return ranked + preferred
-    for pattern in MODEL_PATTERNS:
-        matches = [(float(found[1]), name) for name in available if (found := re.fullmatch(pattern, name))]
-        ranked += [name for _, name in sorted(matches, reverse=True) if name != wanted]
+    ranked += [name for _, name in sorted(scored, reverse=True) if name != wanted]
     if not ranked:
         raise GeminiError("These accounts offer no suitable Gemini model")
     return ranked
+
+
+def short_pass_models(available: list[str]) -> list[str]:
+    """Open models with a small token allowance: only for short rewrites, after every Gemini model."""
+    return sorted((name for name in available if name.startswith("gemma-") and not _NOT_TEXT.search(name)),
+                  reverse=True)
 
 
 def choose_model(available: list[str]) -> str:
@@ -361,25 +421,25 @@ def outcome(error: Exception) -> str:
 
 
 def ask_any(instruction: str, prompt: str, model: str | None = None, tries: int = 2,
-            last_resort: tuple[str, ...] = ()) -> str:
+            last_resort: bool = False) -> str:
     """`generate`, with one more try on the next model while Google is busy or silent."""
     if model:
         names = [model]
     else:
         offered = models()
-        names = ranked_models(offered) + [name for name in last_resort if name in offered]
+        names = ranked_models(offered) + (short_pass_models(offered) if last_resort else [])
     current = getattr(_waiting, "pass_", None)
     failed, last = 0, None
     for name in names:
-        if name in exhausted:
+        if reason := unavailable_reason(name):
             if current:
-                current[1](f"Gemini {current[0]}: {name} skipped, {exhausted[name]} earlier in this run", "info")
+                current[1](f"Gemini {current[0]}: {name} skipped, {reason}", "info")
             continue
         try:
             return generate(name, instruction, prompt)
         except GeminiError as error:
             last = error
-            if name in exhausted:  # quota or billing: the next model costs no waiting
+            if spent(name, error):  # the next model costs no waiting
                 continue
             if not isinstance(error, Unavailable):
                 raise
@@ -515,7 +575,7 @@ def fit(lines: list[dict], *, model: str | None = None) -> dict[int, str]:
     """{id: shorter Khmer} for lines too long to be spoken in their time."""
     prompt = "\n".join(f"{line['id']}|{speaker_code(line)}|{line['seconds']:g}|{line['spoken']:g}|"
                        f"{_field(line['zh'])}|{_field(line['km'])}" for line in lines)
-    reply = ask_any(FIT, prompt, model, last_resort=SHORT_PASS_MODELS)
+    reply = ask_any(FIT, prompt, model, last_resort=True)
     matched = merge_compact_translation(reply, [line["id"] for line in lines])["matched"]
     return {i: t for i, t in matched.items() if _KHMER.search(t) and not re.search(r"[A-Za-z\u4e00-\u9fff]", t)}
 

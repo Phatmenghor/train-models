@@ -290,8 +290,11 @@ class VoxCPMVoice(Component):
                 if sf.info(clip).frames == 0:
                     raise RuntimeError("VoxCPM generated an empty character reference")
                 clip.replace(reference)
-        self._generate(f"({style}){text}" if style else text, target, seed,
-                       prompt_wav_path=str(reference.resolve()), prompt_text=VOXCPM_REFERENCE_TEXT)
+        if style:  # with a transcript the model continues the recording and reads the tag aloud
+            self._generate(f"({style}){text}", target, seed, ref_wav_path=str(reference.resolve()))
+        else:
+            self._generate(text, target, seed, prompt_wav_path=str(reference.resolve()),
+                           prompt_text=VOXCPM_REFERENCE_TEXT)
         return target
 
 

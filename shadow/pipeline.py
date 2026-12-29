@@ -812,7 +812,7 @@ def synthesize(run: Run) -> dict:
                 if clip := run.params.get("voice_clip"):
                     options.update(clip=config.safe_path(clip, roots=(config.INPUTS,)),
                                    clip_text=run.params.get("voice_clip_text") or "")
-                inputs.extend([identity, style, _voice_tuning(run), run.params.get("voice_clip"),
+                inputs.extend([identity, style, "tag-not-spoken-v1", _voice_tuning(run), run.params.get("voice_clip"),
                                run.params.get("voice_clip_text")])
             if "ៗ" in (segment.get("km") or ""):
                 inputs.append("spoken-repetition-v1")  # re-voice clips made before the sign was expanded

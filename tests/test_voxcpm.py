@@ -104,8 +104,12 @@ def test_character_references_persist_and_emotion_only_changes_its_line(fake_vox
     assert all(r["text"].startswith("(An older woman") for r in (first_design, second_design))
     assert first_line["text"].startswith("(happy, smiling tone)")
     assert second_line["text"] == third_line["text"] == "សួស្តី"
-    assert first_line["prompt"] == third_line["prompt"] != second_line["prompt"]
-    assert first_line["prompt"]["prompt_text"] in first_design["text"]
+    # one reference per character, whether the line sends it with its transcript (plain) or without (styled)
+    def clip(request):
+        return request["prompt"].get("ref_wav_path") or request["prompt"].get("prompt_wav_path")
+
+    assert clip(first_line) == clip(third_line) != clip(second_line)
+    assert third_line["prompt"]["prompt_text"] in first_design["text"]
     assert len(list(run.path("voice_references").glob("*.wav"))) == 2
 
     before = pipeline.fingerprint(run, "synthesize")
@@ -118,7 +122,7 @@ def test_character_references_persist_and_emotion_only_changes_its_line(fake_vox
     start, changed, stop = fake_voxcpm()[previous_count:]
     assert start["event"] == "start" and stop["event"] == "stop"
     assert changed["text"].startswith("(sad, low and slow tone)")
-    assert changed["prompt"] == first_line["prompt"]
+    assert clip(changed) == clip(first_line)
 
     profiles = pipeline.read_json(profiles_path)
     profiles["S1"].update(age="young", gender="male")
@@ -128,4 +132,15 @@ def test_character_references_persist_and_emotion_only_changes_its_line(fake_vox
     new_design, *lines = [r for r in fake_voxcpm()[previous_count:] if "text" in r]
     assert new_design["text"].startswith("(A young man")
     assert new_design["seed"] == first_design["seed"]
-    assert len(lines) == 2 and lines[0]["prompt"] == lines[1]["prompt"] != first_line["prompt"]
+    assert len(lines) == 2 and clip(lines[0]) == clip(lines[1]) != clip(first_line)
+
+
+def test_emotion_tag_is_never_sent_with_a_transcript(fake_voxcpm, tmp_path):
+    """With a transcript VoxCPM continues the recording and speaks the tag, so a styled line sends audio only."""
+    with create(MODEL_ID) as voice:
+        reference = tmp_path / "ref.wav"
+        voice.synthesize("សួស្តី", tmp_path / "styled.wav", reference=reference, style="sad")
+        voice.synthesize("សួស្តី", tmp_path / "plain.wav", reference=reference)
+    requests = [r for r in fake_voxcpm() if "text" in r][-2:]
+    assert requests[0]["text"].startswith("(sad)") and set(requests[0]["prompt"]) == {"ref_wav_path"}
+    assert "(" not in requests[1]["text"] and set(requests[1]["prompt"]) == {"prompt_wav_path", "prompt_text"}

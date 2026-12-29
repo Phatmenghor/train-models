@@ -39,7 +39,9 @@ def main():
             random.seed(seed)
             np.random.seed(seed)
             torch.manual_seed(seed)
-            prompt = request.get("prompt", {})
+            prompt = dict(request.get("prompt", {}))
+            if "ref_wav_path" in prompt:
+                prompt["reference_wav_path"] = prompt.pop("ref_wav_path")
             wave = model.generate(text=request["text"], cfg_value=2.0, inference_timesteps=10, **prompt)
             sf.write(request["target"], wave, model.tts_model.sample_rate, subtype="PCM_16")
             reply(ok=True)

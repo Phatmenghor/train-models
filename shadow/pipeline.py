@@ -20,6 +20,7 @@ from tempfile import TemporaryDirectory
 import numpy as np
 import soundfile as sf
 
+from shadow import voice_bank, voice_memory
 from shadow import contact_sheets
 from shadow import captions, config, gemini, jobs, media, registry, subtitles, translation, voice_cast
 from shadow.components import adapter_name, create
@@ -245,9 +246,10 @@ def fingerprint(run: "Run", stage: str) -> str:
         "synthesize": lambda: [{run.models["voice"]: _model_revision(run.models["voice"])}, params.get("pronunciations"),
                                *[params[k] for k in ("voice_description", "voice_style", "voice_clip",
                                                      "voice_clip_text", "cfg_value", "inference_timesteps")
-                                 if params.get(k) is not None]],
+                                 if params.get(k) is not None],
+                               *voice_memory.chosen(params)],
         "mix": lambda: ["steady-gain-v1", "dialogue-fit-v3", "speech-only-bed-v2", "line-loudness-duck-v1",
-                        "room-sound-v1", params.get("room_sound", True)],
+                        "room-sound-v1", params.get("room_sound", True), *voice_memory.effects(params)],
         "validate": lambda: ["drift-v2"],
         "render": lambda: [params.get("container", "mp4"), _caption(params), "captions-v1"],
     }
@@ -558,6 +560,29 @@ def _cast_voices(run: Run, segments: list[dict], profiles: dict[str, dict], job_
         run.context.log("Voices that sound alike (merge them or give them different presets): "
                         + ", ".join("+".join(item["speakers"]) for item in alike[:10]), "warning")
     return cast
+
+
+def _remember_voices(run: Run, profiles: dict, cast: dict) -> dict:
+    """Keep every character's voice for reruns and later episodes; a remembered designed voice comes back as it was."""
+    project = voice_memory.project(run.params)
+    memory = voice_memory.load(project)
+    for speaker, entry in cast.items():
+        identifier = entry["memory_id"] = entry.get("series_id") or speaker
+        profile = profiles.get(speaker, {})
+        known = memory.get(identifier)
+        basis = [profile.get(key) for key in ("preset", "role", "gender", "age", "gender_age")]
+        same = known and known.get("basis") == basis
+        if same:
+            entry.update(seed=known["seed"], description=known["description"])
+        else:  # new, or the character is now understood differently
+            memory[identifier] = {**(known or {}), "display_name": (known or {}).get("display_name")
+                                  or profile.get("name") or speaker, "gender_age": profile.get("gender_age"),
+                                  "basis": basis, "seed": entry["seed"], "description": entry["description"]}
+        entry["bank"] = memory[identifier].get("primary_voice_id") or ""
+    voice_memory.save(project, memory)
+    stored = read_json(run.path("voice_cast.json"), {"similar": []})
+    write_json(run.path("voice_cast.json"), {**stored, "speakers": cast})
+    return memory
 
 
 def _series_voices(run: Run, segments: list[dict], cast: dict, profiles: dict, counts: dict) -> None:
@@ -890,6 +915,7 @@ def synthesize(run: Run) -> dict:
     _distinct_pitches(segments, profiles)
     write_json(run.path("speakers.json"), profiles)
     cast = _cast_voices(run, segments, profiles, job_seed)
+    memory = _remember_voices(run, profiles, cast)
     voice = None
     with ExitStack() as stack:
         for count, segment in enumerate(segments, 1):
@@ -911,12 +937,21 @@ def synthesize(run: Run) -> dict:
                 reference = series.folder(run.params["series"]) / "voices" / f"{character}.wav"
             style = voxcpm_style(segment.get("emotion")) or run.params.get("voice_style") or ""
             mood = segment.get("emotion") if segment.get("emotion") in MOODS else ""
+            remembered = memory.get(cast[speaker]["memory_id"], {})
+            slot_voice = (remembered.get("emotions") or {}).get(segment.get("emotion") or "")
+            chosen = voice_bank.get(voice_memory.voice_for(remembered, segment.get("emotion")))
+            if chosen and chosen["designed"]:  # a bank voice replaces the character's own
+                description, seed, reference = chosen["description"], chosen["seed"], chosen["file"]
+                identity = [speaker, model_id, revision, description, seed, VOXCPM_REFERENCE_TEXT]
+                mood = "" if slot_voice else mood  # an emotion's own voice already performs it
             options = {"description": description, "seed": seed, "reference": reference, "style": style,
                        "mood": mood}
-            if clip := run.params.get("voice_clip"):
+            if chosen and not chosen["designed"]:
+                options.update(clip=chosen["file"], clip_text=chosen["text"])
+            elif clip := run.params.get("voice_clip"):
                 options.update(clip=config.safe_path(clip, roots=(config.INPUTS,)),
                                clip_text=run.params.get("voice_clip_text") or "")
-            elif own := cast[speaker].get("clone"):
+            elif not chosen and (own := cast[speaker].get("clone")):
                 options.update(clip=run.path("voice_cast") / own["file"], clip_text=own["text"])
             inputs = [model_id, revision, profile, segment.get("km"), run.params.get("pronunciations"), identity, style,
                       "tag-not-spoken-v1", _voice_tuning(run), run.params.get("voice_clip"), cast[speaker].get("clone"),
@@ -928,6 +963,8 @@ def synthesize(run: Run) -> dict:
                 inputs.append(["series", run.params["series"], character])
             if mood:
                 inputs.append(["mood-reference-v1", mood])
+            if chosen:
+                inputs.append(["bank", chosen["id"], chosen.get("sha") or chosen.get("seed")])
             signature = hashlib.sha256(json.dumps(inputs, sort_keys=True).encode()).hexdigest()[:16]
             if (target.exists() and segment.get("audio", {}).get("signature") == signature
                     and segment["id"] not in wanted and ("clip" in options or reference.is_file())):
@@ -1179,8 +1216,11 @@ def mix(run: Run) -> dict:
     clips = fit_boundary_clips(segments, run.directory, float(info["duration"]))
     run.save_segments(segments)
     if run.params.get("room_sound", True):
+        cast = (read_json(run.path("voice_cast.json"), {}) or {}).get("speakers", {})
+        memory = voice_memory.load(voice_memory.project(run.params))
+        effects = {speaker: memory.get(entry.get("memory_id"), {}).get("fx") for speaker, entry in cast.items()}
         clips = spatial.place_in_room(clips, segments, read_json(run.path("speakers.json"), {}),
-                                      run.path("spatial"))
+                                      run.path("spatial"), effects)
     dialogue = media.place_clips(run.path("khmer_dialogue.wav"), clips, info["duration"],
                                  level=media.LINE_LOUDNESS)
     bed, original_share = run.path("background.wav"), None

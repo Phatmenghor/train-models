@@ -21,9 +21,18 @@ def adapter_name(model_id: str) -> str:
     return registry.get(model_id)["meta"]["adapter"]
 
 
+_warm: dict = {}  # the speech models a batch keeps loaded between films
+
+
 def create(model_id: str, **options) -> Component:
     name = adapter_name(model_id)
     if name not in ADAPTERS:
         raise ValueError(f"Model {model_id} needs unknown adapter {name!r}")
     module, class_name = ADAPTERS[name]
-    return getattr(importlib.import_module(module), class_name)(model_id, **options)
+    kind = getattr(importlib.import_module(module), class_name)
+    if not (Component.keep_warm and model_id.startswith(("asr-", "tts-"))):
+        return kind(model_id, **options)
+    key = (model_id, tuple(sorted(options.items())))
+    if key not in _warm:
+        _warm[key] = kind(model_id, **options)
+    return _warm[key]

@@ -6,6 +6,23 @@ import re
 from desktop import i18n
 
 KM = {
+    "NOT CHOSEN": "មិនទាន់ជ្រើស",
+    "choose folder": "ជ្រើសថត",
+    "Choose where finished videos go, then add them again": "ជ្រើសថតសម្រាប់វីដេអូដែលរួច រួចបន្ថែមម្តងទៀត",
+    'Start Group': 'ចាប់ផ្ដើមថត',
+    'Set Reference': 'ជ្រើសឯកសារយោង',
+    'Export Ref': 'នាំចេញយោង',
+    'Open Output': 'បើកលទ្ធផល',
+    'Remove Group': 'ដកថត',
+    'Ref: Active': 'យោង៖ មាន',
+    'Ref: New': 'យោង៖ ថ្មី',
+    'Other videos': 'វីដេអូផ្សេង',
+    'Folders of films': 'ថតភាពយន្ត',
+    'Export Reference': 'នាំចេញឯកសារយោង',
+    'Select Reference File': 'ជ្រើសឯកសារយោង',
+    'Reference saved': 'បានរក្សាទុកឯកសារយោង',
+    'Reference applied': 'បានប្រើឯកសារយោង',
+    'Also save subtitles (.srt)': 'រក្សាទុកអក្សររត់ (.srt) ផង',
     'QUEUE': 'ជួរ',
     'OUTPUTS': 'លទ្ធផល',
     '⏸ PAUSE': '⏸ ផ្អាក',

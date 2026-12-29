@@ -73,12 +73,15 @@ class Component:
         self._model = None
         gc.collect()
 
+    keep_warm = False  # set by a worker that has another film of the same series to do
+
     def __enter__(self):
         self.model
         return self
 
     def __exit__(self, *exc):
-        self.unload()
+        if not (Component.keep_warm and self.model_id.startswith(("asr-", "tts-"))):
+            self.unload()
 
 
 def rss_mb() -> float:

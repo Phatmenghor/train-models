@@ -49,3 +49,5 @@ Not needed to resume. Read only to find out why something was done. Details are 
 - 2026-12-29: Short lines joined with their neighbour and less slowing; 3 min clip long 5 -> 2, late 3 -> 2. Tests 335 passed.
 
 - 2026-12-29: 24 voice steps and voice polish; new three-tab interface with multi-video queue and outputs tab (344 tests).
+
+- 2026-12-29: folder groups, mirrored video-only output, series reference file, warm batch worker, dark theme only.

@@ -130,13 +130,13 @@ def test_runner_starts_one_process_per_queued_job(qtbot):
     assert not runner.busy
 
 
-def test_theme_toggle_switches_and_is_remembered(qtbot, window):
-    window.hub.toggle_theme()
-    qtbot.wait(100)
-    assert window.theme == "light" and HubConfig.load(window.settings).theme == "light"
-    window.hub.toggle_theme()
-    qtbot.wait(100)
-    assert window.theme == "dark"
+def test_there_is_one_dark_theme_even_for_someone_who_had_chosen_light(qtbot, window):
+    window.settings.setValue("hub/theme", "light")
+    again = MainWindow(LocalApi(), window.settings, refresh_ms=0)
+    qtbot.addWidget(again)
+    assert again.theme == "dark" and again.hub.findChild(QAbstractButton, "hub_theme") is None
+    again.hub.timer.stop()
+    again.api.pool.waitForDone(10000)
 
 
 def job_row(status="running", stage="transcribe", **extra):

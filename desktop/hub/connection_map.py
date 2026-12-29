@@ -205,6 +205,6 @@ class ConnectionMap(QWidget):
                 halo.setAlpha(90)
                 painter.setBrush(halo)
                 painter.drawEllipse(point, 7, 7)
-                painter.setBrush(QColor("#ffffff" if not theme.is_light() else theme.signal("cyan")))
+                painter.setBrush(QColor("#ffffff"))
                 painter.drawEllipse(point, 2.8, 2.8)
         painter.setBrush(Qt.NoBrush)

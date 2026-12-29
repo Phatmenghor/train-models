@@ -207,7 +207,7 @@ class MainWindow(QMainWindow):
         self.dashboard: SinglePageDashboard | None = None
 
         self.local = bool(getattr(self.api, "local", False))
-        self.theme = str(self.settings.value("hub/theme", "dark")) if self.local else "classic"
+        self.theme = "dark" if self.local else "classic"
         self.runner = None
         self.hub = None
         self.setStyleSheet(theme.stylesheet(self.theme))
@@ -650,13 +650,6 @@ class MainWindow(QMainWindow):
                     self.api.request("POST", f"/jobs/{job_id}/cancel", timeout=2)
                 except Exception:
                     pass
-
-    def apply_theme(self, mode: str) -> None:
-        self.theme = mode
-        sheet = theme.stylesheet(mode)
-        QApplication.instance().setStyleSheet(sheet)
-        self.setStyleSheet(sheet)
-        QTimer.singleShot(0, self.build)  # inline styles are applied when widgets are built
 
     def closeEvent(self, event) -> None:
         if self.runner is not None:  # unfinished films stay queued and resume at the next start

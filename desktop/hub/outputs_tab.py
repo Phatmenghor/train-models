@@ -11,15 +11,9 @@ from PySide6.QtWidgets import QFrame, QHBoxLayout, QLabel, QPushButton, QScrollA
 from desktop.hub.queue_tab import clock, film_name
 from desktop.khmer import say
 from shadow import config, queue_state
+from shadow.deliver import newest
 
 MAX_CARDS = 60
-
-
-def newest(folder: Path, stem: str, suffix: str) -> Path | None:
-    """A rerun writes `movie_khmer (2).mp4` beside the first; the latest one counts."""
-    found = [p for p in folder.glob(f"{stem}*{suffix}")
-             if p.stem == stem or p.stem.startswith(f"{stem} (")]
-    return max(found, key=lambda p: p.stat().st_mtime, default=None)
 
 
 def output_folder(job: dict) -> Path | None:

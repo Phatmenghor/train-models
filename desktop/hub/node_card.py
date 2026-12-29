@@ -83,7 +83,6 @@ class NodeCard(QWidget):
     def paintEvent(self, event) -> None:
         painter = QPainter(self)
         painter.setRenderHint(QPainter.Antialiasing)
-        light = theme.is_light()
         colour = QColor(theme.signal(STATES[self.state][0]))
         running = self.state == "running"
         breath = self.phase if running else 0.0
@@ -99,13 +98,13 @@ class NodeCard(QWidget):
                 painter.setPen(QPen(glow, spread))
                 painter.drawRoundedRect(box, 12, 12)
         painter.setPen(Qt.NoPen)
-        painter.setBrush(QColor(0, 0, 0, int((18 if light else 60) * (1 + self.lift))))
+        painter.setBrush(QColor(0, 0, 0, int(60 * (1 + self.lift))))
         painter.drawRoundedRect(box.translated(0, 2.5 + 1.5 * self.lift), 13, 13)
 
         extra = int(24 * lift)
         fill = QLinearGradient(box.topLeft(), box.bottomRight())
-        fill.setColorAt(0, QColor(255, 255, 255) if light else QColor(34 + extra, 45 + extra, 78 + extra, 225))
-        fill.setColorAt(1, QColor(244, 247, 255) if light else QColor(20, 26, 50 + extra, 222))
+        fill.setColorAt(0, QColor(34 + extra, 45 + extra, 78 + extra, 225))
+        fill.setColorAt(1, QColor(20, 26, 50 + extra, 222))
         painter.setBrush(fill)
         border = QColor(110, 180, 255, 90)
         if lift > 0.05:

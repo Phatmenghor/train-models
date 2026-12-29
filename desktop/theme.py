@@ -611,36 +611,17 @@ CYBER = {
     "text_secondary": "#c5cfdb", "text_muted": "#8b98a9", "text_disabled": "#57616f",
     "scroll_track": "#0e1117", "scroll_handle": "#2d3748",
 }
-LIGHT = {
-    "app_bg": "#f6f8fa", "surface": "#ffffff", "elevated": "#eef2f6", "table_alt": "#f7f9fc",
-    "table_header": "#e3e9f0", "combo_popup": "#ffffff", "combo_border": "#00808c", "combo_hover": "#dff4f6",
-    "combo_selected": "#c5ebef", "tooltip_bg": "#ffffff", "tooltip_border": "#c3ceda",
-    "accent_surface": "#e6f6f8", "accent_border": "#a9dce2", "primary": "#00707c", "primary_border": "#00909e",
-    "primary_hover": "#00828f", "primary_disabled": "#cfd8e2", "primary_disabled_border": "#c3ceda",
-    "danger_bg": "#fdecee", "danger_border": "#d32f4a", "danger_text": "#a51d2d", "danger_hover": "#fbdade",
-    "focus": "#00808c", "active_tab": "#00707c", "selection": "#c5ebef", "border": "#e2e8f0",
-    "control_border": "#c3ceda", "tab_border": "#d0d9e4", "header_sep": "#aab7c6", "gridline": "#dde4ec",
-    "text": "#101822", "brand": "#00606b", "heading": "#101822", "subheading": "#27384c",
-    "text_secondary": "#2c3a4b", "text_muted": "#526276", "text_disabled": "#95a2b2",
-    "scroll_track": "#e9eef4", "scroll_handle": "#bcc8d6",
-}
 # Node and wire colours, chosen for contrast on each background.
 SIGNAL = {
     "dark": {"cyan": "#38e8ff", "violet": "#9d7bff", "mint": "#38f2b2", "coral": "#ff5e8e", "amber": "#ffc857", "idle": "#6e85a8",
              "hover": "#5cf2ff", "bg_top": "#0e1117", "bg_middle": "#0e1117", "bg_bottom": "#0e1117"},
-    "light": {"cyan": "#007f9e", "violet": "#6a4bd1", "mint": "#00875f", "coral": "#cc2f5e", "amber": "#9a6700", "idle": "#6c7f9c",
-              "hover": "#007f9e", "bg_top": "#f6f8fa", "bg_middle": "#f6f8fa", "bg_bottom": "#f6f8fa"},
 }
 DARK = dict(COLORS)
 MONO_FAMILIES = ["JetBrains Mono", "SF Mono", "Menlo", "Consolas", "Noto Sans Khmer"]
 
 
-def is_light() -> bool:
-    return COLORS["app_bg"] == LIGHT["app_bg"]
-
-
 def signal(name: str) -> str:
-    return SIGNAL["light" if is_light() else "dark"][name]
+    return SIGNAL["dark"][name]
 
 
 def mono_font(point_size: int = 10) -> QFont:
@@ -652,7 +633,7 @@ def mono_font(point_size: int = 10) -> QFont:
 
 def stylesheet(mode: str = "classic") -> str:
     """Update COLORS in place (inline styles read it when widgets are built) and return the sheet."""
-    palette = {"dark": CYBER, "light": LIGHT}.get(mode, DARK)
+    palette = {"dark": CYBER}.get(mode, DARK)
     COLORS.update(palette)
     if palette is DARK:
         return STYLESHEET

@@ -3,6 +3,14 @@
 **Saved:** 2026-12-29 20:30. On `main`, pushed.
 
 
+## 2026-12-29 22:05: series folders
+- Dark theme only. Queue grouped by folder; several folders at once; one output folder, asked for, mirrored per
+  input folder with the video only (`deliver.py`; `.srt` is opt-in under Output).
+- Series = folder name: voices, seeds and glossary reused; `.shadowref.json` export/import (`reference.py`).
+- A worker keeps Whisper and VoxCPM loaded across one series and prepares the next episode meanwhile
+  (16 GB machines). Unit-tested only: not yet run on two real episodes, and its time saving not measured.
+- Translation asks for everyday friendly Khmer; re-voice job `5a70a18d91ac` run for comparison.
+
 ## 2026-12-29 22:40: new interface
 - Three tabs (STUDIO, QUEUE, OUTPUTS), multi-video import and drag-and-drop, `queue_state.json`, charcoal/light
   design. 344 tests pass. Screens checked from screenshots at 1280x720; drag-and-drop and buttons not tried by hand.

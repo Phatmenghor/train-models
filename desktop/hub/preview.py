@@ -27,7 +27,7 @@ class Preview(QFrame):
 
     def show_for(self, card, title: str, rows: list[tuple[str, str]]) -> None:
         c = theme.COLORS
-        glass = "rgba(255, 255, 255, 0.97)" if theme.is_light() else "rgba(22, 30, 54, 0.96)"
+        glass = "rgba(22, 30, 54, 0.96)"
         self.setStyleSheet(f"QFrame#hub_preview {{ background: {glass}; border: 1px solid {theme.signal('hover')};"
                            f" border-radius: 12px; }} QLabel {{ background: transparent; border: none; }}")
         body = "".join(f"<tr><td style='color:{c['text_muted']}; padding-right:8px'>{escape(key)}</td>"

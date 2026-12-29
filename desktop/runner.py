@@ -53,7 +53,7 @@ class JobRunner(QObject):
                 self._recover()
                 self.finished.emit(done)
             self._heartbeat()
-            if not queue_state.load()["held"] and (job_id := jobs.claim_next()):
+            if job_id := queue_state.next_job():
                 self._launch(job_id)
         except Exception:  # a locked database or full disk must not stop the timer
             log.exception("Job runner")
@@ -67,7 +67,7 @@ class JobRunner(QObject):
 
     def _launch(self, job_id: str) -> None:
         config.LOGS.mkdir(parents=True, exist_ok=True)
-        env = {**os.environ, "SHADOW_DATA": str(config.DATA), "PYTHONPATH": str(config.ROOT)}
+        env = {**os.environ, "SHADOW_DATA": str(config.DATA), "PYTHONPATH": str(config.ROOT), "SHADOW_BATCH": "1"}
         with (config.LOGS / "runner.log").open("ab") as output:
             self.child = subprocess.Popen([*self.command, job_id], cwd=config.ROOT, env=env, stdout=output,
                                           stderr=subprocess.STDOUT)

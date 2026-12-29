@@ -1,17 +1,17 @@
 """The QUEUE tab: every film waiting, running or finished, with bulk actions."""
 from __future__ import annotations
 
-import time
+import re
 from pathlib import Path
 
 from PySide6.QtCore import Qt
-from PySide6.QtWidgets import (QAbstractItemView, QButtonGroup, QCheckBox, QHBoxLayout, QHeaderView, QLabel,
+from PySide6.QtWidgets import (QAbstractItemView, QButtonGroup, QCheckBox, QFrame, QHBoxLayout, QHeaderView, QLabel,
                                QLineEdit, QProgressBar, QPushButton, QStyle, QTableWidget, QTableWidgetItem,
                                QToolButton, QVBoxLayout, QWidget)
 
 from desktop import theme
 from desktop.khmer import localize, say
-from shadow import config, queue_state
+from shadow import config, queue_state, reference
 
 FILTERS = ("All", "Waiting", "Running", "Done", "Failed")
 RUNNING = ("preparing", "running", "pausing", "cancelling")
@@ -38,6 +38,11 @@ def clock(seconds: float) -> str:
 
 def film_name(job: dict) -> str:
     return Path(job["params"].get("source_name") or job["params"].get("input") or job["id"]).name
+
+
+def natural(text: str) -> list:
+    """ep2 before ep10."""
+    return [int(part) if part.isdigit() else part.lower() for part in re.split(r"(\d+)", text)]
 
 
 def waiting_order(jobs: list[dict]) -> list[dict]:
@@ -119,11 +124,6 @@ class QueueTab(QWidget):
         self.skip.setChecked(queue_state.load()["skip_finished"])
         self.skip.toggled.connect(lambda on: queue_state.save(skip_finished=on))
         bottom.addWidget(self.skip)
-        self.subfolders = QCheckBox("Keep subfolders")
-        self.subfolders.setObjectName("queue_subfolders")
-        self.subfolders.setChecked(queue_state.load()["keep_subfolders"])
-        self.subfolders.toggled.connect(lambda on: queue_state.save(keep_subfolders=on))
-        bottom.addWidget(self.subfolders)
         for name, label, slot in (("queue_start", "Start Queue", hub.start_queue),
                                   ("queue_retry_failed", "Retry Failed", self.retry_failed),
                                   ("queue_clear", "Clear Done", self.clear_done)):
@@ -198,22 +198,116 @@ class QueueTab(QWidget):
         value = float(job.get("progress") or 0)
         return min(1.0, value / 100 if value > 1 else value)
 
+    def groups(self) -> list[tuple[str, list[dict]]]:
+        """(folder, its shown films in episode order), the folder with work going on or next up first."""
+        found: dict[str, list[dict]] = {}
+        for job in self.visible_jobs():
+            found.setdefault(queue_state.group_of(job), []).append(job)
+        for films in found.values():
+            films.sort(key=lambda j: (natural((j["params"].get("subfolder") or "") + "/" + film_name(j)),
+                                      j.get("created_at", 0)))
+        rank = lambda films: min(0 if j["status"] in RUNNING else 1 if j["status"] in ("queued", "paused") else 2
+                                 for j in films)
+        first = lambda films: min((j.get("priority", 5), j.get("created_at", 0)) for j in films
+                                  if j["status"] in ("queued", "paused")) if rank(films) == 1 else (0, 0)
+        return sorted(found.items(), key=lambda item: (rank(item[1]), first(item[1]), natural(Path(item[0]).name)))
+
     def fill(self) -> None:
-        rows = self.visible_jobs()
-        identifiers = [j["id"] for j in rows]
+        state = queue_state.load()
+        rows: list[tuple[str, object]] = []
+        for group, films in self.groups():
+            rows.append(("group", group))
+            if group not in state["collapsed"]:
+                rows.extend(("film", job) for job in films)
+        identifiers = [value if kind == "group" else value["id"] for kind, value in rows]
         self._filling = True
         if identifiers != self.shown:
             self.shown = identifiers
             self.table.setRowCount(0)
             self.table.setRowCount(len(rows))
-            for row, job in enumerate(rows):
-                self._build_row(row, job)
-        info = queue_state.load()["info"]
-        for row, job in enumerate(rows):
-            self._update_row(row, job, info.get(job["params"].get("input"), {}))
+            for row, (kind, value) in enumerate(rows):
+                if kind == "group":
+                    self._build_group(row, value)
+                else:
+                    self._build_row(row, value)
+        number, previous = 0, None
+        for row, (kind, value) in enumerate(rows):
+            if kind == "group":
+                self._update_group(row, value)
+                continue
+            if queue_state.group_of(value) != previous:
+                number, previous = 0, queue_state.group_of(value)
+            number += 1
+            self._update_row(row, value, state["info"].get(value["params"].get("input"), {}), number)
         self.banner.setText(self.banner_text())
-        self.select_all.setChecked(bool(identifiers) and set(identifiers) <= self.checked)
+        shown = {j["id"] for j in self.visible_jobs()}
+        self.select_all.setChecked(bool(shown) and shown <= self.checked)
         self._filling = False
+
+    def film_rows(self) -> list[str]:
+        """Ids of the films whose rows are on screen, top to bottom."""
+        return [self.table.item(row, 0).data(Qt.UserRole) for row in range(self.table.rowCount())
+                if self.table.item(row, 0)]
+
+    def _build_group(self, row: int, group: str) -> None:
+        card = QFrame()
+        card.setObjectName("group_card")
+        box = QHBoxLayout(card)
+        box.setContentsMargins(8, 4, 8, 4)
+        box.setSpacing(8)
+        toggle = QToolButton()
+        toggle.setObjectName("group_toggle")
+        toggle.clicked.connect(lambda _=False, g=group: self.collapse(g))
+        box.addWidget(toggle)
+        for name in ("group_name", "group_count"):
+            label = QLabel()
+            label.setObjectName(name)
+            box.addWidget(label)
+        bar = QProgressBar()
+        bar.setTextVisible(False)
+        bar.setFixedSize(110, 6)
+        box.addWidget(bar)
+        ref = QLabel()
+        ref.setObjectName("group_ref")
+        box.addWidget(ref)
+        box.addStretch(1)
+        for name, label, slot in (("group_start", "Start Group", self.hub.start_group),
+                                  ("group_reference", "Set Reference", self.hub.select_reference),
+                                  ("group_export", "Export Ref", self.hub.export_reference),
+                                  ("group_open", "Open Output", self.hub.open_group_output),
+                                  ("group_remove", "Remove Group", self.remove_group)):
+            button = self._button(name, say(label), lambda s=slot, g=group: s(g))
+            button.setEnabled(not (self.hub.watch and name in ("group_start", "group_reference", "group_remove")))
+            box.addWidget(button)
+        self.table.setSpan(row, 0, 1, len(COLUMNS))
+        self.table.setCellWidget(row, 0, card)
+
+    def _update_group(self, row: int, group: str) -> None:
+        card = self.table.cellWidget(row, 0)
+        films = [j for j in self.jobs if queue_state.group_of(j) == group]
+        done = sum(j["status"] == "completed" for j in films)
+        folded = group in queue_state.load()["collapsed"]
+        card.findChild(QToolButton, "group_toggle").setText("▸" if folded else "▾")
+        name = card.findChild(QLabel, "group_name")
+        name.setText(Path(group).name or say("Other videos"))
+        name.setToolTip(group)
+        card.findChild(QLabel, "group_count").setText(f"{done} / {len(films)} {say('done')}")
+        bar = card.findChild(QProgressBar)
+        bar.setRange(0, max(1, len(films)))
+        bar.setValue(done)
+        ready = bool(group) and reference.active(queue_state.series_name(group))
+        card.findChild(QLabel, "group_ref").setText(say("Ref: Active" if ready else "Ref: New"))
+        for key in ("group_reference", "group_export"):
+            card.findChild(QPushButton, key).setVisible(bool(group))
+        card.findChild(QPushButton, "group_export").setEnabled(ready)
+
+    def collapse(self, group: str) -> None:
+        folded = set(queue_state.load()["collapsed"])
+        queue_state.save(collapsed=sorted(folded ^ {group}))
+        self.fill()
+
+    def remove_group(self, group: str) -> None:
+        self.remove([j for j in self.jobs if queue_state.group_of(j) == group])
 
     def _build_row(self, row: int, job: dict) -> None:
         tick = QTableWidgetItem()
@@ -256,12 +350,12 @@ class QueueTab(QWidget):
             box.addWidget(button)
         self.table.setCellWidget(row, 7, actions)
 
-    def _update_row(self, row: int, job: dict, info: dict) -> None:
+    def _update_row(self, row: int, job: dict, info: dict, number: int) -> None:
         pill, colour, _ = PILLS[job["status"]]
         if job["status"] == "queued" and info.get("cached"):
             pill, colour = "CACHED", "violet"
         self.table.item(row, 0).setCheckState(Qt.Checked if job["id"] in self.checked else Qt.Unchecked)
-        self.table.item(row, 1).setText(str(row + 1))
+        self.table.item(row, 1).setText(str(number))
         details = [clock(info["duration"]) if info.get("duration") else "",
                    f"{info['width']}×{info['height']}" if info.get("width") else "",
                    f"{info['size'] / 2**20:.0f} MB" if info.get("size") else ""]

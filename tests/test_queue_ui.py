@@ -8,7 +8,6 @@ from PySide6.QtCore import QMimeData, QPointF, QSettings, Qt, QUrl
 from PySide6.QtGui import QDropEvent
 from PySide6.QtWidgets import QAbstractButton, QToolButton
 
-from desktop import theme
 from desktop.app import MainWindow
 from desktop.hub.queue_tab import film_name
 from desktop.runner import JobRunner
@@ -30,6 +29,7 @@ def window(qtbot, tmp_path, monkeypatch):
     main.show()
     main.hub.timer.stop()
     main.api.pool.waitForDone(10000)
+    main.hub.set_config(output_folder=str(tmp_path / "Output"))
     yield main
     main.hub.timer.stop()
     main.api.pool.waitForDone(10000)
@@ -101,20 +101,20 @@ def test_filters_search_bulk_actions_and_saved_state(qtbot, window):
     first, second, third = (make(f"ep0{n}.mp4", "queued") for n in (3, 4, 5))
     hub.apply_jobs(rows())
     tab = hub.queue_tab
-    assert tab.table.rowCount() == 5 and tab.banner.text().startswith("1 / 5 done")
+    assert len(tab.film_rows()) == 5 and tab.banner.text().startswith("1 / 5 done")
     tab.filters.button(4).click()
     assert [j["id"] for j in tab.visible_jobs()] == [failed]
     tab.filters.button(0).click()
     tab.search.setText("ep04")
-    assert tab.table.rowCount() == 1
+    assert len(tab.film_rows()) == 1
     tab.select_all.click()
     assert tab.checked == {second}
     tab.search.setText("")
     tab.checked = {third}
     tab.move(None)
-    assert jobs.claim_next() == third
+    qtbot.waitUntil(lambda: jobs.claim_next() == third, timeout=5000)
     tab.move(1)
-    assert jobs.claim_next() == first
+    qtbot.waitUntil(lambda: jobs.claim_next() == first, timeout=5000)
     tab.retry_failed()
     qtbot.waitUntil(lambda: jobs.get(failed)["status"] == "queued", timeout=5000)
     tab.apply(rows())
@@ -162,14 +162,11 @@ def test_outputs_lists_finished_films_and_redubs_without_gemini(qtbot, window):
 
 
 @pytest.mark.parametrize("language", ["en", "km"])
-@pytest.mark.parametrize("mode", ["dark", "light"])
-def test_every_tab_fits_1280x720_in_both_themes_and_languages(qtbot, window, language, mode):
+def test_every_tab_fits_1280x720_in_both_languages(qtbot, window, language):
     if window.language != language:
         old = window.hub
         window.toggle_language()
         qtbot.waitUntil(lambda: window.hub is not old, timeout=5000)
-    window.hub.set_config(theme=mode)
-    window.apply_theme(mode)
     qtbot.wait(50)
     hub = window.hub
     hub.timer.stop()
@@ -188,7 +185,6 @@ def test_every_tab_fits_1280x720_in_both_themes_and_languages(qtbot, window, lan
             assert button.width() >= min(wanted, button.minimumSizeHint().width()), (button.objectName(), button.text())
             parent = button.parentWidget()
             assert button.geometry().right() <= parent.width(), (button.objectName(), button.text())
-    assert theme.is_light() == (mode == "light")
     if language == "km":
         assert "font-size: 14px" in hub.styleSheet()
         window.toggle_language()

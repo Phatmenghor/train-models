@@ -15,12 +15,12 @@ class HubConfig:
     inference_timesteps: int = 24  # chosen by ear over 8
     mode: str = "full"  # full | dub | subtitle
     output_folder: str = ""
+    sidecars: bool = False  # also save .srt beside each film in the output folder
     translator_mode: str = "api"  # api | web
     batch_size: int = 200  # a reply for this many arrives well inside the time limit
     workers: int = 2
     visual_hints: bool = True  # small frames go to Gemini with the text, to judge age and sex
     clone_film_voices: bool = False  # the user confirms they may clone this film's actors
-    theme: str = "dark"
 
     @classmethod
     def load(cls, settings) -> "HubConfig":

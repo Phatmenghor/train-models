@@ -13,7 +13,7 @@ from pathlib import Path
 
 from shadow import config, media
 
-DEFAULT = {"hidden": [], "held": False, "paused_by_queue": [], "skip_finished": True, "keep_subfolders": False, "info": {}, "loudness": {}}
+DEFAULT = {"hidden": [], "held": False, "paused_by_queue": [], "only_groups": [], "collapsed": [], "series": {}, "skip_finished": True, "keep_subfolders": False, "info": {}, "loudness": {}}
 
 
 def _path() -> Path:
@@ -53,6 +53,38 @@ def measured(key: str, level: float | None) -> None:
 
 def hide(identifiers) -> None:
     save(hidden=sorted({*load()["hidden"], *identifiers}))
+
+
+def group_of(job: dict) -> str:
+    """The folder a film came from, which is what it is grouped and remembered by."""
+    params = job["params"]
+    return params.get("group") or (str(Path(params["source"]).parent) if params.get("source") else "")
+
+
+def series_name(group: str) -> str:
+    """The series a folder's films belong to: its name, told apart from another folder of that name."""
+    with _lock:
+        names = load()["series"]
+        if group in names:
+            return names[group]
+        name = re.sub(r"[^\w\- ]+", "-", Path(group).name).strip(" -") or "series"
+        if name in names.values():
+            name = f"{name}-{hashlib.sha256(group.encode()).hexdigest()[:4]}"
+        save(series={**names, group: name})
+        return name
+
+
+def next_job() -> str | None:
+    """The waiting job to start now: none while the queue is held, only the chosen groups if some were."""
+    from shadow import jobs
+
+    state = load()
+    if state["held"]:
+        return None
+    if not state["only_groups"]:
+        return jobs.claim_next()
+    waiting = sorted(jobs.list_jobs(jobs.QUEUED, limit=1000), key=lambda j: (j["priority"], j["created_at"]))
+    return next((j["id"] for j in waiting if group_of(j) in state["only_groups"]), None)
 
 
 def video_info(source: Path) -> dict:

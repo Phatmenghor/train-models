@@ -1427,6 +1427,25 @@ def movie(context: jobs.JobContext, params: dict) -> dict:
         write_json(run.path("state.json"), run.state)
         # A redo request applies once; a later plain retry or crash recovery must not repeat it.
         jobs.forget_params(context.job_id, jobs.ONE_SHOT)
+    _run_stages(run, order)
+    return _finish(run, context, params)
+
+
+# Local work on the film itself: nothing here asks Gemini or speaks.
+PREPARE_STAGES = ("probe", "extract", "scenes", "separate", "transcribe", "speakers")
+
+
+def prepare(job_id: str) -> None:
+    """Do a waiting film's local preparation ahead of its turn. Its job stays queued."""
+    job = jobs.get(job_id)
+    if job["status"] != jobs.QUEUED or job["type"] != "movie" or job["params"].get("from_stage"):
+        return
+    run = Run(jobs.JobContext(job_id), job["params"])
+    _run_stages(run, tuple(name for name in MODE_STAGES[run.mode] if name in PREPARE_STAGES))
+
+
+def _run_stages(run: Run, order) -> None:
+    context = run.context
     for position, name in enumerate(order):
         digest = fingerprint(run, name)
         done = run.state["done"].get(name)
@@ -1463,6 +1482,8 @@ def movie(context: jobs.JobContext, params: dict) -> dict:
         write_json(run.path("state.json"), run.state)
         context.log(f"{name}: {json.dumps(summary, ensure_ascii=False, default=str)}")
 
+
+def _finish(run: Run, context: jobs.JobContext, params: dict) -> dict:
     info = read_json(run.path("media.json"))
     total = sum(stage["seconds"] for stage in run.state["done"].values())
     peak = max(max(stage.get("rss_mb") or 0, stage.get("voice_peak_memory_mb") or 0)
@@ -1474,7 +1495,14 @@ def movie(context: jobs.JobContext, params: dict) -> dict:
         "mode": run.mode, "profile": run.profile.name, "models": run.models, "stages": run.state["done"],
         "media_seconds": info["duration"], "processing_seconds": round(total, 2),
         "real_time_factor": round(total / info["duration"], 3)})
-    return {"outputs": publish(run)}
+    outputs = publish(run)
+    if root := params.get("output_root"):
+        try:
+            made = deliver.deliver(context.job_id, params, root, bool(params.get("sidecars")))
+            context.log("Saved to " + ", ".join(str(path) for path in made))
+        except OSError as error:  # a missing disk must not lose the finished film
+            context.log(f"Could not save to the output folder: {error}", "warning")
+    return {"outputs": outputs}
 
 
 def publish(run: Run) -> list[str]:

@@ -12,12 +12,15 @@ import os
 import signal
 import sys
 import sqlite3
+import subprocess
 import threading
 import time
 import traceback
 import uuid
 from contextlib import closing, contextmanager
 from typing import Any, Callable
+
+import psutil
 
 from shadow import config, db
 
@@ -408,10 +411,66 @@ def run_one(job_id: str) -> None:
         monitor.start()
         try:
             load_handlers()
-            run_job(job_id)
+            if os.environ.get("SHADOW_BATCH"):
+                run_batch(job_id)
+            else:
+                run_job(job_id)
         finally:
             monitor.terminate()
             monitor.join()
+
+
+BATCH_LIMIT = 10  # then a fresh process, so nothing builds up
+
+
+def _series_of(job_id: str) -> str:
+    return get(job_id)["params"].get("series") or ""
+
+
+def _prepare_ahead(current: str, done: threading.Event, started: list) -> None:
+    """Once the current film is only voicing, separate and transcribe the next one beside it."""
+    from shadow import queue_state
+
+    while not done.wait(3):
+        try:
+            if get(current)["stage"] != "synthesize":
+                continue
+            following = queue_state.next_job()
+            if following and _series_of(following) == _series_of(current):
+                started.append(subprocess.Popen([sys.executable, "-m", "shadow.jobs", "--prepare", following],
+                                                cwd=config.ROOT))
+            return
+        except Exception:  # preparing early is a saving, never a reason to fail
+            log.exception("Preparing the next film")
+            return
+
+
+def run_batch(job_id: str) -> None:
+    """Run a film and the waiting films of the same series after it, keeping the speech models loaded."""
+    from shadow import queue_state
+    from shadow.components.base import Component
+
+    roomy = psutil.virtual_memory().total >= 15 * 2**30
+    Component.keep_warm = roomy and bool(_series_of(job_id))
+    for _ in range(BATCH_LIMIT):
+        done, started = threading.Event(), []
+        watcher = None
+        if Component.keep_warm:
+            watcher = threading.Thread(target=_prepare_ahead, args=(job_id, done, started), daemon=True)
+            watcher.start()
+        series_name = _series_of(job_id)
+        try:
+            run_job(job_id)
+        finally:
+            done.set()
+            if watcher:
+                watcher.join()
+            for child in started:  # finished before the next film starts, so nothing runs twice
+                child.wait()
+        following = queue_state.next_job()
+        if not Component.keep_warm or not following or _series_of(following) != series_name:
+            return
+        job_id = following
 
 
 def _consume(poll_seconds: float, once: bool) -> None:
@@ -452,5 +511,10 @@ if __name__ == "__main__":
     signal.signal(signal.SIGTERM, stop)
     if sys.argv[1:2] == ["--job"]:
         jobs.run_one(sys.argv[2])
+    elif sys.argv[1:2] == ["--prepare"]:
+        from shadow import pipeline
+
+        jobs.load_handlers()
+        pipeline.prepare(sys.argv[2])
     else:
         jobs.work()

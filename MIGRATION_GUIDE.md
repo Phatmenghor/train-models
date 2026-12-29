@@ -1,6 +1,6 @@
 # Private Windows migration
 
-The Windows checkout was `C:/developer/train-models`. Transfer these files from
+The Windows checkout was `C:/developer/shadow-translate`. Transfer these files from
 `C:/developer/Shadow-Migration-20261226` to `~/Shadow-Migration-20261226/` over a
 private encrypted channel. The ZIPs are unencrypted. Keep them outside Git.
 

@@ -1,7 +1,7 @@
 # Project reference (rules, decisions, commands)
 
 **Updated:** 2026-12-27 13:25 (+07)
-**Workspace:** `/Users/shadow/Freelance/shadow-translate`, branch `main`, MacBook M1 Pro 16 GB
+**Workspace:** `/Users/shadow/Freelance/tool-shadow/shadow-translate`, branch `main`, MacBook M1 Pro 16 GB
 
 Stable reference. **Start with [CHECKPOINT.md](CHECKPOINT.md)**, which says what was done last and what is
 next; open this file only when you need a rule, a decision or a command. Past work is in

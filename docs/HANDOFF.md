@@ -17,8 +17,8 @@ Also copy `data\inputs` (test clips) and, if wanted, `data\outputs`. Models re-d
 ## On the new computer
 Needed: Git and Docker Desktop (NVIDIA driver too for GPU work).
 ```powershell
-git clone https://github.com/Phatmenghor/train-models.git
-cd train-models
+git clone https://github.com/Phatmenghor/train-models.git shadow-translate
+cd shadow-translate
 .\scripts\shadow.ps1 setup
 .\scripts\shadow.ps1 start
 .\scripts\shadow.ps1 health

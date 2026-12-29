@@ -574,6 +574,41 @@ def _dialogue_slot(segments: list[dict], index: int) -> float:
     return max(0.01, segment["end"] - segment["start"], next_start - segment["start"] - 0.05)
 
 
+def _polish_translation(run: Run, segments: list[dict], size: int = 200) -> None:
+    """Let Gemini edit its own drafts with the whole scene in view. A busy service only costs the polish."""
+    if not run.params.get("translate_polish", True) or run.params.get("translate_mode") == "web" \
+            or not gemini.configured():
+        return
+    profiles = read_json(run.path("speakers.json"), {})
+    lines = [{"id": s["id"], "zh": s["zh"], "km": s["km"], "speaker": s.get("speaker", "S1"),
+              "gender": profiles.get(s.get("speaker", "S1"), {}).get("gender"),
+              "seconds": round(_dialogue_slot(segments, i), 1)}
+             for i, s in enumerate(segments) if s.get("km") and not s.get("km_manual") and not s.get("polished")]
+    by_id = {s["id"]: (i, s) for i, s in enumerate(segments)}
+    digest, changed = fingerprint(run, "translate"), 0
+    for first in range(0, len(lines), size):
+        run.context.check()
+        chunk = lines[first:first + size]
+        try:
+            better = gemini.polish(chunk, characters=run.params.get("characters"))
+        except gemini.GeminiError as error:
+            run.context.log(f"Translation was not polished: {error}", "warning")
+            break
+        for identifier, text in better.items():
+            index, segment = by_id[identifier]
+            segment["polished"] = True
+            if khmer.normalize(text) != segment["km"]:
+                segment.setdefault("km_draft", segment["km"])
+                translation.apply(segment, {"km": text, "emotion": segment.get("emotion"),
+                                            "translated_by": segment.get("translated_by"),
+                                            "provider": segment.get("provider")}, _dialogue_slot(segments, index))
+                changed += 1
+        translation.save_batch(run.directory, 900 + first // size, digest, [by_id[i][1] for i in better])
+        run.save_segments(segments)
+    if changed:
+        run.context.log(f"Polished {changed}/{len(lines)} lines")
+
+
 def _translate_with_gemini(run: Run, segments: list[dict], positions: dict, wanted: set) -> None:
     """Translate the lines still missing, batch by batch; there is no other translator to fall back to."""
     size, workers = translation.settings(run.params)
@@ -668,6 +703,7 @@ def translate(run: Run) -> dict:
     total = sum(not s.get("km_manual") and (not s.get("km") or s["id"] in wanted) for s in segments)
     run.save_segments(segments)
     _translate_with_gemini(run, segments, positions, wanted)
+    _polish_translation(run, segments)
     for index in checks.duplicate_neighbours([(s["zh"], s.get("km", "")) for s in segments]):
         segments[index]["translation_flags"] = sorted({*segments[index].get("translation_flags", []), "duplicate"})
     run.save_segments(segments)

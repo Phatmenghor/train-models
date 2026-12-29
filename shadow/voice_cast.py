@@ -28,7 +28,7 @@ TIMBRES = {"male": ("very deep bass voice", "bright tenor voice", "husky, gravel
                     "nasal, thin voice", "full, booming voice"),
            "female": ("low alto voice", "high, bright soprano voice", "husky, smoky voice", "soft, breathy voice",
                       "nasal, thin voice", "round, resonant voice")}
-DELIVERIES = ("speaking slowly", "speaking briskly", "with a lilting melody", "in a flat, dry manner")
+DELIVERIES = ("speaking at a natural, lively pace", "speaking briskly", "with a lilting melody", "in a flat, dry manner")
 CLIP_SECONDS = (3.0, 10.0)
 MERGE_AT = 0.75     # cosine similarity of two groups' average voices above which they are one character
 TINY_LINES = 2      # a cluster this small is noise: it joins the closest real character

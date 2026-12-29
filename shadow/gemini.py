@@ -369,6 +369,27 @@ def describe_characters(samples: dict[str, dict], model: str | None = None) -> d
     return found
 
 
+POLISH = ("You are the Khmer dubbing script editor. Each line is `id|speaker|seconds|chinese|draft khmer`, in scene "
+          "order. Read the whole conversation first, then rewrite the drafts so they sound like real Cambodians "
+          "talking: natural word order, everyday particles, replies that follow from what was just said, one "
+          "consistent name, pronoun and level of politeness for each character and pair of characters. Fix wrong "
+          "meaning and names that were left half translated. Keep every line speakable within its seconds; never "
+          "add information, merge or split lines. Return every id, unchanged lines too, as `id|khmer` and nothing "
+          "else.")
+
+
+def polish(lines: list[dict], *, model: str | None = None, characters: str | None = None) -> dict[int, str]:
+    """A second pass over the whole script: {id: smoother Khmer}. `lines` are compact lines with their `km`.
+
+    Ids the editor did not return keep their draft."""
+    head = f"# characters: {_field(characters)}\n" if characters else ""
+    prompt = head + "\n".join(f"{line['id']}|{speaker_code(line)}|{line.get('seconds', 0):g}|{_field(line['zh'])}|"
+                              f"{_field(line['km'])}" for line in lines)
+    reply = generate(model or choose_model(models()), POLISH, prompt)
+    matched = merge_compact_translation(reply, [line["id"] for line in lines])["matched"]
+    return {i: text for i, text in matched.items() if _KHMER.search(text) and not re.search(r"[\u4e00-\u9fff]", text)}
+
+
 def translate(lines: list[dict], *, target: str = "km", style: str = "cinematic",
               glossary: dict[str, str] | None = None, characters: str | None = None,
               context: list[dict] | None = None, model: str | None = None,

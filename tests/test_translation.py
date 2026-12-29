@@ -202,3 +202,20 @@ def test_times_from_silence_free_audio_return_to_the_original():
 def test_an_echoed_speaker_code_or_time_limit_is_never_part_of_the_line():
     reply = f"1|F1|{KHMER}\n2|M12|2.5|{KHMER}|sad\n3|F:妈妈|{KHMER}\n4|F2 {KHMER}"
     assert gemini.merge_compact_translation(reply, [1, 2, 3, 4])["matched"] == {i: KHMER for i in range(1, 5)}
+
+
+def test_the_polishing_pass_edits_drafts_and_never_blocks_the_job(tmp_path, fake_gemini, monkeypatch):
+    better = "ជម្រាបសួរ"
+    monkeypatch.setattr(gemini, "polish", lambda lines, **_: {lines[0]["id"]: better})
+    run = job(tmp_path, translate_batch=600)
+    pipeline.translate(run)
+    first, second = run.segments()[:2]
+    assert (first["km"], first["km_draft"], second["km"]) == (better, KHMER, KHMER)
+
+    def busy(lines, **_):
+        raise gemini.Unavailable(gemini.describe(503), 0.0, 503)
+
+    monkeypatch.setattr(gemini, "polish", busy)
+    run.save_segments(film(50))
+    pipeline.translate(job(tmp_path, translate_batch=600))
+    assert all(s["km"] for s in run.segments())

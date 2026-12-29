@@ -1,6 +1,6 @@
 # Checkpoint (read first; keep under 40 lines, overwrite, do not append)
 
-**Saved:** 2026-12-29 15:10. Branch `wip/voxcpm2-gemini-only` (not merged into `main`).
+**Saved:** 2026-12-29 15:10. Merged into `main`.
 
 ## Done (host 278 passed. Docker images not rebuilt)
 - Films use only VoxCPM2 (4-bit MLX) and Gemini. VITS, MMS, VoxPocket, voice training and the local film
@@ -12,6 +12,5 @@
 
 ## Next
 1. User listens to `data/experiments/voices/five_characters/`.
-2. Merge the branch into `main` if the voices are good.
-3. Needs the user: replace the Gemini key pasted in chat; authorized modern Mandarin film; native Khmer listener.
-4. Older docs under `docs/` still describe removed engines.
+2. Needs the user: replace the Gemini key pasted in chat; authorized modern Mandarin film; native Khmer listener.
+3. Older docs under `docs/` still describe removed engines.

@@ -2,12 +2,15 @@
 from __future__ import annotations
 
 import json
+import re
 import subprocess
 import time
 from pathlib import Path
 
+import psutil
+
 from PySide6.QtCore import QEasingCurve, Qt, QTimer, QUrl, QVariantAnimation
-from PySide6.QtGui import QDesktopServices
+from PySide6.QtGui import QDesktopServices, QFontMetrics
 from PySide6.QtWidgets import (
     QApplication, QButtonGroup, QComboBox, QDoubleSpinBox, QFileDialog, QFormLayout, QFrame, QHBoxLayout, QLabel,
     QLineEdit, QMenu, QPlainTextEdit, QProgressBar, QPushButton, QScrollArea, QSpinBox, QToolButton, QVBoxLayout,
@@ -15,6 +18,9 @@ from PySide6.QtWidgets import (
 )
 
 from desktop import theme
+from desktop.hub import icons
+from desktop.hub.node_card import TEXT_SPACE, status_font
+from desktop.hub.preview import Preview
 from desktop.hub.config import HubConfig
 from desktop.hub.connection_map import NODES, ORDER, ConnectionMap
 
@@ -28,7 +34,24 @@ FAST_VOICES = ("tts-khm-female-vits", "tts-khm-male-vits", "tts-mms-khm")
 ACTIVE = ("preparing", "running", "pausing", "cancelling")
 STYLES = ("", "calm", "serious", "happy", "sad", "excited", "gentle voice", "whisper")
 DRAWER_WIDTH, TERMINAL_HEIGHT, SLIDE_MS = 280, 180, 200
+CHEVRON = (Path(__file__).parent / 'chevron.svg').as_posix()
 TITLES = {key: title for key, title, *_ in NODES}
+# stage -> (what the card says while it runs, what the bottom bar says)
+DOING = {"probe": ("INSPECTING", "Inspecting the video"), "extract": ("EXTRACTING", "Extracting audio tracks"),
+         "scenes": ("SCENES", "Finding scene changes"), "separate": ("SPLITTING", "Separating voices from music"),
+         "transcribe": ("TRANSCRIBING", "Transcribing Chinese speech"),
+         "speakers": ("SPEAKERS", "Identifying speakers"), "translate": ("TRANSLATING", "Translating into Khmer"),
+         "synthesize": ("VOICING", "Voicing Khmer lines"), "mix": ("MIXING", "Mixing the sound track"),
+         "subtitles": ("SUBTITLES", "Writing subtitles"), "render": ("RENDERING", "Rendering the video"),
+         "validate": ("CHECKING", "Checking the result")}
+# what each node runs, and the pipeline stages it covers
+ENGINES = {"input": ("Source film", ()), "ffmpeg": ("ffmpeg {ffmpeg}", ("probe", "extract", "scenes")),
+           "queue": ("In-process job queue", ()), "folder": ("Where finished files are copied", ()),
+           "separator": ("sep-uvr-kara2 (UVR MDX-Net)", ("separate",)), "asr": ("faster-whisper small", ("transcribe",)),
+           "speaker": ("spk-diarization", ("speakers",)), "memory": ("Jobs, subtitles and cache", ()),
+           "translator": ("", ("translate",)), "voice": ("", ("synthesize",)), "monitor": ("Live job monitor", ()),
+           "mux": ("ffmpeg {ffmpeg}", ("mix", "subtitles", "render")),
+           "output": ("Deliverables", ("validate",)), "ready": ("Finished film", ())}
 FILTERS = ("All", "Pipeline", "Gemini", "VoxCPM2", "Err")
 TEXT = {
     "en": {"start": "▶ START", "batch": "BATCH", "stop": "■ STOP", "health": "Health Check", "tools": "Tools ▾",
@@ -72,6 +95,8 @@ class RouterHub(QWidget):
         self.hardware: dict = {}
         self.job: dict | None = None
         self.queued = self.movies = 0
+        self.last_done: dict | None = None
+        self.latency_ms: int | None = None
         self.log_rows: list[dict] = []
         self.ffmpeg = ""
         self.selected = ""
@@ -95,6 +120,8 @@ class RouterHub(QWidget):
         outer.addLayout(middle, 1)
         outer.addWidget(self._footer())
         self.setStyleSheet(self._style())
+        self.preview = Preview(self)
+        self.map.hovered.connect(self.show_preview)
 
         self.timer = QTimer(self)
         self.timer.timeout.connect(self.refresh)
@@ -115,7 +142,7 @@ class RouterHub(QWidget):
         QFrame#hub_inspector {{ background: {c['surface']}; border: none; border-left: 1px solid {c['border']}; }}
         QFrame#hub_bar QLabel, QFrame#hub_strip QLabel, QFrame#hub_footer QLabel,
         QFrame#hub_inspector QLabel {{ background: transparent; }}
-        QLabel#hub_brand {{ color: {c['brand']}; font-weight: 700; letter-spacing: 1px; }}
+        QLabel#hub_brand {{ color: {c['text']}; font-size: 15px; font-weight: 700; }}
         QLabel#hub_device, QLabel#hub_status {{ border: 1px solid {c['control_border']}; border-radius: 9px;
             padding: 1px 9px; }}
         QPushButton, QToolButton, QComboBox {{ min-height: 20px; padding: 2px 10px; }}
@@ -125,6 +152,9 @@ class RouterHub(QWidget):
         QToolButton {{ background: {c['elevated']}; border: 1px solid {c['control_border']}; border-radius: 6px;
             color: {c['text']}; }}
         QToolButton::menu-indicator {{ image: none; }}
+        QComboBox {{ padding-right: 24px; }}
+        QComboBox::drop-down {{ border: none; background: transparent; width: 22px; }}
+        QComboBox::down-arrow {{ image: url({CHEVRON}); width: 12px; height: 12px; }}
         QPushButton[pill="true"] {{ background: transparent; border: 1px solid {c['control_border']};
             border-radius: 9px; padding: 0 9px; min-height: 17px; color: {c['text_muted']}; }}
         QPushButton[pill="true"]:checked {{ border-color: {c['focus']}; color: {c['focus']}; }}
@@ -163,9 +193,12 @@ class RouterHub(QWidget):
         layout = QHBoxLayout(bar)
         layout.setContentsMargins(14, 0, 10, 0)
         layout.setSpacing(10)
-        brand = QLabel("◆ SHADOW AI // ALL-IN-ONE")
+        emblem = QLabel()
+        emblem.setObjectName("hub_emblem")
+        emblem.setPixmap(icons.emblem(26, max(2.0, self.devicePixelRatioF())))
+        layout.addWidget(emblem)
+        brand = QLabel("Shadow AI Studio")
         brand.setObjectName("hub_brand")
-        brand.setFont(theme.mono_font(13))
         self.device = QLabel("")
         self.device.setObjectName("hub_device")
         self.device.setFont(theme.mono_font(11))
@@ -205,7 +238,7 @@ class RouterHub(QWidget):
         self.mode.setObjectName("hub_output_mode")
         for value, label in (("full", "Dub + video"), ("dub", "Voice-over only"), ("subtitle", "Subtitles only")):
             self.mode.addItem(label, value)
-        self._fit(self.mode, 15)
+        self.mode.setSizeAdjustPolicy(QComboBox.AdjustToContents)
         self.mode.setCurrentIndex(max(0, self.mode.findData(self.config.mode)))
         self.mode.currentIndexChanged.connect(lambda _: self.set_config(mode=self.mode.currentData()))
         layout.addWidget(self.mode)
@@ -311,6 +344,8 @@ class RouterHub(QWidget):
         self.render_footer()
 
     def close_drawer(self) -> None:
+        if not self.selected:
+            return
         self.drawer_open = False
         self.map.cards[self.selected].selected = False
         self.map.cards[self.selected].update()
@@ -519,7 +554,11 @@ class RouterHub(QWidget):
             return
         started = time.monotonic()
         self.app.api.send("POST", f"/gemini/accounts/{account['id']}/test", owner=self, fail=self.app.notify_error,
-                          ok=lambda _: self.app.notify(f"Gemini answered in {time.monotonic() - started:.1f} s"))
+                          ok=lambda _: self._measured(time.monotonic() - started))
+
+    def _measured(self, seconds: float) -> None:
+        self.latency_ms = int(seconds * 1000)
+        self.app.notify(f"Gemini answered in {self.latency_ms} ms")
 
     def open_output(self) -> None:
         from shadow import config as paths
@@ -565,6 +604,7 @@ class RouterHub(QWidget):
         queued = sorted((job for job in movies if job["status"] == "queued"), key=lambda j: j["created_at"])
         self.job = (active or queued or movies or [None])[0]
         self.queued, self.movies = len(queued), len(movies)
+        self.last_done = next((job for job in movies if job["status"] == "completed"), None)
         self.render_state()
         if self.job:
             job_id = self.job["id"]
@@ -595,34 +635,35 @@ class RouterHub(QWidget):
 
     def node_states(self) -> dict[str, tuple[str, str]]:
         """(state, one short status line) for every node, from what is installed and what the job is doing."""
-        version = f"READY {self.ffmpeg}" if self.ffmpeg else "MISSING"
+        version = f"READY · {self.ffmpeg}" if self.ffmpeg else "MISSING"
         states = {"input": ("idle", "NO FILE"), "output": ("idle", "WAITING")}
         for key in ("ffmpeg", "mux"):
             states[key] = ("ready" if self.ffmpeg else "missing", version)
         for key, model_id in NODE_MODEL.items():
-            states[key] = ("ready", "READY CPU") if self.installed(model_id) else ("missing", "MISSING")
+            label = "sep-uvr · CPU" if key == "separator" else "READY · CPU"
+            states[key] = ("ready", label) if self.installed(model_id) else ("missing", "MISSING")
         if self.config.translator == "gemini":
-            states["translator"] = (("ready", "GEMINI TEXT") if self.gemini_ready() else ("missing", "NO KEY"))
+            states["translator"] = ("ready", "TEXT ONLY") if self.gemini_ready() else ("missing", "NO KEY")
         else:
-            states["translator"] = ("ready", "LOCAL OFFLINE")
+            states["translator"] = ("ready", "LOCAL · OFFLINE")
         if self.config.voice_engine == "voxcpm2":
-            states["voice"] = (("ready", f"VOXCPM2 {device_name(self.hardware)}")
-                               if self.installed("tts-voxcpm2") else ("missing", "NO VOXCPM2"))
+            states["voice"] = (("ready", f"48kHz · {device_name(self.hardware)}")
+                               if self.installed("tts-voxcpm2") else ("missing", "NOT INSTALLED"))
         else:
             found = any(self.installed(m) for m in FAST_VOICES)
-            states["voice"] = ("ready", "VITS/MMS") if found else ("missing", "MISSING")
+            states["voice"] = ("ready", "VITS · MMS") if found else ("missing", "MISSING")
         folder = Path(self.config.output_folder).name if self.config.output_folder else "APP DATA"
-        states["folder"] = ("ready", folder)
+        states["folder"] = ("ready", self._short(folder, "CUSTOM FOLDER"))
         states["queue"] = ("ready" if self.queued else "idle", f"{self.queued} QUEUED")
-        states["memory"] = ("ready" if self.movies else "idle", f"{self.movies} FILM JOB(S)")
+        states["memory"] = ("ready" if self.movies else "idle",
+                            f"{self.movies} FILM{'' if self.movies == 1 else 'S'}")
         states["monitor"] = ("idle", "IDLE")
         states["ready"] = ("idle", "WAITING")
         job = self.job
         if not job:
             return states
         if job["status"] in ACTIVE:
-            timing = self.timing()
-            states["monitor"] = ("ready", next((t for t in timing if t.startswith("RTF")), "WATCHING"))
+            states["monitor"] = ("ready", "WATCHING")
         current = STAGE_NODE.get(job.get("stage") or "", "input")
         status = job["status"]
         if status in (*ACTIVE, "failed", "paused", "completed"):
@@ -630,23 +671,44 @@ class RouterHub(QWidget):
             for key in ORDER[:reached]:
                 states[key] = ("done", states[key][1])
             if status in ACTIVE:
-                states[current] = ("running", (job.get("stage") or "starting").upper())
+                states[current] = ("running", DOING.get(job.get("stage"), ("STARTING",))[0])
             elif status in ("failed", "paused"):
                 states[current] = ("error", status.upper())
-        name = Path(job["params"]["input"]).name
-        states["input"] = ("idle" if status == "queued" else states["input"][0], name)
+        path = Path(job["params"]["input"])
+        states["input"] = ("idle" if status == "queued" else states["input"][0],
+                           self._short(path.name, f"{path.suffix[1:].upper()} SELECTED"))
         if status == "completed":
             states["output"] = ("done", "COMPLETE")
             states["ready"] = ("done", "FINAL READY")
         return states
 
+    def _short(self, text: str, otherwise: str) -> str:
+        """A name is shown in full or not at all; the hover preview always has the whole of it."""
+        space = self.map.cards["input"].width() if hasattr(self, "map") else 0
+        fits = QFontMetrics(status_font()).horizontalAdvance(text) <= max(space, 180) - TEXT_SPACE - 9
+        return text if fits else otherwise
+
+    def stage_fraction(self) -> float | None:
+        """The running stage's own progress, when the pipeline reports it."""
+        match = re.fullmatch(r"(\w+) (\d+)%", (self.job or {}).get("message") or "")
+        return int(match[2]) / 100 if match and match[1] == self.job.get("stage") else None
+
     def render_state(self) -> None:
         if not hasattr(self, "map"):
             return
+        self.map.cards["translator"].title = ("Gemini Translate" if self.config.translator == "gemini"
+                                              else "Local Translate")
+        self.map.cards["voice"].title = "VoxCPM2 Voice" if self.config.voice_engine == "voxcpm2" else "Fast Voice"
+        fraction = self.stage_fraction()
         for key, (state, detail) in self.node_states().items():
+            self.map.cards[key].fraction = fraction if state == "running" else None
             self.map.set_state(key, state, detail)
-        self.device.setText(device_name(self.hardware))
         busy = bool(self.job and self.job["status"] in ACTIVE)
+        device = device_name(self.hardware)
+        if busy:  # one pill: the device, with memory in use while a film is processed
+            memory = psutil.virtual_memory()
+            device = f"RAM {(memory.total - memory.available) / 2**30:.1f}/{memory.total / 2**30:.0f} GB | {device}"
+        self.device.setText(device)
         word = self.text["active" if busy else "idle"]
         self.status.setText(f"● {word}")
         self.status.setStyleSheet(f"color: {theme.signal('cyan' if busy else 'mint')};")
@@ -673,7 +735,7 @@ class RouterHub(QWidget):
             return []
         fraction = self.fraction()
         elapsed = time.time() - job["started_at"]
-        parts = [f"{job.get('stage') or job['status']}", f"{elapsed:.0f}s"]
+        parts = [f"{elapsed:.0f}s"]
         if duration := self.media_duration():
             parts.append(f"RTF {elapsed / duration:.2f}")
         if fraction > 0.02:
@@ -690,9 +752,13 @@ class RouterHub(QWidget):
         busy = bool(self.job and self.job["status"] in ACTIVE)
         percent = int(self.fraction() * 100) if busy or (self.job and self.job["status"] == "completed") else 0
         self.progress.setValue(percent)
-        last = self.message or (self.log_rows[-1]["message"] if self.log_rows else "No activity yet")
         word = self.text["active" if busy else "idle"]
-        parts = [f"[● {word}]  {percent}%", *self.timing(), last.replace("\n", " ")[:160]]
+        if busy:
+            doing = DOING.get(self.job.get("stage"), ("", "Starting"))[1]
+            parts = [f"[● {word}]", f"{doing}… [{percent}%]", *self.timing()]
+        else:
+            last = self.message or (self.log_rows[-1]["message"] if self.log_rows else "Ready: choose a film")
+            parts = [f"[● {word}]  {percent}%", last.replace("\n", " ")[:160]]
         self.summary.setText("  |  ".join(parts))
         self.log_toggle.setText(f"{'▼' if self.terminal_open else '▲'} {self.text['terminal']}")
 
@@ -743,3 +809,68 @@ class RouterHub(QWidget):
         if self.selected == "voice" and self.config.voice_mode == "clone":
             lines.append("Only clone a voice you have permission to use.")
         self.inspector_info.setText("\n".join(line for line in lines if line))
+
+    # --- hover preview ----------------------------------------------------------------------------
+    def show_preview(self, key: str, on: bool) -> None:
+        if not on:
+            self.preview.hide()
+            return
+        card = self.map.cards[key]
+        self.preview.show_for(card, card.title, self.preview_rows(key))
+
+    def _read(self, job: dict | None, name: str, default):
+        from shadow import config as paths
+
+        if not job:
+            return default
+        try:
+            return json.loads((paths.JOBS / job["id"] / name).read_text(encoding="utf-8"))
+        except (OSError, ValueError):
+            return default
+
+    def preview_rows(self, key: str) -> list[tuple[str, str]]:
+        """Only measured or recorded values; anything not measured says so."""
+        engine, stages = ENGINES[key]
+        if key == "translator":
+            engine = "Google Gemini API · text only" if self.config.translator == "gemini" else "Local translator"
+        if key == "voice":
+            engine = ("openbmb/VoxCPM2 4-bit · 48 kHz" if self.config.voice_engine == "voxcpm2"
+                      else "Khmer VITS / MMS")
+        rows = [("Engine", engine.format(ffmpeg=self.ffmpeg or "missing")), ("Status", self.map.cards[key].status)]
+        if key == "input" and self.job:
+            rows.append(("File", Path(self.job["params"]["input"]).name))
+        if key == "folder":
+            from shadow import config as paths
+
+            rows.append(("Path", self.config.output_folder or str(paths.OUTPUTS)))
+        if key == "queue":
+            rows.append(("Waiting", str(self.queued)))
+        if key == "memory":
+            rows.append(("Film jobs", str(self.movies)))
+        if not stages:
+            if key == "monitor" and self.timing():
+                rows.append(("Now", " · ".join(self.timing())))
+            return rows
+        cloud = key == "translator" and self.config.translator == "gemini"
+        accelerated = key == "voice" and self.config.voice_engine == "voxcpm2"
+        rows.append(("Device", "Google cloud" if cloud else device_name(self.hardware) if accelerated else "CPU"))
+        report = self._read(self.job, "processing_report.json", None) or self._read(
+            self.last_done, "processing_report.json", {})
+        measured = [report.get("stages", {}).get(stage) for stage in stages]
+        measured = [stage for stage in measured if stage]
+        if measured:
+            seconds = sum(stage.get("seconds", 0) for stage in measured)
+            rows.append(("Memory", f"peak {max(stage.get('rss_mb', 0) for stage in measured):.0f} MB (last run)"))
+            if duration := report.get("media_seconds"):
+                rows.append(("Speed", f"RTF {seconds / duration:.2f} · {seconds:.0f} s (last run)"))
+        else:
+            rows.append(("Memory", "not measured yet"))
+        if cloud:
+            rows.append(("Latency", f"{self.latency_ms} ms" if self.latency_ms else "not checked"))
+        if self.map.cards[key].state == "running" and self.job.get("started_at"):
+            rows.append(("Job elapsed", f"{time.time() - self.job['started_at']:.0f} s"))
+        if field := {"asr": "zh", "translator": "km", "voice": "km"}.get(key):
+            lines = [line[field] for line in self._read(self.job, "segments.json", []) if line.get(field)]
+            if lines:
+                rows.append(("Last line", lines[-1][:90]))
+        return rows

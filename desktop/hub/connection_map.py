@@ -15,13 +15,14 @@ from desktop.hub.node_card import NodeCard
 
 # key, title, grid row, first column, column span (12 columns). Row 0 is the Studio control panel.
 NODES = (
-    ("input", "Video / Folder", 1, 0, 3), ("ffmpeg", "ffmpeg inspect", 1, 3, 3), ("queue", "Batch Queue", 1, 6, 3),
+    ("input", "Input Video", 1, 0, 3), ("ffmpeg", "FFmpeg Inspect", 1, 3, 3), ("queue", "Batch Queue", 1, 6, 3),
     ("folder", "Output Folder", 1, 9, 3),
-    ("separator", "sep-uvr-kara2", 2, 0, 4), ("asr", "asr-whisper-small", 2, 4, 4),
-    ("speaker", "spk-diarization", 2, 8, 4),
-    ("memory", "Memory Hub", 3, 0, 4), ("translator", "Translator Hub", 3, 4, 4), ("voice", "Voice Hub", 3, 8, 4),
-    ("monitor", "Monitor", 4, 0, 3), ("mux", "ffmpeg Mux", 4, 3, 3), ("output", "Output", 4, 6, 3),
-    ("ready", "✓ Final Ready", 4, 9, 3),
+    ("separator", "Vocal Split", 2, 0, 4), ("asr", "Whisper ASR", 2, 4, 4),
+    ("speaker", "Diarization", 2, 8, 4),
+    ("memory", "Memory & Jobs", 3, 0, 4), ("translator", "Gemini Translate", 3, 4, 4),
+    ("voice", "VoxCPM2 Voice", 3, 8, 4),
+    ("monitor", "Live Monitor", 4, 0, 3), ("mux", "FFmpeg Mux", 4, 3, 3), ("output", "Export Output", 4, 6, 3),
+    ("ready", "Final Ready", 4, 9, 3),
 )
 # The stages a film passes through, in order.
 ORDER = ("input", "ffmpeg", "separator", "asr", "speaker", "translator", "voice", "mux", "output")
@@ -52,6 +53,7 @@ def rounded(points: list[QPointF], radius: float = 11) -> QPainterPath:
 
 class ConnectionMap(QWidget):
     selected = Signal(str)
+    hovered = Signal(str, bool)
 
     def __init__(self, studio: QWidget, parent=None):
         super().__init__(parent)
@@ -65,6 +67,7 @@ class ConnectionMap(QWidget):
         for key, title, row, column, span in NODES:
             card = NodeCard(key, title)
             card.clicked.connect(self.selected)
+            card.hovered.connect(self._hover)
             layout.addWidget(card, row * 2, column, 1, span, Qt.AlignCenter)
             self.cards[key] = card
         for column in range(12):
@@ -74,9 +77,15 @@ class ConnectionMap(QWidget):
             layout.setRowStretch(gap, 2)
         layout.setRowStretch(9, 1)
         self.tick = 0
+        self.hover_key = ""
         self.animation = QTimer(self)
         self.animation.setInterval(FRAME_MS)
         self.animation.timeout.connect(self._step)
+
+    def _hover(self, key: str, on: bool) -> None:
+        self.hover_key = key if on else ""
+        self.update()
+        self.hovered.emit(key, on)
 
     @property
     def running(self) -> bool:
@@ -138,9 +147,11 @@ class ConnectionMap(QWidget):
         for source, target in PIPES:
             state = self.cards[target].state
             flowed = state == "done" and (source == "studio" or self.cards[source].state == "done")
-            self._draw_pipe(painter, self.pipe(source, target), state == "running", flowed)
+            self._draw_pipe(painter, self.pipe(source, target), state == "running", flowed,
+                            self.hover_key in (source, target))
         for source, side in LOOPS:
-            self._draw_pipe(painter, self.loop(source, side), False, self.cards[source].state == "done")
+            self._draw_pipe(painter, self.loop(source, side), False, self.cards[source].state == "done",
+                            self.hover_key == source)
 
     def _background(self, painter: QPainter) -> None:
         sky = QLinearGradient(0, 0, self.width(), self.height())
@@ -161,16 +172,17 @@ class ConnectionMap(QWidget):
             painter.drawEllipse(centre, self.width() * radius, self.width() * radius)
         painter.setBrush(Qt.NoBrush)
 
-    def _draw_pipe(self, painter: QPainter, path: QPainterPath, running: bool, flowed: bool) -> None:
+    def _draw_pipe(self, painter: QPainter, path: QPainterPath, running: bool, flowed: bool,
+                   lit: bool = False) -> None:
         start, end = path.pointAtPercent(0), path.pointAtPercent(1)
-        strength = 255 if running else 215 if flowed else 115
+        strength = 255 if running or lit else 215 if flowed else 115
         ends = [QColor(theme.signal("cyan")), QColor(theme.signal("violet"))]
         core = QLinearGradient(start, end)
         for stop, colour in enumerate(ends):
             colour.setAlpha(strength)
             core.setColorAt(stop, colour)
         painter.setBrush(Qt.NoBrush)
-        for width, alpha in ((9, 30), (5, 55)) if running else ((6, 22),) if flowed else ((5, 12),):
+        for width, alpha in ((9, 30), (5, 55)) if running or lit else ((6, 22),) if flowed else ((5, 12),):
             glow = QColor(theme.signal("violet"))
             glow.setAlpha(alpha)
             painter.setPen(QPen(glow, width, Qt.SolidLine, Qt.RoundCap, Qt.RoundJoin))

@@ -36,7 +36,7 @@ def test_hub_fits_a_small_laptop_with_one_bar_and_no_duplicates(qtbot, window):
     assert hub.map.studio.sizeHint().width() <= hub.map.studio.width()  # no clipped controls
     for card in hub.map.cards.values():
         assert card.isVisible() and hub.map.rect().contains(card.geometry())
-        assert card.title_fits(), (card.title, card.width())
+        assert card.text_fits(), (card.title, card.status, card.width())
     cards = [card.geometry() for card in hub.map.cards.values()]
     assert not any(a.intersects(b) for i, a in enumerate(cards) for b in cards[i + 1:])
     bars = [w for w in window.findChildren(QFrame) if w.objectName() in ("hub_bar", "headerBar") and w.isVisible()]
@@ -45,7 +45,7 @@ def test_hub_fits_a_small_laptop_with_one_bar_and_no_duplicates(qtbot, window):
     assert visible.count("Settings") == 1
     brands = [label for label in window.findChildren(QLabel)
               if label.isVisible() and "shadow" in label.text().lower()]
-    assert len(brands) == 1
+    assert len(brands) == 1 and brands[0].text() == "Shadow AI Studio"
     assert window.dashboard is None and not window.statusBar().isVisible()
     assert not hub.inspector.isVisible() and not hub.terminal.isVisible()
 
@@ -54,10 +54,10 @@ def test_clicking_a_node_slides_the_inspector_open(qtbot, window):
     hub = window.hub
     qtbot.mouseClick(hub.map.cards["translator"], Qt.LeftButton)
     qtbot.waitUntil(lambda: hub.inspector.width() == 280, timeout=3000)
-    assert hub.inspector_title.text() == "Translator Hub"
+    assert hub.inspector_title.text() == "Gemini Translate"
     assert hub.translator.isVisible() and not hub.voice_engine.isVisible()
     qtbot.mouseClick(hub.map.cards["voice"], Qt.LeftButton)
-    assert hub.inspector_title.text() == "Voice Hub"
+    assert hub.inspector_title.text() == "VoxCPM2 Voice"
     assert hub.voice_engine.isVisible() and not hub.translator.isVisible()
     hub.close_drawer()
     qtbot.waitUntil(lambda: not hub.inspector.isVisible(), timeout=3000)
@@ -141,6 +141,7 @@ def test_runner_starts_one_process_per_queued_job(qtbot):
     finally:
         runner.shutdown()
         jobs.cancel(job["id"])
+        (config.DB_PATH.parent / "worker.heartbeat").unlink(missing_ok=True)  # other tests expect no worker
     assert not runner.busy
 
 
@@ -151,3 +152,58 @@ def test_theme_toggle_switches_and_is_remembered(qtbot, window):
     window.hub.toggle_theme()
     qtbot.wait(100)
     assert window.theme == "dark"
+
+
+def job_row(status="running", stage="transcribe", **extra):
+    return {"id": "j1", "type": "movie", "status": status, "stage": stage, "progress": 32, "message": "",
+            "created_at": 1.0, "started_at": time.time(), "finished_at": None,
+            "params": {"input": "inputs/a-very-long-film-name-that-cannot-fit-in-a-card.mp4"}, **extra}
+
+
+@pytest.mark.parametrize("language", ["en"])
+def test_nothing_is_truncated_in_any_state_at_1280x720(qtbot, window, language):
+    hub = window.hub
+    hub.timer.stop()
+    window.api.pool.waitForDone(10000)
+    qtbot.wait(50)
+    window.resize(1280, 720)
+    hub.inspect("voice")  # the narrowest layout: drawer open
+    qtbot.waitUntil(lambda: hub.inspector.width() == 280, timeout=3000)
+    for installed in (False, True):
+        hub.apply_models([{"id": i, "installed": installed} for i in
+                          ("sep-uvr-kara2", "asr-whisper-small", "spk-diarization", "tts-voxcpm2")])
+        for translator in ("gemini", "local"):
+            hub.set_config(translator=translator)
+            for status, stage in (("running", "translate"), ("running", "subtitles"), ("paused", "translate"),
+                                  ("completed", "validate"), ("queued", "")):
+                hub.apply_jobs([job_row(status, stage)])
+                qtbot.wait(5)
+                for card in hub.map.cards.values():
+                    assert card.text_fits(), (card.title, card.status, card.width())
+    assert not any("…" in card.status for card in hub.map.cards.values())
+
+
+def test_hover_shows_a_preview_and_lights_the_node(qtbot, window):
+    hub = window.hub
+    hub.timer.stop()
+    card = hub.map.cards["asr"]
+    card.set_hover(True)
+    assert hub.preview.isVisible() and hub.map.hover_key == "asr"
+    assert "faster-whisper small" in hub.preview.label.text() and "not measured yet" in hub.preview.label.text()
+    qtbot.waitUntil(lambda: card.lift == 1.0, timeout=2000)
+    assert hub.rect().contains(hub.preview.geometry())
+    card.set_hover(False)
+    assert not hub.preview.isVisible() and hub.map.hover_key == ""
+
+
+def test_running_stage_shows_progress_and_a_live_message(qtbot, window):
+    hub = window.hub
+    hub.timer.stop()
+    window.api.pool.waitForDone(10000)
+    qtbot.wait(50)
+    hub.apply_jobs([job_row(message="transcribe 40%")])
+    assert hub.map.cards["asr"].fraction == 0.4
+    assert "Transcribing Chinese speech… [32%]" in hub.summary.text()
+    assert "RAM " in hub.device.text()
+    hub.apply_jobs([job_row("completed", "validate")])
+    assert "RAM " not in hub.device.text() and not hub.map.animation.isActive()

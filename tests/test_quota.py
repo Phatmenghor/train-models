@@ -52,3 +52,25 @@ def test_counts_restart_on_the_next_pacific_day(monkeypatch):
     monkeypatch.setattr(quota, "today", lambda: tomorrow)
     assert quota.summary(KEY)["total"] == 100
     assert gemini.model_class("gemini-2.5-flash-lite") == "old"
+
+
+def test_a_short_rewrite_asks_the_model_that_answered_last(monkeypatch):
+    asked = []
+    monkeypatch.setattr(gemini, "models", lambda: MODELS)
+    monkeypatch.setattr(gemini, "first_key", lambda account_id=None: KEY)
+    monkeypatch.setattr(gemini, "generate", lambda model, instruction, prompt: asked.append(model) or "")
+    quota.answered(KEY, "gemini-3.8-flash")
+    gemini.ask_any("rewrite", "1|x", last_resort=True)
+    assert asked == ["gemini-3.8-flash"]
+
+
+def test_the_old_one_request_setting_becomes_two_hundred_lines():
+    from desktop.hub.config import HubConfig
+
+    class Saved(dict):
+        def value(self, name):
+            return self.get(name)
+
+    assert HubConfig.load(Saved({"hub/batch_size": "600"})).batch_size == 200
+    assert HubConfig.load(Saved({"hub/batch_size": "80"})).batch_size == 80
+    assert HubConfig().batch_size == 200

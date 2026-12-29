@@ -464,6 +464,9 @@ def ask_any(instruction: str, prompt: str, model: str | None = None, tries: int 
     else:
         offered = models()
         names = ranked_models(offered) + (short_pass_models(offered) if last_resort else [])
+        # a short pass goes first to the model that answered last: bigger ones may be silent just now
+        if last_resort and (answering := quota_log.summary(first_key())["active"]) in names:
+            names.insert(0, names.pop(names.index(answering)))
     current = getattr(_waiting, "pass_", None)
     failed, last = 0, None
     for name in names:
@@ -611,7 +614,7 @@ def fit(lines: list[dict], *, model: str | None = None) -> dict[int, str]:
     """{id: shorter Khmer} for lines too long to be spoken in their time."""
     prompt = "\n".join(f"{line['id']}|{speaker_code(line)}|{line['seconds']:g}|{line['spoken']:g}|"
                        f"{_field(line['zh'])}|{_field(line['km'])}" for line in lines)
-    reply = ask_any(FIT, prompt, model, last_resort=True)
+    reply = ask_any(FIT, prompt, model, tries=4, last_resort=True)
     matched = merge_compact_translation(reply, [line["id"] for line in lines])["matched"]
     return {i: t for i, t in matched.items() if _KHMER.search(t) and not re.search(r"[A-Za-z\u4e00-\u9fff]", t)}
 

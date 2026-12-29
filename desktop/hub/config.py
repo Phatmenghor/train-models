@@ -16,7 +16,7 @@ class HubConfig:
     mode: str = "full"  # full | dub | subtitle
     output_folder: str = ""
     translator_mode: str = "api"  # api | web
-    batch_size: int = 600
+    batch_size: int = 200  # a reply for this many arrives well inside the time limit
     workers: int = 2
     clone_film_voices: bool = False  # the user confirms they may clone this film's actors
     theme: str = "dark"
@@ -28,6 +28,8 @@ class HubConfig:
             value = settings.value(f"hub/{item.name}")
             if value not in (None, ""):
                 setattr(config, item.name, type(getattr(config, item.name))(value))
+        if config.batch_size == 600:  # the earlier default: a full episode in one request times out
+            config.batch_size = 200
         return config
 
     def save(self, settings) -> None:

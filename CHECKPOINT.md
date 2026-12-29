@@ -3,6 +3,11 @@
 **Saved:** 2026-12-29 20:30. On `main`, pushed.
 
 
+## 2026-12-29 22:30: folder renamed
+Project is now `/Users/shadow/Freelance/shadow-translate` (GitHub repo is still `train-models`).
+A separate sibling, `../shadow-downloader`, is its own project; keep the two apart.
+Latest everyday-speech clip `5a70a18d91ac`: 10 lines too long, 17 late (worse than the polished one).
+
 ## 2026-12-29 22:05: series folders
 - Dark theme only. Queue grouped by folder; several folders at once; one output folder, asked for, mirrored per
   input folder with the video only (`deliver.py`; `.srt` is opt-in under Output).
@@ -32,5 +37,3 @@
 
 ## Next
 1. User listens to the new clip and the bank voices.
-2. Automatic runs still often fall to gemini-3.5-flash-lite (big models silent; 394 s on the last run).
-3. Needs the user: replace the Gemini keys that were shown in chat; native Khmer listener.

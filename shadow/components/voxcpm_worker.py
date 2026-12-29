@@ -16,6 +16,7 @@ def main():
         print(json.dumps(fields), file=output)
 
     try:
+        os.environ.setdefault("PYTORCH_ENABLE_MPS_FALLBACK", "1")  # before torch is imported
         import numpy as np
         import soundfile as sf
         import torch
@@ -25,7 +26,9 @@ def main():
         if not path.is_dir():
             raise ValueError(f"Expected a local model directory, got {path}")
         torch.set_num_threads(int(sys.argv[2]))
-        model = VoxCPM.from_pretrained(hf_model_id=str(path), load_denoiser=False)
+        # torch.compile needs CUDA; on MPS or CPU it raises or looks for Triton.
+        model = VoxCPM.from_pretrained(hf_model_id=str(path), load_denoiser=False,
+                                       optimize=torch.cuda.is_available())
     except Exception as error:
         traceback.print_exc()
         reply(error=f"{type(error).__name__}: {error}")

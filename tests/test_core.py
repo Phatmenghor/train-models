@@ -192,86 +192,6 @@ def test_manual_corrections_survive_a_new_transcript():
     assert merged[0]["zh"] == "改" and merged[0]["km"] == "ក" and "km" not in merged[1]
 
 
-def test_pipeline_passes_context_and_characters_to_context_translator(tmp_path):
-    from shadow import pipeline
-
-    config.ensure_dirs()
-    media_file = config.INPUTS / "ctx_test.mp4"
-    media_file.write_bytes(b"")
-    job_dir = tmp_path / "job"
-    job_dir.mkdir()
-
-    class DummyContext:
-        directory = job_dir
-        job_id = "ctx-job"
-
-        def check(self):
-            pass
-
-        def progress(self, *_):
-            pass
-
-        def log(self, *_, **__):
-            pass
-
-    class ContextTranslator:
-        supports_context = True
-
-        def __init__(self):
-            self.calls = []
-
-        def __enter__(self):
-            return self
-
-        def __exit__(self, *exc):
-            pass
-
-        def translate(self, texts, *, glossary=None, context=None, characters=None, **_unused):
-            self.calls.append({"texts": texts, "context": context, "characters": characters})
-            return ["អរគុណ" for _ in texts]
-
-    class PlainTranslator:
-        supports_context = False
-
-        def __init__(self):
-            self.calls = []
-
-        def __enter__(self):
-            return self
-
-        def __exit__(self, *exc):
-            pass
-
-        def translate(self, texts, *, glossary=None, num_beams=4, no_repeat_ngram_size=3,
-                      repetition_penalty=1.1, max_length=200, context=None):
-            self.calls.append({"texts": texts, "context": context})
-            return ["អរគុណ" for _ in texts]
-
-    run = pipeline.Run(DummyContext(), {"input": str(media_file), "translator": "local", "profile": "standard", "characters": "Drama"})
-    pipeline.write_json(run.path("scenes.json"), [0.0])
-    pipeline.write_json(run.path("speakers.json"), {"S1": {"name": "Lead"}, "S2": {"name": "Friend"}})
-    run.save_segments([
-        {"id": 1, "start": 0.0, "end": 1.0, "zh": "你好", "km": "សួស្តី", "speaker": "S1"},
-        {"id": 2, "start": 1.5, "end": 3.0, "zh": "谢谢", "speaker": "S2"},
-        {"id": 3, "start": 3.2, "end": 4.5, "zh": "再见", "speaker": "S1"},
-    ])
-
-    ctx_translator = ContextTranslator()
-    run.component = lambda kind: ctx_translator
-    pipeline.translate(run)
-    assert ctx_translator.calls[0]["context"] == ["S1: 你好 -> សួស្តី"]
-    assert "Drama" in ctx_translator.calls[0]["characters"]
-    assert "S2 (Friend)" in ctx_translator.calls[0]["characters"]
-    assert "S1 (Lead)" in ctx_translator.calls[0]["characters"]
-
-    # Non-context translators must continue to work without receiving `characters` or `context`.
-    run.save_segments([{"id": 1, "start": 0.0, "end": 1.5, "zh": "谢谢", "speaker": "S1"}])
-    plain = PlainTranslator()
-    run.component = lambda kind: plain
-    pipeline.translate(run)
-    assert plain.calls[0]["context"] is None
-
-
 def test_whisper_asr_respects_language_and_skips_mandarin_prompt(tmp_path, monkeypatch):
     from types import SimpleNamespace
 
@@ -310,76 +230,6 @@ def test_whisper_asr_respects_language_and_skips_mandarin_prompt(tmp_path, monke
     monkeypatch.setattr(registry, "get", lambda model_id: {"meta": {"languages": ["zh"]}})
     component.transcribe(clip)
     assert recorded[-1]["language"] == "zh" and recorded[-1]["initial_prompt"] == asr_mod.PROMPT
-
-
-def test_vits_onnx_adapter_registered_and_synthesizes(tmp_path):
-    import numpy as np
-    import soundfile as sf
-
-    from shadow.components import ADAPTERS
-    from shadow.components.voice import VitsOnnxVoice
-
-    assert "vits-onnx" in ADAPTERS
-
-    seen = []
-
-    class FakeSession:
-        def run(self, outputs, feed):
-            seen.append(feed)
-            return [np.full((1, 1600), 0.25, dtype=np.float32)]
-
-    voice = VitsOnnxVoice("fake-vits-onnx", device="cpu")
-    voice._model = FakeSession()
-    voice.sampling_rate = 16_000
-    voice.tokenizer = lambda text, return_tensors="np": {"input_ids": np.array([[1, 2, 3]], dtype=np.int64)}
-
-    target = tmp_path / "out.wav"
-    voice.synthesize("សួស្តី", target)
-    assert seen and "input_ids" in seen[0] and seen[0]["input_ids"].dtype == np.int64
-    samples, rate = sf.read(target, dtype="float32")
-    assert rate == 16_000 and len(samples) == 1600 and float(np.max(np.abs(samples))) > 0.1
-
-
-def test_llama_translator_cache_token_budget_and_sanitization():
-    from shadow.components.llm_translate import (
-        STOP_SEQUENCES,
-        LlamaTranslator,
-        estimate_max_tokens,
-        sanitize_output,
-    )
-
-    assert estimate_max_tokens("你好") == 48
-    assert estimate_max_tokens("我们现在马上出发吧，别让他们等太久了。") == 76
-    assert estimate_max_tokens("长" * 100, max_length=200) == 200
-    assert estimate_max_tokens("长" * 100, max_length=400) == 256
-
-    assert sanitize_output('  Khmer: "សួស្តី"  ') == "សួស្តី"
-    assert sanitize_output("Translation: 「អរគុណ」") == "អរគុណ"
-    assert sanitize_output("ភាសាខ្មែរ： “ទៅណា?”") == "ទៅណា?"
-
-    calls = []
-
-    class FakeLlama:
-        def create_chat_completion(self, **kwargs):
-            calls.append(kwargs)
-            return {"choices": [{"message": {"content": 'Khmer: "សួស្តី"'}}]}
-
-    translator = LlamaTranslator("fake-llm", device="cpu")
-    translator._model = FakeLlama()
-
-    first = translator.translate(["你好"], context=["上一句"], glossary={"你好": "សួស្តី"})
-    assert first == ["សួស្តី"]
-    assert len(calls) == 1
-    assert calls[0]["max_tokens"] == 48
-    assert calls[0]["stop"] == STOP_SEQUENCES
-
-    # Exact same (zh, context, glossary) returns from cache without calling the model again.
-    second = translator.translate(["你好"], context=["上一句"], glossary={"你好": "សួស្តី"})
-    assert second == ["សួស្តី"] and len(calls) == 1
-
-    # Different context misses cache and invokes the model.
-    third = translator.translate(["你好"], context=["另一句"], glossary={"你好": "សួស្តី"})
-    assert third == ["សួស្តី"] and len(calls) == 2
 
 
 def test_ct2_compute_type_safety_for_turing_cuda():
@@ -456,14 +306,11 @@ def test_khmer_pronunciation_dict_and_currency_for_speech(tmp_path, monkeypatch)
     assert "..." not in spoken and not any(c.isdigit() for c in spoken)
 
 
-def test_khmer_voice_candidates_registered_in_catalog():
+def test_voxcpm2_is_the_only_voice_in_the_catalog():
     models = registry.catalog()
-    for model_id in ("tts-khm-male-vits", "tts-khm-multispeaker-vits", "tts-khm-voxpocket"):
-        assert model_id in models
-        entry = models[model_id]
-        assert entry["component"] == "voice"
-        assert entry["commercial_use"] is True
-        assert "km" in entry["languages"]
+    voices = {model_id: entry for model_id, entry in models.items() if entry["component"] == "voice"}
+    assert list(voices) == ["tts-voxcpm2"]
+    assert voices["tts-voxcpm2"]["commercial_use"] is True and "km" in voices["tts-voxcpm2"]["languages"]
 
 
 def test_offline_mode_blocks_download_and_preflight_detects_missing(tmp_path, monkeypatch):
@@ -494,11 +341,11 @@ def test_export_bundle_lite_has_checksums_and_no_training_deps(tmp_path):
 
     source = tmp_path / "lite-voice"
     source.mkdir()
-    (source / "voice.onnx").write_bytes(b"fake-onnx-weights")
+    (source / "weights.onnx").write_bytes(b"fake-onnx-weights")
     registry.register_local(
         "bundle-lite-voice",
         source,
-        {"component": "voice", "adapter": "vits-onnx-graphemes", "license": "CC-BY-SA-4.0", "commercial_use": True},
+        {"component": "audio", "adapter": "sherpa-separation", "license": "CC-BY-SA-4.0", "commercial_use": True},
     )
     try:
         bundle_path = export.export_bundle("lite", model_ids=["bundle-lite-voice"])
@@ -506,7 +353,7 @@ def test_export_bundle_lite_has_checksums_and_no_training_deps(tmp_path):
         with zipfile.ZipFile(bundle_path) as zf:
             names = set(zf.namelist())
             assert {"checksums.sha256", "metadata.json", "requirements.txt", "LICENSES.txt", "INTEGRATION.md"} <= names
-            assert "models/bundle-lite-voice/voice.onnx" in names
+            assert "models/bundle-lite-voice/weights.onnx" in names
 
             for line in zf.read("checksums.sha256").decode("utf-8").splitlines():
                 if not line.strip():
@@ -515,7 +362,7 @@ def test_export_bundle_lite_has_checksums_and_no_training_deps(tmp_path):
                 assert hashlib.sha256(zf.read(member_name)).hexdigest() == expected_hex
 
             reqs = zf.read("requirements.txt").decode("utf-8").lower()
-            assert "onnxruntime" in reqs
+            assert "sherpa-onnx" in reqs
             for train_pkg in ("peft", "accelerate", "datasets", "bitsandbytes", "trl", "tensorboard", "wandb"):
                 assert train_pkg not in reqs
     finally:
@@ -548,11 +395,11 @@ def test_export_package_excludes_cache_and_unverified_files(tmp_path):
 
     source = tmp_path / "pkg-voice"
     source.mkdir()
-    (source / "voice.onnx").write_bytes(b"fake-onnx-weights")
+    (source / "weights.onnx").write_bytes(b"fake-onnx-weights")
     registry.register_local(
         "pkg-cache-voice",
         source,
-        {"component": "voice", "adapter": "vits-onnx-graphemes", "license": "CC-BY-SA-4.0", "commercial_use": True},
+        {"component": "audio", "adapter": "sherpa-separation", "license": "CC-BY-SA-4.0", "commercial_use": True},
     )
     try:
         model_dir = registry.path_of("pkg-cache-voice")
@@ -564,7 +411,7 @@ def test_export_package_excludes_cache_and_unverified_files(tmp_path):
         pkg_path = export.package("pkg-cache-voice")
         with zipfile.ZipFile(pkg_path) as zf:
             names = set(zf.namelist())
-            assert "model/voice.onnx" in names
+            assert "model/weights.onnx" in names
             assert not any(".cache" in name for name in names)
             assert "model/unverified.tmp" not in names
     finally:
@@ -587,24 +434,24 @@ def test_pipeline_fingerprint_tracks_revision_and_required_models_skips_done(tmp
     rev = {"v": "rev1"}
     monkeypatch.setattr(registry, "get", lambda mid: {"revision": f"{mid}-{rev['v']}"})
 
-    run = pipeline.Run(DummyContext(), {"input": str(media_file), "translator": "local", "mode": "subtitle", "profile": "lite"})
-    fp1 = pipeline.fingerprint(run, "translate")
+    run = pipeline.Run(DummyContext(), {"input": str(media_file), "mode": "subtitle", "profile": "lite"})
+    fp1 = pipeline.fingerprint(run, "transcribe")
     rev["v"] = "rev2"
-    fp2 = pipeline.fingerprint(run, "translate")
+    fp2 = pipeline.fingerprint(run, "transcribe")
     assert fp1 != fp2
 
     # External subtitles skip requiring ASR model.
-    run_sub = pipeline.Run(DummyContext(), {"input": str(media_file), "mode": "subtitle", "profile": "lite", "translator": "local", 
+    run_sub = pipeline.Run(DummyContext(), {"input": str(media_file), "mode": "subtitle", "profile": "lite",
                                             "subtitles": "in.srt"})
     req_sub = pipeline._required_models(run_sub, pipeline.MODE_STAGES["subtitle"])
-    assert run_sub.models["asr"] not in req_sub and run_sub.models["translate"] in req_sub
+    assert req_sub == []  # Gemini translates, so no local model is needed
 
     # Completed and valid stages are skipped from required models.
     order = pipeline.MODE_STAGES["subtitle"]
     for stage in ("probe", "extract", "scenes", "transcribe"):
         run.state["done"][stage] = {"fingerprint": pipeline.fingerprint(run, stage)}
     req_resumed = pipeline._required_models(run, order)
-    assert run.models["asr"] not in req_resumed and run.models["translate"] in req_resumed
+    assert req_resumed == [] and "translate" not in run.models
 
 
 def test_end_of_clip_boundary_fitting_prevents_cutoff(tmp_path):

@@ -160,73 +160,6 @@ def test_translate_skips_model_for_saved_and_manual_lines(tmp_path):
     assert run.segments()[1]["translation_flags"] == ["duplicate"]
 
 
-def test_context_translation_is_per_line_and_scene_bounded(tmp_path):
-    calls = []
-    translations = {"谢谢": "អរគុណ", "再见": "លាហើយ", "进来": "ចូលមក"}
-
-    class Translator:
-        supports_context = True
-
-        def translate(self, texts, *, glossary, context, characters, target_seconds, repetition_penalty=1.05):
-            calls.append((texts, context, characters, target_seconds, repetition_penalty))
-            assert glossary == {"名字": "ឈ្មោះ"}
-            assert len(texts) == 1
-            text = texts[0]
-            self.last_flags = [["token_limit"] if text == "再见" and repetition_penalty == 1.05 else []]
-            return [translations[text]]
-
-    context = SimpleNamespace(directory=tmp_path, check=lambda: None, progress=lambda *args: None)
-    run = p.Run(context, {"input": "inputs/film.mp4", "translator": "local", "profile": "standard", "glossary": {"名字": "ឈ្មោះ"}})
-    run.component = lambda kind: nullcontext(Translator())
-    p.write_json(run.path("scenes.json"), [0, 4])
-    run.save_segments([
-        {"id": 1, "start": 0, "end": 1, "zh": "你好", "km": "សួស្តី", "speaker": "S1"},
-        {"id": 2, "start": 2, "end": 3, "zh": "谢谢", "speaker": "S1"},
-        {"id": 3, "start": 4, "end": 5, "zh": "再见", "speaker": "S2"},
-        {"id": 4, "start": 6, "end": 7, "zh": "进来", "speaker": "S2"},
-    ])
-
-    assert p.translate(run).items() >= {"translated": 3, "flagged": 0}.items()
-    assert calls == [
-        (["谢谢"], ["S1: 你好 -> សួស្តី"], "Speakers: S1", 1.95, 1.05),
-        (["再见"], [], "Speakers: S2", 1.95, 1.05),
-        (["再见"], [], "Speakers: S2", 1.95, 1.3),
-        (["进来"], ["S2: 再见 -> លាហើយ"], "Speakers: S2", 1.0, 1.05),
-    ]
-
-
-@pytest.mark.parametrize(("next_start", "targets"), [(1.2, [1.15, 0.92]), (0.2, [0.2, 0.16])])
-def test_translate_retries_timing_with_tighter_target_and_prefers_shorter_line(tmp_path, next_start, targets):
-    source = "我想和你一起去市场"
-    original = "ខ្ញុំចង់ទៅផ្សារជាមួយអ្នកនៅព្រឹកស្អែក"
-    shorter = "ខ្ញុំចង់ទៅផ្សារជាមួយអ្នក"
-    calls = []
-
-    class Translator:
-        supports_context = True
-
-        def translate(self, texts, *, target_seconds, **options):
-            assert texts == [source]
-            calls.append(target_seconds)
-            return [original if len(calls) == 1 else shorter]
-
-    context = SimpleNamespace(directory=tmp_path, check=lambda: None, progress=lambda *args: None)
-    run = p.Run(context, {"input": "inputs/film.mp4", "translator": "local"})
-    run.component = lambda kind: nullcontext(Translator())
-    run.save_segments([
-        {"id": 1, "start": 0, "end": 0.2, "zh": source},
-        {"id": 2, "start": next_start, "end": 2, "zh": "再见", "km": "លាហើយ"},
-    ])
-    assert translation_checks.check(source, original, 0.2) == ["too_long_for_timing"]
-    assert translation_checks.check(source, shorter, 0.2) == ["too_long_for_timing"]
-    # Length is judged against the dubbing slot: the shorter line fits 1.15s but not 0.2s.
-    assert p.translate(run).items() >= {"translated": 1, "flagged": int(next_start < 1)}.items()
-    # A line that still does not fit also gets four short-wording attempts, at the tighter target.
-    extra = [targets[-1]] * 4 if next_start < 1 else []
-    assert calls == targets + extra
-    assert run.segments()[0]["km"] == shorter
-
-
 def test_pause_redistribution_respects_scene_cut_boundaries(tmp_path):
     for name in ("a.wav", "b.wav", "c.wav"):
         sf.write(tmp_path / name, np.sin(np.arange(16000) / 30) * 0.15, 16000)
@@ -259,50 +192,6 @@ def test_short_background_preserves_final_dialogue(tmp_path, duck):
     samples, rate = sf.read(result)
     assert len(samples) == pytest.approx(rate, abs=100)
     assert np.max(np.abs(samples[-1000:])) > 0.01
-
-
-def test_dual_cast_stable_and_only_changed_model_regenerated(tmp_path, monkeypatch):
-    calls = []
-
-    class Voice:
-        def __init__(self, model_id, **kwargs):
-            self.model_id = model_id
-
-        def __enter__(self):
-            return self
-
-        def __exit__(self, *exc):
-            pass
-
-        def pitch_of(self, profile):
-            return 0
-
-        def synthesize(self, text, raw, **kwargs):
-            calls.append((text, self.model_id))
-            speech = np.sin(np.arange(3000) / 30) * 0.1
-            sf.write(raw, np.concatenate([np.zeros(2000), speech, np.zeros(2000)]), 16000)
-
-    monkeypatch.setattr(p, "create", Voice)
-    monkeypatch.setattr(p, "_model_revision", lambda model: "v1")
-    context = SimpleNamespace(directory=tmp_path, check=lambda: None, progress=lambda *args: None)
-    run = p.Run(context, {"input": "inputs/film.mp4", "dual_voice": True})
-    run.save_segments([{"id": i, "start": i, "end": i + 1, "km": str(i), "speaker": speaker}
-                       for i, speaker in enumerate(("S2", "S1", "S2"))])
-    p.synthesize(run)
-    voice, other = p.DUAL_VOICE, "tts-mms-khm"
-    assert [s["audio"]["model"] for s in run.segments()] == [voice] * 3
-    assert all(0.1 <= s["audio"]["seconds"] < 0.3 for s in run.segments())
-    # Without a measured pitch the even cluster is cast as a man: same model, lowered pitch.
-    assert p._cast_profile(run, "S2", {"voice": "neutral"})["voice"] == p.MALE_PROFILE
-    assert p._cast_profile(run, "S1", {"voice": "neutral"})["voice"] == "neutral"
-    assert p._cast_profile(run, "S2", {"voice": "neutral", "gender": "female"})["voice"] == "neutral"
-    assert p._cast_profile(run, "S1", {"voice": "high", "gender": "male"})["voice"] == "high"
-    calls.clear()
-    before = p.fingerprint(run, "synthesize")
-    run.params["speaker_models"] = {"S1": other}
-    assert before != p.fingerprint(run, "synthesize")
-    p.synthesize(run)
-    assert calls == [("1", other)]
 
 
 def test_concurrent_corrections_and_stale_results():
@@ -439,3 +328,55 @@ def test_background_stays_original_away_from_speech(tmp_path):
     assert at(4) == pytest.approx(0.1, abs=0.01) and at(6) == pytest.approx(0.1, abs=0.01)
     assert 0.1 < at(3.5) < 0.5 and np.max(np.abs(np.diff(bed))) < 0.001  # a ramp, not a cut
     assert 0.6 < share < 0.75
+
+
+def test_a_second_job_on_the_same_film_reuses_separation_and_speakers(tmp_path, monkeypatch):
+    film = config.INPUTS / "reuse.mp4"
+    config.ensure_dirs()
+    film.write_bytes(b"the same film")
+    loads = []
+
+    class Model:
+        def __init__(self, kind):
+            loads.append(kind)
+
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *exc):
+            pass
+
+        def separate(self, source, background, speech, check):
+            background.write_bytes(b"background")
+            speech.write_bytes(b"speech")
+
+        def diarize(self, path, count):
+            return [{"start": 0, "end": 1, "speaker": 0}]
+
+    monkeypatch.setattr(p.media, "quieten_under_speech", lambda *a: None)
+    monkeypatch.setattr(p, "speaker_genders", lambda *a: {})
+    monkeypatch.setattr(p, "_model_revision", lambda model: "v1")
+
+    def job(name, **params):
+        folder = tmp_path / name
+        folder.mkdir()
+        context = SimpleNamespace(directory=folder, check=lambda: None, progress=lambda *a: None, log=lambda *a: None)
+        run = p.Run(context, {"input": str(film), "models": {"audio": "sep-uvr-kara2"}, **params})
+        run.component = Model
+        p.write_json(run.path("media.json"), {"tracks": {"effects": None, "surround": False}})
+        run.save_segments([{"id": 1, "start": 0, "end": 1}])
+        p.separate(run)
+        p.speakers(run)
+        assert run.path("background.wav").read_bytes() == b"background"
+        assert p.read_json(run.path("turns.json"))
+        return run
+
+    job("first")
+    assert loads == ["audio", "speaker"]
+    job("second")
+    assert loads == ["audio", "speaker"]
+    job("redo", from_stage="speakers")  # an explicit redo computes again; earlier stages are still reused
+    assert loads == ["audio", "speaker", "speaker"]
+    film.write_bytes(b"a different film")
+    job("other")
+    assert loads[3:] == ["audio", "speaker"]

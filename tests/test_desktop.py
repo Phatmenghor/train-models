@@ -1236,31 +1236,6 @@ def test_review_regenerates_line_with_missing_translation(qtbot, movie_review):
     jobs.cancel(job_id)
 
 
-def test_review_voice_choices_use_installed_models(qtbot, ui_window, completed_movie, tmp_path):
-    pytest.importorskip("PySide6.QtMultimedia")  # the player needs it; the Docker image has no video module
-    from desktop.review import Review
-
-    weights = tmp_path / "voice"
-    weights.mkdir()
-    (weights / "weights.txt").write_text("test registry entry", encoding="utf-8")
-    voice_id = "tts-desktop-trained"
-    registry.register_local(voice_id, weights, {"component": "voice", "adapter": "vits", "license": "test-only"})
-    try:
-        job = {**completed_movie, "params": {**completed_movie["params"], "mode": "full"}}
-        dialog = Review(ui_window, job)
-        dialog.show()
-        wait(qtbot, lambda: ui_window.api.pending == 0 and dialog.lines.count() == 2)
-        assert dialog.voice.findData("tts-khm-male-vits") == -1
-        assert dialog.voice.findData(voice_id) > 0
-        dialog.voice.setCurrentIndex(dialog.voice.findData(voice_id))
-        qtbot.mouseClick(dialog.render, Qt.LeftButton)
-        wait(qtbot, lambda: jobs.get(job["id"])["status"] == "queued")
-        assert jobs.get(job["id"])["params"]["speaker_models"] == {"S1": voice_id}
-        jobs.cancel(job["id"])
-    finally:
-        registry.delete(voice_id)
-
-
 @pytest.mark.parametrize("missing_report", [False, True])
 def test_review_export_replaces_confirmed_zip(movie_review, monkeypatch, tmp_path, missing_report):
     from zipfile import ZipFile
@@ -1462,7 +1437,26 @@ def test_gemini_account_actions(qtbot, ui_window, monkeypatch):
     wait(qtbot, lambda: table.rowCount() == 0)
 
 
-def test_movie_translator_choice_reaches_api(qtbot, ui_window, monkeypatch):
+def test_review_offers_only_the_voxcpm2_voice(qtbot, ui_window, completed_movie, tmp_path):
+    pytest.importorskip("PySide6.QtMultimedia")  # the player needs it; the Docker image has no video module
+    from desktop.review import Review
+
+    weights = tmp_path / "voice"
+    weights.mkdir()
+    (weights / "weights.txt").write_text("test registry entry", encoding="utf-8")
+    registry.register_local("tts-desktop-other", weights, {"component": "voice", "adapter": "vits", "license": "test-only"})
+    try:
+        dialog = Review(ui_window, {**completed_movie, "params": {**completed_movie["params"], "mode": "full"}})
+        dialog.show()
+        wait(qtbot, lambda: ui_window.api.pending == 0 and dialog.lines.count() == 2)
+        assert dialog.voice.findData("tts-desktop-other") == -1
+        assert [dialog.voice.itemText(i) for i in range(1, dialog.voice.count())] in ([], ["VoxCPM2"])
+        dialog.close()
+    finally:
+        registry.delete("tts-desktop-other")
+
+
+def test_movie_form_has_no_engine_choice_and_sends_none(qtbot, ui_window, monkeypatch):
     request = ui_window.api.request
     submitted = []
 
@@ -1475,17 +1469,7 @@ def test_movie_translator_choice_reaches_api(qtbot, ui_window, monkeypatch):
     monkeypatch.setattr(ui_window.api, "request", fake_request)
     open_page(qtbot, ui_window, "movie")
     type_into(qtbot, ui_window, "movie_input", "inputs/clip.mp4")
-    choice = find(ui_window, QComboBox, "movie_translator")
-    assert choice.currentData() == "gemini"
-    assert [choice.itemData(i) for i in range(choice.count())] == ["gemini", "local"]
+    assert ui_window.findChild(QComboBox, "movie_translator") is None
     click(qtbot, ui_window, "movie_submit")
     wait(qtbot, lambda: len(submitted) == 1)
-    choose(qtbot, ui_window, "movie_translator", "local")
-    click(qtbot, ui_window, "movie_submit")
-    wait(qtbot, lambda: len(submitted) == 2)
-    assert [job["params"]["translator"] for job in submitted] == ["gemini", "local"]
-    ui_window.toggle_language()
-    wait(qtbot, lambda: find(ui_window, QComboBox, "movie_translator") is not choice)
-    translated = find(ui_window, QComboBox, "movie_translator")
-    assert translated.itemText(translated.findData("local")) == TEXT["local"][1]
-    assert translated.currentData() == "local"
+    assert "translator" not in submitted[0]["params"] and "dual_voice" not in submitted[0]["params"]

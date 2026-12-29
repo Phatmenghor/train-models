@@ -125,14 +125,6 @@ def _mps_available() -> bool:
         return False
 
 
-def _metal_llama_available() -> bool:
-    if platform.system() != "Darwin" or platform.machine() != "arm64":
-        return False
-    import importlib.util
-
-    return importlib.util.find_spec("llama_cpp") is not None
-
-
 def detect() -> dict:
     memory = psutil.virtual_memory()
     limit = _container_memory_limit()
@@ -153,7 +145,6 @@ def detect() -> dict:
         "gpus": gpus or apple_gpus,
         "cuda": bool(gpus),
         "mps": _mps_available() if apple_silicon else False,
-        "metal_llama": _metal_llama_available() if apple_silicon else False,
         "rocm": Path("/dev/kfd").exists(),
         "apple_silicon": apple_silicon,
     }

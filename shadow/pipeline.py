@@ -317,6 +317,35 @@ def scenes(run: Run) -> dict:
     return {"scenes": len(times)}
 
 
+def _source_digest(run: Run) -> str:
+    """Content hash of the input film, so a copy or a renamed file is still recognised as the same one."""
+    with run.source.open("rb") as handle:
+        return hashlib.file_digest(handle, "sha256").hexdigest()[:24]
+
+
+def _reusable(run: Run, stage: str, names: tuple[str, ...], produce) -> bool:
+    """Run `produce` to write `names` in the job folder, or copy them from an earlier job on the same film.
+
+    The key covers the film and the stage's own settings. An explicit redo always computes again and
+    replaces the stored copy. Returns whether the stored copy was used."""
+    key = f"{_source_digest(run)}-{stage}-{fingerprint(run, stage)}"
+    stored = config.DATA / "cache" / "stems" / key
+    redo = run.params.get("from_stage")
+    forced = redo in STAGES and STAGES.index(stage) >= STAGES.index(redo)
+    if not forced and all((stored / name).is_file() for name in names):
+        for name in names:
+            shutil.copyfile(stored / name, run.path(name))
+        run.context.log(f"{stage}: reused the result of an earlier job on this film")
+        return True
+    produce()
+    stored.mkdir(parents=True, exist_ok=True)
+    for name in names:
+        temporary = stored / (name + ".tmp")
+        shutil.copyfile(run.path(name), temporary)
+        temporary.replace(stored / name)
+    return False
+
+
 def separate(run: Run) -> dict:
     """Choose the background bed, preferring real tracks over model separation."""
     info = read_json(run.path("media.json"))
@@ -328,10 +357,13 @@ def separate(run: Run) -> dict:
         media.extract_surround_background(run.source, background, tracks["dialogue"])
         method, duck = "surround_minus_centre", True
     elif run.models["audio"]:
-        with run.component("audio") as separator:
-            separator.separate(run.path("original.wav"), background, run.path("original_dialogue.wav"),
-                               check=run.context.check)
-        media.quieten_under_speech(background, run.path("original_dialogue.wav"))
+        def model_separation():
+            with run.component("audio") as separator:
+                separator.separate(run.path("original.wav"), background, run.path("original_dialogue.wav"),
+                                   check=run.context.check)
+            media.quieten_under_speech(background, run.path("original_dialogue.wav"))
+
+        _reusable(run, "separate", ("background.wav", "original_dialogue.wav"), model_separation)
         method, duck = f"model:{run.models['audio']}", False
     else:
         shutil.copyfile(run.path("original.wav"), background)
@@ -352,10 +384,15 @@ def transcribe(run: Run) -> dict:
         target = media.extract_subtitle(run.source, run.path("embedded.srt"), embedded["index"])
         segments, origin = subtitles.load(target), "embedded"
     else:
-        with run.component("asr") as asr:
-            segments = asr.transcribe(run.path("speech_16k.wav"), beam_size=run.profile.beam_size,
-                                      progress=lambda f: _tick(run, "transcribe", f),
-                                      language=run.params.get("language"))
+        def recognise():
+            with run.component("asr") as asr:
+                found = asr.transcribe(run.path("speech_16k.wav"), beam_size=run.profile.beam_size,
+                                       progress=lambda f: _tick(run, "transcribe", f),
+                                       language=run.params.get("language"))
+            write_json(run.path("transcript.json"), found)
+
+        _reusable(run, "transcribe", ("transcript.json",), recognise)
+        segments = read_json(run.path("transcript.json"))
         origin = run.models["asr"]
     if not segments:
         raise RuntimeError("No Chinese speech or subtitles were found")
@@ -366,8 +403,13 @@ def transcribe(run: Run) -> dict:
 
 def speakers(run: Run) -> dict:
     segments = run.segments()
-    with run.component("speaker") as diarizer:
-        turns = diarizer.diarize(run.path("speech_16k.wav"), run.params.get("num_speakers"))
+    def diarize():
+        with run.component("speaker") as diarizer:
+            write_json(run.path("turns.json"),
+                       diarizer.diarize(run.path("speech_16k.wav"), run.params.get("num_speakers")))
+
+    _reusable(run, "speakers", ("turns.json",), diarize)
+    turns = read_json(run.path("turns.json"))
     labels = sorted({t["speaker"] for t in turns}) or [0]
     names = {label: f"S{index + 1}" for index, label in enumerate(labels)}
     for segment in segments:
@@ -402,7 +444,6 @@ def speakers(run: Run) -> dict:
                 profile.pop("gender", None)
         profiles[name] = profile
     write_json(run.path("speakers.json"), profiles)
-    write_json(run.path("turns.json"), turns)
     return {"speakers": len(names), "turns": len(turns)}
 
 
@@ -685,7 +726,8 @@ def synthesize(run: Run) -> dict:
     spoken, took = sum(a["natural_seconds"] for a in voiced), sum(a["generation_seconds"] for a in voiced)
     return {"failed_segments": failed, "speaker_models": {s: p.get("model_id") for s, p in profiles.items()},
             "generation_seconds": round(took, 1), "speech_seconds": round(spoken, 1),
-            "rtf": round(took / spoken, 2) if spoken else None}
+            "rtf": round(took / spoken, 2) if spoken else None,
+            "voice_peak_memory_mb": getattr(voice, "peak_memory_mb", None)}
 
 
 def schedule(segments: list[dict]) -> list[tuple[float, str]]:
@@ -1071,7 +1113,12 @@ def movie(context: jobs.JobContext, params: dict) -> dict:
 
     info = read_json(run.path("media.json"))
     total = sum(stage["seconds"] for stage in run.state["done"].values())
+    peak = max(max(stage.get("rss_mb") or 0, stage.get("voice_peak_memory_mb") or 0)
+               for stage in run.state["done"].values())
+    context.log(f"Film finished: {total:.1f} s of processing for {info['duration']:.1f} s of film, "
+                f"peak memory {peak:.0f} MB")
     write_json(run.path("processing_report.json"), {
+        "peak_memory_mb": peak,
         "mode": run.mode, "profile": run.profile.name, "models": run.models, "stages": run.state["done"],
         "media_seconds": info["duration"], "processing_seconds": round(total, 2),
         "real_time_factor": round(total / info["duration"], 3)})

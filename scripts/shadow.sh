@@ -32,9 +32,6 @@ case "$command" in
              setfacl -R -m u:10001:rwX -m d:u:10001:rwX -m d:u:"$(id -u)":rwX data 2>/dev/null ||
                echo "Make ./data writable for uid 10001, e.g.: sudo chown -R 10001 data" >&2
            fi
-           if grep -q '^INSTALL_LLM=0' .env; then
-             echo "Set INSTALL_LLM=1 in .env: the default translator (Hy-MT2) needs llama.cpp." >&2
-           fi
            compose build api "$WORKER" ;;
   start)   compose up -d api "$WORKER" ;;
   stop)    compose down ;;

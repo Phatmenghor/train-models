@@ -10,7 +10,6 @@ GPU), the voice recipe and the notebooks.
 | Component | Methods | Notes |
 |---|---|---|
 | Translation M2M100 418M / NLLB-200 600M | full, LoRA, QLoRA, sequence distillation, logit distillation, smaller student | languages `zh`->`km` / `zho_Hans`->`khm_Khmr`, chosen from the tokenizer |
-| Voice `facebook/mms-tts-khm` (VITS) | full fine-tuning via an external recipe | CUDA only; not verified end to end |
 | ASR Whisper | LoRA | from a Hugging Face checkpoint; result converted to CTranslate2 |
 | Speaker, audio separation | unsupported | no labelled, consented data (speaker) or stems (separation), no verified recipe |
 
@@ -105,23 +104,6 @@ and transcribed with faster-whisper. `exported_base_cer` / `exported_cer` in the
 model is registered (adapter `faster-whisper`) only if the CER is lower. CER ignores spaces and punctuation, and
 for `zh` maps traditional to simplified characters. It is measured on whole validation clips (no VAD, no long
 file chunking) that also selected the checkpoint: confirm on a separate test set before relying on it.
-
-## Voice
-
-transformers' `VitsModel` has no training loss. `shadow/training/voice.py` validates the dataset (every clip
-needs consent and license; 1-20 s; one speaker), writes an `audiofolder` copy and the recipe config, and runs
-[ylacombe/finetune-hf-vits](https://github.com/ylacombe/finetune-hf-vits) (MIT) at commit
-`6f3f51f4d667f5c3eef89484d151ffd39d2c2b89` if `scripts/gpu/setup_vits_recipe.sh` has set it up
-(`SHADOW_VITS_RECIPE`, `SHADOW_VITS_PYTHON`). Otherwise the job fails and says nothing was trained.
-`batch_size: auto` follows VRAM, `max_clip_seconds` (default 20) limits clip length, and fp16 is switched off
-on GTX 16xx. The duration estimator does not cover the external recipe.
-
-Reviewed: the recipe's imports and hub usage (our config sets `push_to_hub: false` and never
-`trust_remote_code`), and the discriminator converter (downloads `full_models/khm/D_100000.pth` from
-`facebook/mms-tts`, loaded with torch's default loader, weights-only since torch 2.6). Limits: the recipe is
-unmaintained since early 2024 and needs transformers < 4.47 (the version bounds are our estimate, untested);
-pause/cancel terminates it and loses steps since its last `save_steps`; no automatic voice quality score.
-Output is CC BY-NC 4.0 like the MMS base.
 
 ## Cost and duration
 

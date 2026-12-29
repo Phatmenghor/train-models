@@ -55,10 +55,10 @@ def test_clicking_a_node_slides_the_inspector_open(qtbot, window):
     qtbot.mouseClick(hub.map.cards["translator"], Qt.LeftButton)
     qtbot.waitUntil(lambda: hub.inspector.width() == 280, timeout=3000)
     assert hub.inspector_title.text() == "Gemini Translate"
-    assert hub.translator.isVisible() and not hub.voice_engine.isVisible()
+    assert hub.translator_box.isVisible() and not hub.voice_box.isVisible()
     qtbot.mouseClick(hub.map.cards["voice"], Qt.LeftButton)
     assert hub.inspector_title.text() == "VoxCPM2 Voice"
-    assert hub.voice_engine.isVisible() and not hub.translator.isVisible()
+    assert hub.voice_box.isVisible() and not hub.translator_box.isVisible()
     hub.close_drawer()
     qtbot.waitUntil(lambda: not hub.inspector.isVisible(), timeout=3000)
 
@@ -69,21 +69,6 @@ def test_terminal_footer_expands_and_collapses(qtbot, window):
     qtbot.waitUntil(lambda: hub.terminal.height() == 180, timeout=3000)
     hub.toggle_terminal()
     qtbot.waitUntil(lambda: not hub.terminal.isVisible(), timeout=3000)
-
-
-def test_switching_routes_changes_saved_config_and_job_parameters(window):
-    hub = window.hub
-    hub.translator.setCurrentIndex(hub.translator.findData("local"))
-    hub.voice_engine.setCurrentIndex(hub.voice_engine.findData("fast"))
-    saved = HubConfig.load(window.settings)
-    assert (saved.translator, saved.voice_engine) == ("local", "fast")
-    assert saved.job_params("inputs/a.mp4") == {"input": "inputs/a.mp4", "mode": "full", "translator": "local",
-                                                "dual_voice": True}
-    hub.voice_engine.setCurrentIndex(hub.voice_engine.findData("voxcpm2"))
-    hub.translator.setCurrentIndex(hub.translator.findData("gemini"))
-    params = HubConfig.load(window.settings).job_params("inputs/a.mp4")
-    assert params["translator"] == "gemini" and params["models"] == {"voice": "tts-voxcpm2"}
-    assert (params["cfg_value"], params["inference_timesteps"]) == (2.0, 8)
 
 
 def test_a_clone_clip_is_only_sent_in_clone_mode():
@@ -207,3 +192,13 @@ def test_running_stage_shows_progress_and_a_live_message(qtbot, window):
     assert "RAM " in hub.device.text()
     hub.apply_jobs([job_row("completed", "validate")])
     assert "RAM " not in hub.device.text() and not hub.map.animation.isActive()
+
+
+def test_voice_settings_are_saved_and_sent_with_the_job(window):
+    hub = window.hub
+    hub.set_config(cfg_value=2.5, inference_timesteps=12)
+    params = HubConfig.load(window.settings).job_params("inputs/a.mp4")
+    assert params["models"] == {"voice": "tts-voxcpm2"}
+    assert (params["cfg_value"], params["inference_timesteps"]) == (2.5, 12)
+    assert "translator" not in params and "dual_voice" not in params
+    assert not hasattr(hub, "translator") and not hasattr(hub, "voice_engine")

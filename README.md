@@ -6,8 +6,9 @@ translation models. It is not a production dubbing application.
 Read [docs/TRAINING_READINESS.md](docs/TRAINING_READINESS.md) first: it says what is verified,
 what is not, and which models may not be used commercially.
 
-**Upgrading:** the default translator is now Hy-MT2. Set `INSTALL_LLM=1` in an existing `.env`,
-rebuild, and download `mt-hymt2-1.8b-gguf`.
+Films are translated by Google Gemini (text only; add your API key in Tools → Gemini) and voiced by VoxCPM2.
+On Apple Silicon see [docs/ALL_IN_ONE.md](docs/ALL_IN_ONE.md). Older documents under `docs/` still describe
+engines that were removed (VITS, MMS, the local film translator).
 
 ## Quick start (Windows)
 Needs Docker Desktop (WSL2). The desktop window also needs Python 3.11+ on the host.
@@ -17,7 +18,7 @@ Needs Docker Desktop (WSL2). The desktop window also needs Python 3.11+ on the h
 .\scripts\shadow.ps1 start          # add -Gpu for NVIDIA GPU profile
 .\scripts\shadow.ps1 health
 .\scripts\shadow.ps1 gpu-check      # verify PyTorch CUDA computation in Docker
-.\scripts\shadow.ps1 cli models download asr-whisper-small mt-hymt2-1.8b-gguf tts-mms-khm spk-diarization sep-spleeter
+.\scripts\shadow.ps1 cli models download asr-whisper-small spk-diarization sep-spleeter
 .\scripts\shadow.ps1 ui             # Shadow Translator-styled PySide6 dark desktop console
 ```
 
@@ -32,19 +33,6 @@ Put a video in `data/inputs/`, then:
 ```
 
 Results appear in `data/outputs/<name>-<job id>/`.
-
-## Optional offline VoxPocket voice
-
-Register an existing local copy of `muyleanging/VoxPocket-TTS-Khmer` with the model registry. For a local folder, call
-`registry.register_local("tts-khm-voxpocket", Path("/path/to/local/model"), registry.catalog()["tts-khm-voxpocket"])`
-with `registry` from `shadow` and `Path` from `pathlib`. Set `SHADOW_VOXCPM_PYTHON` in the worker environment
-to the Python executable in a separate environment with `voxcpm==2.0.3` already installed.
-
-Set `"models": {"voice": "tts-khm-voxpocket"}` in the movie job, or use
-`"speaker_models": {"S1": "tts-khm-voxpocket"}` to cast one speaker. Set a character's `gender` (`male`, `female`, or `unspecified`)
-and `age` (`young`, `adult`, or `older`) in the job's `speakers.json` or through the speaker edit API.
-Designed reference WAVs live in the job's `voice_references/` folder. Segment `emotion` values can be
-`whisper`, `angry`, `happy`, `surprised`, `sad`, `excited`, `calm`, or `serious`.
 
 ## Documentation
 | Topic | File |

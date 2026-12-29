@@ -22,18 +22,12 @@ from pathlib import Path
 VARIANTS = {
     "faster-whisper": (("cpu", "int8"), ("cpu", "float32"), ("mps", "float16"), ("mps", "int8_float32")),
     "ct2-translation": (("cpu", "int8"), ("cpu", "float32"), ("mps", "float16"), ("mps", "int8_float32")),
-    "vits": (("cpu", "float32"), ("mps", "float32")),
-    "vits-onnx-graphemes": (("cpu", "float32"), ("coreml", "float32")),
-    "llama-translation": (("cpu", "gguf"), ("metal", "gguf")),
     "sherpa-diarization": (("cpu", "onnx"),),
     "sherpa-separation": (("cpu", "onnx-int8"),),
 }
 RUNTIME_PACKAGES = {
     "faster-whisper": ("faster-whisper", "ctranslate2"),
     "ct2-translation": ("ctranslate2", "transformers"),
-    "vits": ("torch", "transformers"),
-    "vits-onnx-graphemes": ("onnxruntime",),
-    "llama-translation": ("llama-cpp-python",),
     "sherpa-diarization": ("sherpa-onnx",),
     "sherpa-separation": ("sherpa-onnx",),
 }
@@ -64,7 +58,7 @@ def _run_child(args):
     import soundfile as sf
 
     from shadow import registry
-    from shadow.benchmark import SAMPLE_KHMER, SAMPLE_LINES
+    from shadow.benchmark import SAMPLE_LINES
     from shadow.components import create
     from shadow.evaluation.metrics import character_error_rate, translation_metrics
 
@@ -81,50 +75,6 @@ def _run_child(args):
     component = create(args.model, device="cpu", threads=args.threads, compute_type=compute)
     if device == "mps":
         component.device = "mps"
-    elif device == "metal":
-        import llama_cpp
-
-        if not llama_cpp.llama_supports_gpu_offload():
-            raise RuntimeError("llama.cpp has no GPU offload support")
-
-        def load_metal():
-            return llama_cpp.Llama(
-                model_path=str(args.directory / info["meta"]["model_files"]["gguf"]),
-                n_ctx=2048,
-                n_threads=args.threads,
-                n_gpu_layers=-1,
-                verbose=True,
-            )
-
-        component._load = load_metal
-
-    if adapter == "vits-onnx-graphemes":
-        import onnxruntime as ort
-
-        ort.set_seed(555)
-        options = ort.SessionOptions()
-        options.intra_op_num_threads = args.threads
-        options.enable_profiling = True
-        options.profile_file_prefix = str(Path(os.environ["SHADOW_DATA"]) / "onnx-profile")
-        providers = ["CPUExecutionProvider"]
-        if device == "coreml":
-            if "CoreMLExecutionProvider" not in ort.get_available_providers():
-                raise RuntimeError("ONNX Runtime has no CoreML execution provider")
-            providers.insert(0, ("CoreMLExecutionProvider", {
-                "ModelFormat": "MLProgram",
-                "MLComputeUnits": "CPUAndGPU",
-            }))
-
-        def load_onnx():
-            component.meta = json.loads((args.directory / "tts_meta.json").read_text(encoding="utf-8"))
-            component.ids = {character: index for index, character in enumerate(component.meta["vocab"])}
-            return ort.InferenceSession(
-                str(args.directory / info["meta"]["model_files"]["onnx"]),
-                options,
-                providers=providers,
-            )
-
-        component._load = load_onnx
 
     cpu_start = time.process_time()
     model = component.model
@@ -150,10 +100,8 @@ def _run_child(args):
             output = component.transcribe(args.audio, beam_size=2)
         elif adapter == "sherpa-diarization":
             output = component.diarize(args.audio)
-        elif adapter == "sherpa-separation":
-            component.separate(args.audio, background_path, voice_path)
         else:
-            component.synthesize(SAMPLE_KHMER, voice_path)
+            component.separate(args.audio, background_path, voice_path)
         times.append(time.perf_counter() - start)
         cpu_times.append(time.process_time() - cpu_start)
         if adapter.endswith("-translation"):
@@ -171,11 +119,9 @@ def _run_child(args):
             if not output:
                 raise RuntimeError("diarization found no speech in the input")
             observed = {"turns": output}
-        elif adapter == "sherpa-separation":
+        else:
             observed = {"vocals": _describe_audio(voice_path, np, sf),
                         "accompaniment": _describe_audio(background_path, np, sf)}
-        else:
-            observed = _describe_audio(voice_path, np, sf)
         if quality is None:
             quality = observed
         stable = stable and quality == observed
@@ -205,16 +151,6 @@ def _run_child(args):
         result["actual_compute"] = str(runtime.compute_type)
     if hasattr(runtime, "device"):
         result["runtime_device"] = str(runtime.device)
-    if adapter == "vits-onnx-graphemes":
-        events = json.loads(Path(model.end_profiling()).read_text())
-        result["onnx_provider_passes"] = {
-            provider: sum(e.get("args", {}).get("provider") == provider for e in events)
-            for provider in model.get_providers()
-        }
-    if device == "mps" and adapter == "vits":
-        import torch
-
-        result["mps_driver_allocated_mib"] = round(torch.mps.driver_allocated_memory() / 2**20, 1)
     print(json.dumps(result, ensure_ascii=False))
 
 
@@ -263,10 +199,6 @@ def _run_variant(info, variant):
                         "error": error[-2000:] or f"variant exited with status {process.returncode}"}
             out.seek(0)
             result = json.loads(out.read().decode().splitlines()[-1])
-            if variant[0] == "metal":
-                logs = err.read().decode(errors="replace")
-                offload = [line.strip() for line in logs.splitlines() if "offloaded" in line and "GPU" in line]
-                result["metal_offload"] = offload
         result["system_gpu_percent_samples"] = [
             sample["utilization_pct"] for sample in gpu if sample.get("utilization_pct") is not None
         ]
@@ -340,8 +272,6 @@ def main():
     matches = [
         result for result in results if result.get("repeat_exact_match") and baseline.get("repeat_exact_match")
         and result["quality"] == baseline["quality"]
-        and (result["device"] != "coreml" or result["onnx_provider_passes"].get("CoreMLExecutionProvider"))
-        and (result["device"] != "metal" or result["metal_offload"])
     ]
     fastest = min(matches, key=lambda result: result["median_seconds"], default={})
     print(json.dumps({

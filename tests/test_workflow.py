@@ -172,7 +172,6 @@ def test_workflow_state_10_groups_honest_progress_and_temp_artifacts(tmp_path: P
         json.dumps({
             "date": "2026-12-26",
             "tests": {"docker_pytest_passed": 135, "docker_pytest_failed": 0},
-            "models": {"vits_onnx_mb": 108.99},
         }),
         encoding="utf-8",
     )
@@ -217,11 +216,7 @@ def test_workflow_state_10_groups_honest_progress_and_temp_artifacts(tmp_path: P
     clips_dir.mkdir(parents=True)
     (clips_dir / "spring_300s.mp4").write_bytes(b"clip")
 
-    # VITS ONNX + export packages
-    onnx_dir = tmp_path / "data" / "outputs" / "verification" / "tts-mms-khm-onnx"
-    onnx_dir.mkdir(parents=True)
-    (onnx_dir / "model.onnx").write_bytes(b"x" * 1024)
-
+    # export packages
     pkg_dir = tmp_path / "data" / "outputs" / "packages"
     pkg_dir.mkdir(parents=True)
     for name in (
@@ -258,7 +253,7 @@ def test_workflow_state_10_groups_honest_progress_and_temp_artifacts(tmp_path: P
 
     # Honest progress: NEVER fake 100% while training/commercial datasets/human review/5m clip are incomplete
     assert 0 < state["overall_progress"] < 100
-    assert state["counts"]["blocked"] >= 4  # 2 commercial datasets + 2 required training tasks
+    assert state["counts"]["blocked"] >= 3  # 2 commercial datasets + translation training
     assert state["counts"]["requires_review"] >= 1  # native Khmer human evaluation
 
     # 5 separate readiness flags

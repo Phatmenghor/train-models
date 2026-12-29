@@ -57,4 +57,7 @@ arrangement.
   their own designed voice.
 * **Clone from Speaker Clip**: a recording you choose, with its exact words if you have them. Only clone a voice
   you have permission to use. Actors are never cloned from the film automatically.
-* **Fast Fallback**: the Khmer VITS/MMS voices, for quick drafts.
+
+VoxCPM2 is the only voice and Gemini (text only) the only film translator. Separation, the Mandarin transcript
+and speaker turns are stored under `data/cache/stems/` and reused by later jobs on the same film; an explicit
+redo computes them again. The folder can be deleted at any time.

@@ -7,7 +7,7 @@ from unittest.mock import patch
 import pytest
 
 from shadow import hardware
-from shadow.components import base, llm_translate
+from shadow.components import base
 
 
 def test_resolve_device_rejects_invalid():
@@ -37,25 +37,6 @@ def test_resolve_device_mps_unavailable_raises(monkeypatch):
             base.resolve_device("mps")
 
 
-def test_llm_resolve_gpu_layers_apple_metal(monkeypatch):
-    monkeypatch.delenv("SHADOW_LLM_GPU_LAYERS", raising=False)
-    monkeypatch.delenv("SHADOW_DEVICE", raising=False)
-    with patch.object(llm_translate, "_apple_metal_available", return_value=True):
-        assert llm_translate._resolve_gpu_layers("cpu", "auto") == -1
-        assert llm_translate._resolve_gpu_layers("cpu", "cpu") == 0
-        monkeypatch.setenv("SHADOW_DEVICE", "cpu")
-        assert llm_translate._resolve_gpu_layers("cpu", "auto") == 0
-        monkeypatch.delenv("SHADOW_DEVICE", raising=False)
-        monkeypatch.setenv("SHADOW_LLM_GPU_LAYERS", "12")
-        assert llm_translate._resolve_gpu_layers("cpu", "auto") == 12
-
-
-def test_llm_sanitize_output_strips_quoted_prefix():
-    assert llm_translate.sanitize_output('"Khmer: សួស្តី"') == "សួស្តី"
-    assert llm_translate.sanitize_output('"Khmer": សួស្តី') == "សួស្តី"
-    assert llm_translate.sanitize_output('Khmer translation: "សួស្តី"') == "សួស្តី"
-
-
 def test_workflow_apple_gpu_reconciliation_not_cuda():
     from desktop.workflow import reconcile_gpu_status
 
@@ -69,7 +50,7 @@ def test_workflow_apple_gpu_reconciliation_not_cuda():
     assert "CUDA" not in res["detail"]
     assert "Apple" in res["detail"]
 
-    # Without mps/metal_llama, Apple GPU inventory alone must not claim active runtime
+    # Without mps, Apple GPU inventory alone must not claim active runtime
     res_no_accel = reconcile_gpu_status(
         {"gpus": [{"vendor": "apple", "name": "Apple M1 Pro", "cores": 14, "unified_memory": True}]},
         {},
@@ -82,7 +63,6 @@ def test_workflow_apple_gpu_reconciliation_not_cuda():
 def test_hardware_detect_reports_apple_fields():
     info = hardware.detect()
     assert "mps" in info
-    assert "metal_llama" in info
     assert "apple_silicon" in info
     if platform.system() == "Darwin" and platform.machine() == "arm64":
         assert info["apple_silicon"] is True

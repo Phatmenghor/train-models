@@ -8,7 +8,7 @@ import pytest
 from shadow import pipeline, registry
 from shadow.components import create
 
-MODEL_ID = "tts-khm-voxpocket"
+MODEL_ID = "tts-voxcpm2"
 
 
 @pytest.fixture
@@ -43,11 +43,11 @@ with open(os.environ["VOX_TRACE"], "a", encoding="utf-8", buffering=1) as trace:
         with wave.open(request["target"], "wb") as output:
             output.setparams((1, 2, 44100, 0, "NONE", "not compressed"))
             output.writeframes((b"\\x00\\x10" * 50 + b"\\x00\\xf0" * 50) * 441)
-        reply(ok=True)
+        reply(ok=True, peak_memory_mb=4321.0)
     print(json.dumps({"event": "stop"}), file=trace)
 """, encoding="utf-8")
     python.chmod(0o755)
-    monkeypatch.setenv("SHADOW_VOXCPM_PYTHON", str(python))
+    monkeypatch.setenv("SHADOW_MLX_PYTHON", str(python))
     monkeypatch.setenv("VOX_TRACE", str(trace))
     monkeypatch.setenv("TORCH_FORCE_NO_WEIGHTS_ONLY_LOAD", "1")
     model = tmp_path / "local model"
@@ -64,6 +64,7 @@ def test_voxcpm_errors_and_shutdown(fake_voxcpm, tmp_path, monkeypatch):
         with pytest.raises(RuntimeError, match="test generation error"):
             voice.synthesize("fail", tmp_path / "fail.wav")
         voice.synthesize("សួស្តី", tmp_path / "ok.wav")
+        assert voice.peak_memory_mb == 4321.0
     assert child.returncode == 0
     assert [r["event"] for r in fake_voxcpm() if "event" in r] == ["start", "stop"]
 
@@ -71,8 +72,9 @@ def test_voxcpm_errors_and_shutdown(fake_voxcpm, tmp_path, monkeypatch):
     with pytest.raises(RuntimeError, match="loading model: invalid local weights"):
         with create(MODEL_ID):
             pass
-    monkeypatch.delenv("SHADOW_VOXCPM_PYTHON")
-    with pytest.raises(RuntimeError, match="SHADOW_VOXCPM_PYTHON"):
+    monkeypatch.delenv("SHADOW_MLX_PYTHON")
+    monkeypatch.setattr("shadow.components.voice.mlx_python", lambda: tmp_path / "not-installed")
+    with pytest.raises(RuntimeError, match="VoxCPM2 is not installed"):
         with create(MODEL_ID):
             pass
 
@@ -85,7 +87,7 @@ def test_character_references_persist_and_emotion_only_changes_its_line(fake_vox
         return shape_speech(*args, **kwargs)
 
     monkeypatch.setattr(pipeline.media, "shape_speech", shape)
-    context = SimpleNamespace(directory=tmp_path, check=lambda: None, progress=lambda *a: None)
+    context = SimpleNamespace(directory=tmp_path, check=lambda: None, progress=lambda *a: None, log=lambda *a: None)
     run = pipeline.Run(context, {"input": "inputs/film.mp4", "models": {"voice": MODEL_ID}})
     run.save_segments([{"id": i, "start": i * 0.7, "end": (i + 1) * 0.7, "km": "សួស្តី",
                         "speaker": speaker, "scene": i, "emotion": emotion}

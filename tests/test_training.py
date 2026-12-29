@@ -10,7 +10,7 @@ from pathlib import Path
 import pytest
 
 from shadow import config, jobs, registry
-from shadow.training import adapters, asr, data, estimate, smoke, trainer, voice
+from shadow.training import adapters, asr, data, estimate, smoke, trainer
 from shadow.training.config import load_config, recommend_batch_size, resolve_precision
 
 torch = pytest.importorskip("torch")
@@ -163,8 +163,8 @@ def test_config_rules():
         load_config({**base, "platform": "paid"})
     with pytest.raises(ValueError, match="not supported"):
         load_config({**base, "task": "speaker"})
-    with pytest.raises(ValueError, match="only method: full"):
-        load_config({**base, "task": "voice", "method": "lora"})
+    with pytest.raises(ValueError, match="task"):  # voice training was removed
+        load_config({**base, "task": "voice"})
     with pytest.raises(ValueError):
         load_config({**base, "name": "../escape"})
     if not torch.cuda.is_available():
@@ -198,86 +198,9 @@ def test_optimize_measures_and_gates(setup):
     assert rejected["status"] == "rejected" and "registered" not in rejected
     with pytest.raises(registry.ModelNotInstalled):
         registry.get("tiny-bad")
-    for operation, message in (("gguf", "llama.cpp"), ("vocab_prune", "not implemented"), ("onnx", "VITS only")):
+    for operation, message in (("gguf", "llama.cpp"), ("vocab_prune", "not implemented"), ("onnx", "onnx")):
         with pytest.raises(ValueError, match=message):
             core.optimize({**common, "operation": operation}, Context(config.JOBS / "opt3"))
-
-
-def _tiny_vits(target: Path) -> Path:
-    from transformers import VitsConfig, VitsModel, VitsTokenizer
-
-    target.mkdir(parents=True)
-    characters = sorted(set("សួស្តី អរគុណច្រើនសម្រាប់ជំនួយរបស់អ្នក"))
-    vocabulary = {"្": 0}
-    for character in characters:
-        vocabulary.setdefault(character, len(vocabulary))
-    vocabulary["<unk>"] = len(vocabulary)
-    (target / "vocab.json").write_text(json.dumps(vocabulary, ensure_ascii=False), encoding="utf-8")
-    VitsTokenizer(vocab_file=str(target / "vocab.json"), pad_token="្", phonemize=False, language="khm",
-                  is_uroman=False).save_pretrained(target)
-    torch.manual_seed(0)
-    VitsModel(VitsConfig(
-        vocab_size=len(vocabulary), hidden_size=16, num_hidden_layers=2, num_attention_heads=2, ffn_dim=32,
-        flow_size=16, spectrogram_bins=33, upsample_initial_channel=32, upsample_rates=[4, 4],
-        upsample_kernel_sizes=[8, 8], resblock_kernel_sizes=[3], resblock_dilation_sizes=[[1, 3]],
-        prior_encoder_num_flows=2, prior_encoder_num_wavenet_layers=2, posterior_encoder_num_wavenet_layers=2,
-        duration_predictor_filter_channels=16, depth_separable_channels=2)).save_pretrained(target)
-    return target
-
-
-def test_optimize_voice(setup):
-    from shadow.optimize import core
-
-    model = str(_tiny_vits(config.MODELS / "tiny-vits" / "1"))
-    for operation in ("fp16", "dynamic_int8"):
-        report = core.optimize({"model": model, "operation": operation, "register_as": f"v-{operation}"},
-                               Context(config.JOBS / f"voice-{operation}"))
-        assert report["status"] == "needs_listening_review" and "registered" not in report
-        assert all(0.9 < row["length_ratio"] < 1.1 for row in report["waveform_similarity"])
-    with pytest.raises(ValueError, match="bf16"):
-        core.optimize({"model": model, "operation": "bf16"}, Context(config.JOBS / "voice-bf16"))
-    if not importlib.util.find_spec("onnx"):
-        with pytest.raises(ValueError, match="`onnx` package"):
-            core.optimize({"model": model, "operation": "onnx"}, Context(config.JOBS / "voice-onnx"))
-    else:
-        from shadow.components import create
-
-        report = core.optimize({"model": model, "operation": "onnx", "register_as": "v-onnx",
-                                "accept_unverified": True}, Context(config.JOBS / "voice-onnx"))
-        assert report["status"] == "needs_listening_review" and report["registered"]["id"] == "v-onnx"
-        assert registry.get("v-onnx")["meta"]["adapter"] == "vits-onnx"
-        sample = config.JOBS / "voice-onnx" / "sample.wav"
-        with create("v-onnx", device="cpu") as voice_component:
-            voice_component.synthesize("សួស្តី", sample)
-        assert sample.is_file() and sample.stat().st_size > 44
-
-
-def test_voice_preparation_needs_consent_and_recipe(monkeypatch):
-    folder = config.DATASETS / "voice" / "1"
-    (folder / "clips").mkdir(parents=True)
-    with wave.open(str(folder / "clips" / "a.wav"), "wb") as handle:
-        handle.setnchannels(1)
-        handle.setsampwidth(2)
-        handle.setframerate(16000)
-        handle.writeframes(b"\x00\x00" * 24000)
-    row = {"audio": "clips/a.wav", "text": "សួស្តី", "speaker": "s1", "consent": "signed", "license": "own"}
-    for split in ("train", "validation"):
-        (folder / f"{split}.jsonl").write_text(json.dumps(row) + "\n", encoding="utf-8")
-    summary = voice.prepare_dataset(folder, config.DATA / "prepared")
-    assert summary["train"] == 1 and (config.DATA / "prepared" / "train" / "metadata.csv").exists()
-
-    base = config.MODELS / "voice-base"
-    base.mkdir()
-    (base / "config.json").write_text('{"model_type": "vits"}')
-    monkeypatch.delenv("SHADOW_VITS_RECIPE", raising=False)
-    cfg = load_config({"name": "v", "task": "voice", "method": "full", "base_model": str(base), "dataset": "voice/1"})
-    with pytest.raises(ValueError, match="nothing was trained"):
-        voice.train_voice(cfg, Context(config.DATA), config.CHECKPOINTS / "v")
-    assert json.loads((config.CHECKPOINTS / "v" / "recipe_config.json").read_text())["push_to_hub"] is False
-
-    (folder / "train.jsonl").write_text(json.dumps({**row, "consent": ""}) + "\n", encoding="utf-8")
-    with pytest.raises(ValueError, match="consent"):
-        voice.prepare_dataset(folder, config.DATA / "prepared2")
 
 
 def test_api_routes(setup):
@@ -336,7 +259,7 @@ def test_shipped_configs_load():
     folder = config.ROOT / "config" / "training"
     files = sorted(folder.glob("*.yaml"))
     loaded = {path.stem: load_config(path) for path in files}
-    assert len(files) == 14
+    assert len(files) == 12
     for name, cfg in loaded.items():
         if not name.endswith("_smoke"):
             small = loaded[f"{name}_smoke"]
@@ -391,16 +314,6 @@ def test_interrupted_teacher_file_is_repaired(setup):
     cfg = _config(setup, "tp", method="distill_sequence", teacher_model=str(setup["teacher"]))
     assert len(trainer.pseudo_labels(cfg, records, run, "cpu", Context(run))) <= 3
     assert len((run / "teacher.jsonl").read_text(encoding="utf-8").splitlines()) == 3
-
-
-def test_voice_recipe_settings_for_small_gpu(monkeypatch):
-    monkeypatch.setattr(voice, "recipe_precision", lambda cfg: "fp32")  # what auto gives on a GTX 16xx
-    monkeypatch.setattr("shadow.hardware.detect", lambda: _gpu())
-    cfg = load_config({"name": "v", "task": "voice", "method": "full", "base_model": "m", "dataset": "d",
-                       "max_clip_seconds": 10})
-    values = voice.recipe_config(cfg, Path("m"), Path("d"), Path("o"))
-    assert values["fp16"] is False and values["per_device_train_batch_size"] == 2
-    assert values["max_duration_in_seconds"] == 10
 
 
 # ---- Whisper ASR (tiny random model, byte-level tokenizer, generated tones)

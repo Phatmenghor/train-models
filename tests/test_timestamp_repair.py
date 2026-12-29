@@ -59,31 +59,6 @@ def test_subtitle_credit_is_recognised_but_dialogue_about_subtitles_is_not():
     assert not is_subtitle_credit("字幕组什么时候能交稿？")
 
 
-def test_chinese_leakage_is_retried_without_surrounding_dialogue(tmp_path):
-    from contextlib import nullcontext
-    from types import SimpleNamespace
-
-    from shadow import pipeline as p
-
-    contexts = []
-
-    class Translator:
-        supports_context = True
-
-        def translate(self, texts, *, context, **options):
-            contexts.append(context)
-            return ["有客人。" if len(contexts) < 3 else "មានភ្ញៀវ។"]
-
-    job = SimpleNamespace(directory=tmp_path, check=lambda: None, progress=lambda *a: None)
-    run = p.Run(job, {"input": "inputs/film.mp4", "translator": "local"})
-    run.component = lambda kind: nullcontext(Translator())
-    run.save_segments([{"id": 1, "start": 0, "end": 1, "zh": "有客人。"},
-                       {"id": 2, "start": 1.5, "end": 2, "zh": "再见", "km": "លាហើយ"}])
-    assert p.translate(run).items() >= {"translated": 1, "flagged": 0}.items()
-    assert len(contexts) == 3 and contexts[-1] == []
-    assert run.segments()[0]["km"] == "មានភ្ញៀវ។"
-
-
 def test_correction_follows_the_matching_text_not_the_longest_overlap():
     old = [{"start": 0, "end": 10, "zh": "走吧", "km": "ទៅ", "km_manual": True}]
     new = [{"start": 1, "end": 3, "zh": "你好", "km": "a"}, {"start": 9, "end": 10, "zh": "走吧", "km": "b"}]
@@ -171,7 +146,6 @@ def test_pitch_casting_ignores_bad_cue_times_and_a_strong_second_harmonic(tmp_pa
     import numpy as np
     import soundfile as sf
 
-    from shadow.pipeline import _cast_profile
     from shadow.pitch import speaker_genders
 
     t = np.arange(32000) / 16000
@@ -180,11 +154,6 @@ def test_pitch_casting_ignores_bad_cue_times_and_a_strong_second_harmonic(tmp_pa
     assert speaker_genders(path, [{"start": -0.2, "end": 2, "speaker": "S1"}])["S1"]["gender"] == "male"
     assert speaker_genders(path, [{"start": 0.5, "end": 0.2, "speaker": "S1"}]) == {}
 
-    class Run:
-        params = {"dual_voice": True}
-
-    chosen = {"voice": "neutral", "gender": "male", "voice_manual": True}
-    assert _cast_profile(Run(), "S1", chosen) == chosen
 
 
 def test_background_is_lowered_only_while_the_actor_speaks(tmp_path):
@@ -233,15 +202,15 @@ def test_background_reduction_handles_short_and_out_of_phase_audio(tmp_path):
 def test_unfinished_tasks_are_listed_with_next_step_and_history(tmp_path):
     from desktop import workflow
 
-    step = {"id": "07_train_voice", "no": "07.2", "title": "Voice", "status": "blocked", "required": True, "result": "No rights"}
+    step = {"id": "07_train_translate", "no": "07.1", "title": "Translation", "status": "blocked", "required": True, "result": "No rights"}
     done = {**step, "id": "01_x", "no": "01.1", "status": "completed"}
     snapshot = {"groups": [{"steps": [step, done]}]}
     items = workflow.open_items(snapshot)
-    assert [i["id"] for i in items] == ["07_train_voice"] and "consent" in items[0]["next"]
+    assert [i["id"] for i in items] == ["07_train_translate"] and "training rights" in items[0]["next"]
     assert len(workflow.record_status_changes(snapshot, tmp_path)) == 1
     assert len(workflow.record_status_changes(snapshot, tmp_path)) == 1
-    normalised = {"groups": [{"children": [{**step, "number": "07.2"}]}]}
-    assert workflow.open_items(normalised)[0]["no"] == "07.2"
+    normalised = {"groups": [{"children": [{**step, "number": "07.1"}]}]}
+    assert workflow.open_items(normalised)[0]["no"] == "07.1"
     step["status"] = "completed"
     assert "blocked -> completed" in workflow.record_status_changes(snapshot, tmp_path)[-1]
 

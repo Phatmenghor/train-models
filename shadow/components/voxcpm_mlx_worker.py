@@ -61,7 +61,7 @@ def main():
             parts = list(model.generate(text=request["text"], **options))
             wave = np.concatenate([np.asarray(part.audio, dtype="float32").reshape(-1) for part in parts])
             sf.write(request["target"], np.clip(wave, -1.0, 1.0), parts[0].sample_rate, subtype="PCM_16")
-            reply(ok=True)
+            reply(ok=True, peak_memory_mb=round(mx.get_peak_memory() / 2**20, 1))
         except Exception as error:
             traceback.print_exc()
             reply(error=f"{type(error).__name__}: {error}")

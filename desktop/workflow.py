@@ -263,7 +263,7 @@ def reconcile_gpu_status(
         gpu_runtime_status = "active"
     elif container_is_apple:
         worker_device = "apple"
-        apple_accel = bool(hw_inner.get("mps") or hw_inner.get("metal_llama"))
+        apple_accel = bool(hw_inner.get("mps"))
         gpu_runtime_status = "active" if apple_accel else "unavailable"
     elif host_gpu and host_gpu.get("vendor") == "apple":
         worker_device = "cpu"
@@ -1612,19 +1612,10 @@ def build_workflow_snapshot(
             item_id="07_train_translate",
             no="07.1",
             title="Translation Model Training",
-            keywords=("translate", "mt-", "nllb", "m2m", "hymt"),
+            keywords=("translate", "mt-", "nllb", "m2m"),
             required=True,
             corpus_ready=comm_mt is not None,
             blocked_msg="Validate a licensed zh→km dialogue training split in Datasets.",
-        ),
-        _training_step(
-            item_id="07_train_voice",
-            no="07.2",
-            title="Voice Model Training",
-            keywords=("voice", "tts", "vits"),
-            required=True,
-            corpus_ready=comm_voice is not None,
-            blocked_msg="Add licensed Khmer recordings and verify speaker consent in Datasets.",
         ),
         _training_step(
             item_id="07_train_optional",
@@ -1660,39 +1651,6 @@ def build_workflow_snapshot(
     # ------------------------------------------------------------------
     opt_steps: list[dict[str, Any]] = []
     opt_jobs = _match_jobs(job_list, ("optimize",))
-
-    onnx_candidates = [p for p in (data / "outputs").glob("verification/*/model.onnx") if p.stat().st_size and any(t in p.parent.name for t in ("tts", "vits"))]
-    vits_onnx_mb = _to_float((summary_json.get("models") or {}).get("vits_onnx_mb") if isinstance(summary_json.get("models"), dict) else None)
-    if onnx_candidates:
-        onnx_file = onnx_candidates[0]
-        try:
-            mb = onnx_file.stat().st_size / (1024.0 ** 2)
-            size_txt = f"{mb:.1f} MB"
-        except OSError:
-            size_txt = f"{vits_onnx_mb:.1f} MB" if vits_onnx_mb else "verified"
-        opt_steps.append(_make_item(
-            item_id="08_vits_onnx",
-            no="08.1",
-            title="VITS ONNX Export (vits-onnx)",
-            status="completed",
-            required=True,
-            progress=100,
-            activity="Exported",
-            result=f"{onnx_file.parent.name}/model.onnx ({size_txt})",
-            action_key="open_models",
-        ))
-    else:
-        opt_steps.append(_make_item(
-            item_id="08_vits_onnx",
-            no="08.1",
-            title="VITS ONNX Export (vits-onnx)",
-            status="pending",
-            required=True,
-            progress=0,
-            activity="Not exported",
-            result="ONNX voice model not exported yet",
-            action_key="open_models",
-        ))
 
     verified_int8 = {
         r["model"]
@@ -2266,9 +2224,6 @@ _NEXT_STEPS = (
     ("07_train_translate", "blocked",
      "Needs you: Chinese-Khmer dialogue with training rights. Import it in Datasets and record the rights review.",
      "ត្រូវការអ្នក៖ សន្ទនាចិន-ខ្មែរដែលមានសិទ្ធិបណ្តុះបណ្តាល។ នាំចូលក្នុងសំណុំទិន្នន័យ ហើយកត់ត្រាការពិនិត្យសិទ្ធិ។"),
-    ("07_train_voice", "blocked",
-     "Needs you: Khmer recordings with the speaker's consent and training rights. Import them in Datasets.",
-     "ត្រូវការអ្នក៖ សំឡេងខ្មែរដែលអ្នកនិយាយយល់ព្រម និងមានសិទ្ធិបណ្តុះបណ្តាល។ នាំចូលក្នុងសំណុំទិន្នន័យ។"),
     ("03_", "blocked",
      "Needs you: a dataset with written training rights (and consent for voices). Import it in Datasets.",
      "ត្រូវការអ្នក៖ ទិន្នន័យដែលមានសិទ្ធិបណ្តុះបណ្តាលជាលាយលក្ខណ៍អក្សរ (និងការយល់ព្រមសម្រាប់សំឡេង)។"),

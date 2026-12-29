@@ -121,37 +121,22 @@ def test_newest_plain_model_is_chosen(monkeypatch):
         gemini.choose_model(["embedding-001"])
 
 
-def test_local_translation_happens_only_when_the_job_allows_it(data, monkeypatch):
+def test_a_line_gemini_leaves_out_pauses_the_job_and_keeps_the_rest(data, monkeypatch):
     from types import SimpleNamespace
 
     from shadow import pipeline as p
 
     gemini.add("one", FIRST)
     context = SimpleNamespace(directory=data, check=lambda: None, progress=lambda *a: None, log=lambda *a: None)
-    run = p.Run(context, {"input": "inputs/film.mp4", "local_fallback": True})
+    run = p.Run(context, {"input": "inputs/film.mp4"})
     run.save_segments([{"id": 1, "start": 0, "end": 2, "zh": "你好"}, {"id": 2, "start": 3, "end": 5, "zh": "走吧"}])
     monkeypatch.setattr(gemini, "models", lambda: ["gemini-3.8-flash"])
     monkeypatch.setattr(gemini, "translate", lambda lines, **options: {1: "សួស្តី"})
-    asked = []
-
-    class Local:
-        supports_context = False
-
-        def translate(self, texts, **options):
-            asked.extend(texts)
-            return ["តោះ ទៅ" for _ in texts]
-
-    run.component = lambda kind: __import__("contextlib").nullcontext(Local())
-    assert p.translate(run)["translated"] == 2
-    first, second = run.segments()
-    assert (first["km"], first["translated_by"]) == ("សួស្តី", "gemini-3.8-flash")
-    assert asked == ["走吧"] and first["provider"] == "gemini" and second["provider"] == "local"
-
-    run.params = {"input": "inputs/film.mp4"}
-    run.save_segments([{"id": 1, "start": 0, "end": 2, "zh": "你好"}, {"id": 2, "start": 3, "end": 5, "zh": "走吧"}])
-    with pytest.raises(RuntimeError, match="resume the job"):
+    with pytest.raises(p.jobs.JobBlocked, match="resume the job"):
         p.translate(run)
-    assert run.segments()[0]["km"] == "សួស្តី"  # finished lines survive for the retry
+    first, second = run.segments()
+    assert (first["km"], first["translated_by"], first["provider"]) == ("សួស្តី", "gemini-3.8-flash", "gemini")
+    assert not second.get("km")  # nothing else translates it; finished lines survive for the retry
 
 
 def test_a_job_without_a_gemini_account_stops_instead_of_translating_locally(data):

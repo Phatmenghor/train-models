@@ -39,7 +39,7 @@ services:
   worker:
     <<: *common
     image: shadow-ai-studio:training
-    build: {context: ., dockerfile: docker/Dockerfile, target: training, args: {APT_MIRROR: "${APT_MIRROR:-}", INSTALL_LLM: "${INSTALL_LLM:-1}"}}
+    build: {context: ., dockerfile: docker/Dockerfile, target: training, args: {APT_MIRROR: "${APT_MIRROR:-}"}}
     command: ["python", "-m", "shadow.jobs"]
     mem_limit: ${SHADOW_WORKER_MEMORY:-5g}
     profiles: [cpu]
@@ -51,7 +51,7 @@ services:
       context: .
       dockerfile: docker/Dockerfile
       target: training
-      args: {TORCH_INDEX: "https://download.pytorch.org/whl/cu126", APT_MIRROR: "${APT_MIRROR:-}", INSTALL_LLM: "${INSTALL_LLM:-1}"}
+      args: {TORCH_INDEX: "https://download.pytorch.org/whl/cu126", APT_MIRROR: "${APT_MIRROR:-}"}
     command: ["python", "-m", "shadow.jobs"]
     mem_limit: ${SHADOW_WORKER_MEMORY:-12g}
     shm_size: 2g

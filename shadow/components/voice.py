@@ -58,6 +58,7 @@ class VoxCPMVoice(Component):
     gpu_capable = False  # Device selection happens inside VoxCPM.
     worker = "voxcpm_worker.py"
     settings: dict = {}  # cfg_value and inference_timesteps, set per job
+    peak_memory_mb: float | None = None  # as the worker reports it; its memory is not in this process
 
     def _python(self) -> str:
         if python := os.environ.get("SHADOW_VOXCPM_PYTHON"):
@@ -85,7 +86,7 @@ class VoxCPMVoice(Component):
         return child
 
     @staticmethod
-    def _reply(child, action: str) -> None:
+    def _reply(child, action: str) -> dict:
         line = child.stdout.readline()
         if not line:
             code = child.poll()
@@ -97,6 +98,7 @@ class VoxCPMVoice(Component):
         if not isinstance(reply, dict) or not reply.get("ok"):
             detail = reply.get("error", reply) if isinstance(reply, dict) else reply
             raise RuntimeError(f"VoxCPM failed while {action}: {detail}")
+        return reply
 
     @staticmethod
     def _stop(child) -> None:
@@ -136,7 +138,8 @@ class VoxCPMVoice(Component):
             child.stdin.flush()
         except OSError as error:
             raise RuntimeError(f"Cannot send speech request to VoxCPM: {error}") from error
-        self._reply(child, "generating speech")
+        if peak := self._reply(child, "generating speech").get("peak_memory_mb"):
+            self.peak_memory_mb = peak
 
     def synthesize(self, text: str, target: Path, pronunciations: dict | None = None, seed: int = 555,
                    *, description: str = "An adult speaker with a clear, steady voice",

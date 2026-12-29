@@ -187,3 +187,12 @@ def test_one_request_that_fails_or_comes_back_short_is_split_in_two(tmp_path, fa
     pipeline.translate(run)
     assert sizes == ([50, 20, 20] if short else [50, 25, 25])
     assert all(s["km"] == KHMER for s in run.segments())
+
+
+def test_times_from_silence_free_audio_return_to_the_original():
+    from shadow.components import asr
+
+    speech = [{"start": 16_000, "end": 48_000}, {"start": 160_000, "end": 192_000}]  # 1-3 s and 10-12 s
+    segments = [{"start": 0.5, "end": 1.5, "words": []}, {"start": 2.0, "end": 3.5, "words": []}]
+    asr.restore_times(segments, speech)
+    assert [(s["start"], s["end"]) for s in segments] == [(1.5, 2.5), (10.0, 11.5)]

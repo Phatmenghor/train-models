@@ -1,12 +1,17 @@
 """Mandarin speech recognition with faster-whisper (CTranslate2), chunked for long recordings."""
 from __future__ import annotations
 
+import json
+import os
+import subprocess
+import tempfile
 from pathlib import Path
+from types import SimpleNamespace
 
 import numpy as np
 import soundfile as sf
 
-from shadow import registry
+from shadow import config, registry
 from shadow.components.base import Component
 from shadow.text import chinese
 
@@ -57,6 +62,99 @@ def merge_ranges(ranges: list[tuple[int, int]], gap: int) -> list[tuple[int, int
         else:
             merged.append((start, end))
     return merged
+
+
+def mlx_runtime(model_id: str) -> tuple[str, Path] | None:
+    """(interpreter, model folder) when this Mac can run Whisper on its GPU, else None and faster-whisper runs.
+
+    SHADOW_ASR_BACKEND=faster forces the CPU engine."""
+    if os.environ.get("SHADOW_ASR_BACKEND") == "faster" or model_id != "asr-whisper-small":
+        return None
+    python = Path(os.environ.get("SHADOW_MLX_WHISPER_PYTHON")
+                  or config.ROOT / "data" / "experiments" / "asr" / "venv-mlx-whisper" / "bin" / "python")
+    model = config.MODELS / f"{model_id}-mlx"
+    return (str(python), model) if python.is_file() and (model / "weights.npz").is_file() else None
+
+
+class MlxWhisper:
+    """The faster-whisper calls used here, answered by a worker on the Apple GPU.
+
+    MLX Whisper has no voice detection or beam search: silence is cut out with the same detector
+    faster-whisper uses, and decoding is greedy."""
+
+    def __init__(self, python: str, model: Path):
+        worker = Path(__file__).with_name("whisper_mlx_worker.py")
+        self.child = subprocess.Popen([python, "-I", "-u", str(worker), str(model.resolve())], text=True,
+                                      encoding="utf-8", stdin=subprocess.PIPE, stdout=subprocess.PIPE,
+                                      env={**os.environ, "HF_HUB_OFFLINE": "1"})
+        try:
+            self._reply()
+        except BaseException:
+            self.close()
+            raise
+
+    def _reply(self) -> dict:
+        line = self.child.stdout.readline()
+        reply = json.loads(line) if line else {"error": f"worker exited with status {self.child.poll()}"}
+        if not reply.get("ok"):
+            raise RuntimeError(f"MLX Whisper failed: {reply.get('error')}")
+        return reply
+
+    def transcribe(self, audio: np.ndarray, *, language, task, word_timestamps, vad_filter, vad_parameters=None,
+                   condition_on_previous_text, initial_prompt, temperature=None, beam_size=None):
+        from faster_whisper.vad import VadOptions, collect_chunks, get_speech_timestamps
+
+        original = None
+        if vad_filter:
+            speech = get_speech_timestamps(audio, VadOptions(**(vad_parameters or {})))
+            if not speech:
+                return [], None
+            original = speech
+            audio = np.concatenate(collect_chunks(audio, speech)[0])
+        options = {"language": language, "task": task, "word_timestamps": word_timestamps,
+                   "condition_on_previous_text": condition_on_previous_text, "initial_prompt": initial_prompt}
+        if temperature is not None:
+            options["temperature"] = list(temperature)
+        with tempfile.TemporaryDirectory() as folder:
+            np.save(Path(folder) / "audio.npy", audio.astype("float32"))
+            self.child.stdin.write(json.dumps({"audio": str(Path(folder) / "audio.npy"), "options": options}) + "\n")
+            self.child.stdin.flush()
+            segments = self._reply()["segments"]
+        if original is not None:
+            restore_times(segments, original)
+        return [SimpleNamespace(**{**s, "words": [SimpleNamespace(**w) for w in s["words"]]}) for s in segments], None
+
+    def close(self) -> None:
+        try:
+            self.child.stdin.close()
+            self.child.wait(timeout=10)
+        except (OSError, subprocess.TimeoutExpired):
+            self.child.kill()
+            self.child.wait()
+        finally:
+            self.child.stdout.close()
+
+
+def restore_times(segments: list[dict], speech: list[dict]) -> None:
+    """Turn times in the silence-free audio back into times in the original."""
+    pieces, position = [], 0
+    for region in speech:
+        length = region["end"] - region["start"]
+        pieces.append((position / RATE, (position + length) / RATE, (region["start"] - position) / RATE))
+        position += length
+
+    def moved(time: float, end: bool) -> float:
+        for first, last, shift in pieces:
+            if time < last or (end and time <= last):
+                return time + shift
+        return time + pieces[-1][2]
+
+    for segment in segments:
+        for item in (segment, *segment["words"]):
+            # A word belongs to the piece its middle is in; both ends move by that piece's shift.
+            middle = (item["start"] + item["end"]) / 2
+            shift = moved(middle, False) - middle
+            item["start"], item["end"] = item["start"] + shift, item["end"] + shift
 
 
 def _speech_share(start: float, end: float, speech: list[tuple[float, float]]) -> float:
@@ -193,10 +291,17 @@ class WhisperASR(Component):
         return "zh"
 
     def _load(self):
+        if runtime := mlx_runtime(self.model_id):
+            return MlxWhisper(*runtime)
         from faster_whisper import WhisperModel
 
         return WhisperModel(str(registry.path_of(self.model_id)), device=self.device,
                             compute_type=self.compute_type, cpu_threads=self.threads, local_files_only=True)
+
+    def unload(self) -> None:
+        if isinstance(self._model, MlxWhisper):
+            self._model.close()
+        super().unload()
 
     def _decode(self, audio: np.ndarray, offset: float, beam_size: int, language: str = "zh", **options):
         settings = {"language": language, "task": "transcribe", "beam_size": beam_size, "word_timestamps": True,

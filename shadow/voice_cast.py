@@ -30,6 +30,8 @@ TIMBRES = {"male": ("very deep bass voice", "bright tenor voice", "husky, gravel
                       "nasal, thin voice", "round, resonant voice")}
 DELIVERIES = ("speaking slowly", "speaking briskly", "with a lilting melody", "in a flat, dry manner")
 CLIP_SECONDS = (3.0, 10.0)
+MERGE_AT = 0.75     # cosine similarity of two groups' average voices above which they are one character
+TINY_LINES = 2      # a cluster this small is noise: it joins the closest real character
 SAME_PITCH = 0.06   # median pitches closer than this share count as the same register
 SAME_VOICE = 0.72   # cosine similarity of speaker embeddings
 
@@ -40,9 +42,11 @@ def description(profile: dict, variant: int) -> str:
     if preset := PRESETS.get(profile.get("preset")):
         return preset[2].format(person=person)
     age = profile.get("age") or "adult"
+    if age == "child":
+        return PRESETS["girl" if gender == "female" else "boy"][2]
     timbres = TIMBRES.get(gender, TIMBRES["female"])
     return (f"{'An' if age in ('adult', 'older') else 'A'} {age} {person}, {timbres[variant % len(timbres)]}, "
-            f"{DELIVERIES[(variant // len(timbres) + variant) % len(DELIVERIES)]}")
+            f"{DELIVERIES[variant // len(timbres) % len(DELIVERIES)]}")
 
 
 def _rms(samples: np.ndarray) -> float:
@@ -93,6 +97,60 @@ def best_reference(segments: list[dict], speaker: str, voices: Path, background:
     target.parent.mkdir(parents=True, exist_ok=True)
     sf.write(target, best[1], best[2])
     return {**best[3], "file": target.name}
+
+
+def merge(embeddings: dict[str, np.ndarray], lines: dict[str, int], genders: dict[str, str]) -> dict[str, str]:
+    """{over-split speaker: the character it belongs to}.
+
+    Groups are compared by their average voice, so a chain of look-alikes does not swallow the cast. Voices
+    heard as different genders are never joined. Clusters of one or two lines then join the closest group."""
+    groups = {name: [name] for name in lines}
+    vectors = {name: v / (np.linalg.norm(v) + 1e-9) * lines.get(name, 1) for name, v in embeddings.items()}
+
+    def cosine(a, b):
+        return float(np.dot(vectors[a], vectors[b]) / (np.linalg.norm(vectors[a]) * np.linalg.norm(vectors[b]) + 1e-9))
+
+    def join(kept, gone):
+        groups[kept] += groups.pop(gone)
+        lines[kept] += lines.pop(gone)
+        if gone in vectors:
+            vectors[kept] = vectors.get(kept, 0) + vectors.pop(gone)
+
+    def allowed(a, b):
+        return not (genders.get(a) and genders.get(b) and genders[a] != genders[b])
+
+    lines = dict(lines)
+    while True:
+        pairs = [(cosine(a, b), a, b) for a in vectors for b in vectors if a < b and allowed(a, b)]
+        if not pairs or max(pairs)[0] < MERGE_AT:
+            break
+        _, a, b = max(pairs)
+        join(*((a, b) if lines[a] >= lines[b] else (b, a)))
+    for name in sorted(lines, key=lines.get):
+        if lines.get(name, 99) > TINY_LINES:
+            continue
+        others = [o for o in lines if o != name and lines[o] > TINY_LINES and allowed(name, o)]
+        if others and name in vectors:
+            join(max(others, key=lambda o: cosine(name, o) if o in vectors else -1), name)
+    return {member: kept for kept, members in groups.items() for member in members if member != kept}
+
+
+def speaker_clips(voices: Path, segments: list[dict], folder: Path, seconds: float = 30.0) -> dict[str, Path]:
+    """Up to half a minute of each speaker's own lines, for comparing voices. `voices` must be 16 kHz."""
+    audio, rate = sf.read(voices, dtype="float32", always_2d=True)
+    audio, clips = audio.mean(axis=1), {}
+    for name in sorted({s.get("speaker", "S1") for s in segments}):
+        lines = sorted((s for s in segments if s.get("speaker", "S1") == name), key=lambda s: s["start"] - s["end"])
+        pieces, total = [], 0.0
+        for line in [s for s in lines if not s.get("overlapping_speech")] or lines:
+            pieces.append(audio[int(line["start"] * rate):int(line["end"] * rate)])
+            total += len(pieces[-1]) / rate
+            if total >= seconds:
+                break
+        if total:
+            clips[name] = folder / f"{name}.wav"
+            sf.write(clips[name], np.concatenate(pieces), rate)
+    return clips
 
 
 def similar(pitches: dict[str, float], embeddings: dict[str, np.ndarray]) -> list[dict]:

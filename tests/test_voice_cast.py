@@ -50,3 +50,13 @@ def test_lines_are_levelled_faded_and_the_music_ducks_under_them(tmp_path):
     assert level(4.0) > 0.95  # swelled back in the pause
     mixed = sf.read(media.mix(dialogue, tmp_path / "bed.wav", tmp_path / "mix.wav", duck=False))[0]
     assert np.max(np.abs(mixed)) < 1.0
+
+
+def test_over_split_and_tiny_speakers_are_merged_without_chaining_or_crossing_gender():
+    def at(degrees):
+        return np.array([np.cos(np.radians(degrees)), np.sin(np.radians(degrees))])
+
+    voices = {"S1": at(0), "S2": at(20), "S3": at(75), "S4": at(5), "S5": at(70)}
+    lines = {"S1": 40, "S2": 10, "S3": 30, "S4": 8, "S5": 1}
+    merged = voice_cast.merge(voices, lines, {"S1": "female", "S2": "female", "S3": "female", "S4": "male"})
+    assert merged == {"S2": "S1", "S5": "S3"}

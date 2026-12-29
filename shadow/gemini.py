@@ -350,6 +350,25 @@ def merge_compact_translation(reply: str, expected) -> dict:
             "missing": [i for i in wanted if i not in matched], "duplicate": duplicate, "unknown": unknown}
 
 
+def describe_characters(samples: dict[str, dict], model: str | None = None) -> dict[str, tuple[str, str]]:
+    """{speaker: (gender, age)} judged from what each one says. Text only.
+
+    `samples` is {speaker: {"pitch": Hz or None, "lines": [Mandarin]}}."""
+    prompt = "\n".join(f"{name}|{info.get('pitch') or '?'} Hz|{' / '.join(map(_field, info['lines']))}"
+                       for name, info in samples.items())
+    reply = generate(model or choose_model(models()),
+                     "Each line is `speaker|median pitch|some of what that film character says` in Mandarin. Judge "
+                     "who speaks from how they are addressed, kinship words and what they talk about, with the pitch "
+                     "as a hint. Reply only `speaker|male or female|child, young, adult or older`, one per line.", prompt)
+    found = {}
+    for line in reply.splitlines():
+        parts = [part.strip(" `*").lower() for part in line.split("|")]
+        if len(parts) == 3 and parts[1] in ("male", "female") and parts[2] in ("child", "young", "adult", "older"):
+            if name := next((n for n in samples if n.lower() == parts[0]), None):
+                found[name] = (parts[1], parts[2])
+    return found
+
+
 def translate(lines: list[dict], *, target: str = "km", style: str = "cinematic",
               glossary: dict[str, str] | None = None, characters: str | None = None,
               context: list[dict] | None = None, model: str | None = None,

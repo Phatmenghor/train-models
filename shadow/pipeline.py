@@ -15,6 +15,7 @@ from bisect import bisect_left
 from difflib import SequenceMatcher
 from contextlib import ExitStack
 from pathlib import Path
+from tempfile import TemporaryDirectory
 
 import numpy as np
 import soundfile as sf
@@ -434,9 +435,19 @@ def speakers(run: Run) -> dict:
             segment["speaker"] = label
         segment["speaker_confidence"] = round(min(overlap.get(best, 0) / length, 1.0), 2)
         segment["overlapping_speech"] = sum(v > 0.3 * length for v in overlap.values()) > 1
+    voices = run.path("speech_16k.wav")
+    if run.path("original_dialogue.wav").exists():  # pitch and timbre are clearer without the music
+        try:
+            media.ffmpeg("-i", str(run.path("original_dialogue.wav")), "-ar", "16000", "-ac", "1",
+                         str(run.path("voices_16k.wav")))
+            voices = run.path("voices_16k.wav")
+        except media.MediaError as error:
+            run.context.log(f"The separated voices could not be read: {str(error)[:200]}", "warning")
+    merged = _merge_speakers(run, voices, segments)
     run.save_segments(segments)
     previous = read_json(run.path("speakers.json"), {})
-    genders = speaker_genders(run.path("speech_16k.wav"), segments)
+    genders = speaker_genders(voices, segments)
+    judged = _judge_characters(run, segments, genders)
     profiles = {}
     for name in sorted({s["speaker"] for s in segments}):
         profile = previous.get(name, {"name": name, "voice": "neutral"}).copy()
@@ -449,21 +460,75 @@ def speakers(run: Run) -> dict:
                 profile["gender"] = gender
             else:
                 profile.pop("gender", None)
+        if name in judged and not profile.get("gender_manual"):
+            gender, age = judged[name]
+            pitch = profile.get("pitch_hz")
+            if pitch is None or 150 <= pitch <= 190:  # where pitch alone cannot tell
+                profile["gender"] = gender
+            profile["age"] = age
         profiles[name] = profile
     write_json(run.path("speakers.json"), profiles)
-    return {"speakers": len(names), "turns": len(turns)}
+    voices.unlink(missing_ok=True) if voices.name == "voices_16k.wav" else None
+    return {"speakers": len(profiles), "turns": len(turns), "merged": len(merged)}
+
+
+def _merge_speakers(run: Run, voices: Path, segments: list[dict]) -> dict[str, str]:
+    """Join the clusters that diarization split off one character."""
+    if run.params.get("num_speakers") or len({s["speaker"] for s in segments}) < 2:
+        return {}  # the user said how many there are, or there is nothing to join
+    with TemporaryDirectory(dir=run.directory) as folder:
+        clips = voice_cast.speaker_clips(voices, segments, Path(folder))
+        embeddings = voice_cast.embeddings(run.models["speaker"], clips)
+    if not embeddings:
+        return {}
+    counts: dict[str, int] = {}
+    for segment in segments:
+        counts[segment["speaker"]] = counts.get(segment["speaker"], 0) + 1
+    genders = {name: info["gender"] for name, info in speaker_genders(voices, segments).items()}
+    merged = voice_cast.merge(embeddings, counts, genders)
+    for segment in segments:
+        if segment["speaker"] in merged and not segment.get("speaker_manual"):
+            segment["speaker"] = merged[segment["speaker"]]
+            segment.pop("audio", None)
+    if merged:
+        run.context.log(f"Merged {len(merged)} over-split speakers: "
+                        + ", ".join(f"{a}->{b}" for a, b in sorted(merged.items())))
+    return merged
+
+
+def _judge_characters(run: Run, segments: list[dict], genders: dict) -> dict:
+    """Age and gender from the dialogue, when Gemini is available; pitch alone cannot tell a parent from a child."""
+    if not gemini.configured() or run.params.get("translate_mode") == "web":
+        return {}
+    samples = {}
+    for segment in segments:
+        entry = samples.setdefault(segment["speaker"], {"pitch": genders.get(segment["speaker"], {}).get("pitch_hz"),
+                                                        "lines": []})
+        if len(entry["lines"]) < 8 and len(segment["zh"]) > 3:
+            entry["lines"].append(segment["zh"])
+    try:
+        return gemini.describe_characters(samples)
+    except gemini.GeminiError as error:
+        run.context.log(f"Character ages were not judged: {error}", "warning")
+        return {}
 
 
 def _cast_voices(run: Run, segments: list[dict], profiles: dict[str, dict], job_seed: int) -> dict[str, dict]:
     """Fix every character's voice before any line is spoken, and record it in voice_cast.json."""
     stems = run.path("original_dialogue.wav"), run.path("background.wav")
-    cast, clips = {}, {}
-    for name in sorted({s.get("speaker", "S1") for s in segments}):
+    cast, clips, used = {}, {}, set()
+    counts: dict[str, int] = {}
+    for segment in segments:
+        counts[segment.get("speaker", "S1")] = counts.get(segment.get("speaker", "S1"), 0) + 1
+    for name in sorted(counts, key=lambda n: (-counts[n], n)):  # main characters choose first
         profile = profiles[name]
         variant = profile["voxcpm_variant"]
-        entry = {"preset": profile.get("preset"), "seed": (job_seed + variant) % (2 ** 32),
-                 "description": profile.get("description") or run.params.get("voice_description")
-                 or voice_cast.description(profile, variant),
+        chosen = profile.get("description") or run.params.get("voice_description")
+        if not chosen:
+            options = [voice_cast.description(profile, variant + step) for step in range(24)]
+            chosen = next((text for text in options if text not in used), options[0])
+        used.add(chosen)
+        entry = {"preset": profile.get("preset"), "seed": (job_seed + variant) % (2 ** 32), "description": chosen,
                  "pitch_offset": profile.get("pitch_offset", 0), "reference": None}
         if all(path.is_file() for path in stems):
             entry["reference"] = voice_cast.best_reference(segments, name, *stems,

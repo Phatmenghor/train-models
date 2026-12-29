@@ -18,11 +18,13 @@ from PySide6.QtWidgets import (
 )
 
 from desktop import theme
+from desktop.apple_hardware import gpu_sample
 from desktop.hub import icons
 from desktop.hub.node_card import TEXT_SPACE, status_font
 from desktop.hub.preview import Preview
 from desktop.hub.config import HubConfig
 from desktop.hub.connection_map import NODES, ORDER, ConnectionMap
+from shadow import translation
 
 VIDEO_SUFFIXES = {".mp4", ".mkv", ".mov", ".avi", ".webm", ".m4v"}
 # pipeline stage -> node
@@ -99,6 +101,7 @@ class RouterHub(QWidget):
         self.log_rows: list[dict] = []
         self.ffmpeg = ""
         self.selected = ""
+        self.watch = False
         self.exported: set[str] = set()
         self.watching: set[str] = set()
         self._cleared_at = 0.0
@@ -226,7 +229,7 @@ class RouterHub(QWidget):
         caption.setFont(theme.mono_font(11))
         layout.addWidget(caption)
         layout.addSpacing(6)
-        layout.addWidget(self._button("hub_start", self.text["start"], self.choose_files))
+        layout.addWidget(self._button("hub_start", self.text["start"], self.start))
         layout.addWidget(self._button("hub_batch", self.text["batch"], self.choose_folder))
         layout.addWidget(self._button("hub_stop", self.text["stop"], self.stop_job))
         layout.addSpacing(10)
@@ -336,6 +339,14 @@ class RouterHub(QWidget):
             target.show()
         animation.start()
 
+    def watch_only(self) -> None:
+        """No controls that start or stop work, and the log open: this window follows another process's job."""
+        self.watch = True
+        for name in ("hub_start", "hub_batch", "hub_stop"):
+            self.findChild(QPushButton, name).setEnabled(False)
+        if not self.terminal_open:
+            self.toggle_terminal()
+
     def toggle_terminal(self) -> None:
         self.terminal_open = not self.terminal_open
         height = self.terminal.height() if self.terminal.isVisible() else 0
@@ -379,7 +390,46 @@ class RouterHub(QWidget):
         form = QFormLayout(self.translator_box)
         form.setContentsMargins(0, 0, 0, 0)
         form.setRowWrapPolicy(QFormLayout.WrapAllRows)
-        form.addRow(self._button("hub_latency", "Check Gemini latency", self.check_latency))
+        self.translator_mode = self._combo("inspector_translator_mode", (("api", "Gemini API (Auto)"),
+                                           ("web", "Gemini Web (Pro Bridge)")), "translator_mode")
+        self.batch_size = QSpinBox()
+        self.batch_size.setObjectName("inspector_batch_size")
+        self.batch_size.setRange(20, 800)
+        self.batch_size.setValue(self.config.batch_size)
+        self.batch_size.valueChanged.connect(lambda value: self.set_config(batch_size=value))
+        self.workers = QSpinBox()
+        self.workers.setObjectName("inspector_workers")
+        self.workers.setRange(1, 4)
+        self.workers.setValue(self.config.workers)
+        self.workers.valueChanged.connect(lambda value: self.set_config(workers=value))
+        self.batch_status = QLabel("")
+        self.batch_status.setObjectName("inspector_batches")
+        self.batch_status.setWordWrap(True)
+        for label, widget in (("Mode", self.translator_mode), ("Lines per request", self.batch_size),
+                              ("Batches at once", self.workers), ("Progress", self.batch_status)):
+            form.addRow(label, widget)
+        self.latency_button = self._button("hub_latency", "Check Gemini latency", self.check_latency)
+        form.addRow(self.latency_button)
+        self.web_box = QWidget()
+        web = QVBoxLayout(self.web_box)
+        web.setContentsMargins(0, 0, 0, 0)
+        self.copy_button = self._button("web_copy", "Copy Batch for Gemini Web", self.copy_batch)
+        self.export_button = self._button("web_export", "Export All (.txt)", self.export_batches)
+        self.paste = QPlainTextEdit()
+        self.paste.setObjectName("web_paste")
+        self.paste.setPlaceholderText("Paste Gemini Web Reply")
+        self.paste.setFixedHeight(90)
+        self.import_button = self._button("web_import", "Import && Validate", self.import_reply)
+        self.web_result = QLabel("")
+        self.web_result.setObjectName("web_result")
+        self.web_result.setWordWrap(True)
+        for widget in (self.copy_button, self.export_button,
+                       self._button("web_open", "Open gemini.google.com", self.open_gemini),
+                       self.paste, self.import_button, self.web_result):
+            web.addWidget(widget)
+        form.addRow(self.web_box)
+        self.resume_button = self._button("translator_resume", "Resume dubbing", self.resume_job)
+        form.addRow(self.resume_button)
         layout.addWidget(self.translator_box)
 
         self.voice_box = QWidget()
@@ -455,6 +505,104 @@ class RouterHub(QWidget):
         line.setPlaceholderText(hint)
         line.textChanged.connect(lambda value: self.set_config(**{key: value.strip()}))
         return line
+
+    # --- translation ------------------------------------------------------------------------------
+    def batch_counts(self) -> tuple[int, int, int]:
+        """(finished batches, all batches, untranslated lines) of the shown film."""
+        segments = self._read(self.job, "segments.json", [])
+        size = (self.job or {}).get("params", {}).get("translate_batch") or self.config.batch_size
+        groups = translation.batches(segments, int(size))
+        return (sum(all(segments[i].get("km") for i in group) for group in groups), len(groups),
+                sum(not segment.get("km") for segment in segments))
+
+    def can_resume(self) -> bool:
+        return bool(not self.watch and self.job and self.job["status"] == "paused")
+
+    def ready_to_dub(self) -> bool:
+        """A paused film with nothing left to translate: START carries on with it."""
+        if not (self.can_resume() and self.job.get("stage") == "translate"):
+            return False
+        _, total, left = self.batch_counts()
+        return bool(total) and not left
+
+    def start(self) -> None:
+        if self.ready_to_dub():
+            self.resume_job()
+        else:
+            self.choose_files()
+
+    def resume_job(self) -> None:
+        if self.can_resume():
+            self.app.api.send("POST", f"/jobs/{self.job['id']}/resume", self.config.translate_params(),
+                              ok=lambda _: self.refresh(), fail=self.app.notify_error, owner=self)
+
+    def _export(self, use) -> None:
+        if not self.job:
+            self.app.notify_error("No film yet: run one until translation first")
+            return
+        self.app.api.send("POST", f"/movie/{self.job['id']}/web/export", {"translate_batch": self.config.batch_size},
+                          ok=lambda reply: use(reply["prompts"]), fail=self.app.notify_error, owner=self)
+
+    def copy_batch(self) -> None:
+        def copy(prompts):
+            if not prompts:
+                self.web_result.setText("Every line is translated.")
+                return
+            QApplication.clipboard().setText(prompts[0])
+            self.web_result.setText(f"Copied. {len(prompts)} batch(es) left. Paste it into Gemini, then paste "
+                                    "the reply here.")
+
+        self._export(copy)
+
+    def export_batches(self) -> None:
+        def save(prompts):
+            if not prompts:
+                self.web_result.setText("Every line is translated.")
+                return
+            path, _ = QFileDialog.getSaveFileName(self, "Export prompts",
+                                                  str(Path.home() / "gemini_batches.txt"), "Text (*.txt)")
+            if path:
+                Path(path).write_text(("\n" + "=" * 60 + "\n\n").join(prompts), encoding="utf-8")
+                self.web_result.setText(f"Saved {len(prompts)} batch(es). Paste them one at a time.")
+
+        self._export(save)
+
+    def open_gemini(self) -> None:
+        QDesktopServices.openUrl(QUrl("https://gemini.google.com"))
+
+    def import_reply(self) -> None:
+        if not self.job or self.watch:
+            return
+        body = {"reply": self.paste.toPlainText(), "translate_batch": self.config.batch_size}
+
+        def imported(report):
+            notes = [f"Imported {report['imported']} lines; {report['untranslated']} left."]
+            for label, ids in (("Missing", report["missing"]), ("Rejected", list(report["rejected"])),
+                               ("Unknown IDs", report["unknown"])):
+                if ids:
+                    notes.append(f"{label}: {', '.join(map(str, ids[:12]))}{'…' if len(ids) > 12 else ''}")
+            self.web_result.setText("\n".join(notes))
+            self.paste.clear()
+            self.refresh()
+
+        def failed(message):
+            self.web_result.setText(str(message))
+
+        self.app.api.send("POST", f"/movie/{self.job['id']}/web/import", body, ok=imported, fail=failed, owner=self)
+
+    def render_translator(self) -> None:
+        done, total, left = self.batch_counts()
+        note = (self.job or {}).get("message") or ""
+        retry = note.split(" · ", 2)[2] if note.startswith("batch ") and note.count(" · ") > 1 else ""
+        text = f"{done}/{total} batches cached · {left} lines left" if total else "No transcript yet"
+        self.batch_status.setText(text + (f"\n{retry}" if retry else ""))
+        web = self.config.translator_mode == "web"
+        self.web_box.setVisible(web)
+        self.latency_button.setVisible(not web)
+        stopped = bool(self.job) and self.job["status"] not in (*ACTIVE, "queued")
+        for button in (self.copy_button, self.export_button, self.import_button):
+            button.setEnabled(stopped and bool(total) and not self.watch)
+        self.resume_button.setEnabled(self.can_resume())
 
     # --- actions ----------------------------------------------------------------------------------
     def set_config(self, **changes) -> None:
@@ -658,7 +806,9 @@ class RouterHub(QWidget):
             for key in ORDER[:reached]:
                 states[key] = ("done", states[key][1])
             if status in ACTIVE:
-                states[current] = ("running", DOING.get(job.get("stage"), ("STARTING",))[0])
+                batch = re.match(r"batch (\d+/\d+) · (\dx)", job.get("message") or "")
+                states[current] = ("running", f"BATCH {batch[1]} · {batch[2]}" if current == "translator" and batch
+                                   else DOING.get(job.get("stage"), ("STARTING",))[0])
             elif status in ("failed", "paused"):
                 states[current] = ("error", status.upper())
         path = Path(job["params"]["input"])
@@ -677,7 +827,10 @@ class RouterHub(QWidget):
 
     def stage_fraction(self) -> float | None:
         """The running stage's own progress, when the pipeline reports it."""
-        match = re.fullmatch(r"(\w+) (\d+)%", (self.job or {}).get("message") or "")
+        message = (self.job or {}).get("message") or ""
+        if (batch := re.match(r"batch (\d+)/(\d+)", message)) and self.job.get("stage") == "translate":
+            return int(batch[1]) / max(int(batch[2]), 1)
+        match = re.fullmatch(r"(\w+) (\d+)%", message)
         return int(match[2]) / 100 if match and match[1] == self.job.get("stage") else None
 
     def render_state(self) -> None:
@@ -693,6 +846,8 @@ class RouterHub(QWidget):
         device = device_name(self.hardware)
         if busy:  # one pill: the device, with memory in use while a film is processed
             memory = psutil.virtual_memory()
+            if device == "MPS" and (load := gpu_sample().get("utilization_pct")) is not None:
+                device = f"MPS {load:.0f}%"
             device = f"RAM {(memory.total - memory.available) / 2**30:.1f}/{memory.total / 2**30:.0f} GB | {device}"
         self.device.setText(device)
         word = self.text["active" if busy else "idle"]
@@ -701,6 +856,7 @@ class RouterHub(QWidget):
         self.output_button.setText(f"{self.text['output']}: "
                                    f"{Path(self.config.output_folder).name or 'app data'} ▾")
         self.output_button.setToolTip(self.config.output_folder)
+        self.findChild(QPushButton, "hub_start").setText("▶ RESUME" if self.ready_to_dub() else self.text["start"])
         self.render_footer()
         self.render_inspector()
 
@@ -711,7 +867,7 @@ class RouterHub(QWidget):
 
         try:
             state = json.loads((paths.JOBS / self.job["id"] / "state.json").read_text(encoding="utf-8"))
-            return float(state["done"]["probe"]["result"]["duration"])
+            return float(state["done"]["probe"]["duration"])
         except (OSError, ValueError, KeyError, TypeError):
             return 0.0
 
@@ -796,6 +952,8 @@ class RouterHub(QWidget):
         if self.selected == "voice" and self.config.voice_mode == "clone":
             lines.append("Only clone a voice you have permission to use.")
         self.inspector_info.setText("\n".join(line for line in lines if line))
+        if self.selected == "translator":
+            self.render_translator()
 
     # --- hover preview ----------------------------------------------------------------------------
     def show_preview(self, key: str, on: bool) -> None:

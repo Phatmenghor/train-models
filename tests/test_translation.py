@@ -1,0 +1,164 @@
+"""The film translation engine and the Gemini Web bridge, with no network."""
+import json
+import threading
+
+import pytest
+
+from shadow import config, gemini, pipeline, translation, web_bridge
+
+KHMER = "សួស្តី"
+
+
+class Recorder(threading.Event):
+    """A stop event that remembers how long it was asked to wait, without waiting."""
+
+    def __init__(self):
+        super().__init__()
+        self.waits = []
+
+    def wait(self, timeout=None):
+        self.waits.append(timeout)
+        return False
+
+
+def film(count):
+    return [{"id": i, "start": i * 2.0, "end": i * 2.0 + 1.5, "zh": f"台词{i}", "speaker": "S1"}
+            for i in range(1, count + 1)]
+
+
+def test_517_lines_split_into_40_with_three_read_only_context_lines():
+    segments = film(517)
+    groups = translation.batches(segments, 40)
+    assert [len(group) for group in groups] == [40] * 12 + [37]
+    before = translation.context(segments, groups[1][0], lambda s: s["speaker"])
+    assert [line["zh"] for line in before] == ["台词38", "台词39", "台词40"]
+    assert all(line["do_not_retranslate"] for line in before)
+    assert [len(group) for group in translation.batches(segments, translation.settings({})[0])] == [517]
+    assert translation.settings({"translate_batch": 5, "translate_workers": 9}) == (20, 4)
+
+
+def test_request_is_one_compact_line_per_subtitle():
+    lines = [{"id": 1, "zh": "你到底|想干什么？", "speaker": "S2", "gender": "male"},
+             {"id": 2, "zh": "别吵了。", "speaker": "妈妈", "gender": "female"}]
+    assert gemini.compact(lines) == "1|M2|你到底 想干什么？\n2|F:妈妈|别吵了。"
+    reply = f"Sure:\n```\n1|{KHMER}|angry\n2|{KHMER}\n```"
+    assert gemini.parse_pipes(reply) == [{"id": 1, "text": KHMER, "emotion": "angry"},
+                                         {"id": 2, "text": KHMER, "emotion": None}]
+
+
+@pytest.mark.parametrize("status", [503, 429])
+def test_busy_server_is_retried_with_growing_jittered_waits_then_the_next_model(status):
+    stop, asked, said = Recorder(), [], []
+
+    def request(model):
+        asked.append(model)
+        if model == "first":
+            raise gemini.Unavailable(gemini.describe(status), 0.0, status)
+        return "ok"
+
+    assert translation.with_retry(request, ["first", "second"], stop=stop, report=said.append) == ("ok", 1)
+    assert asked == ["first"] * 5 + ["second"]
+    assert all(base <= wait <= base * 1.5 for base, wait in zip((2, 4, 8, 16), stop.waits))
+    assert any("Retry 1/4" in line for line in said)
+
+
+def test_rejected_key_and_daily_quota_are_not_retried():
+    stop, asked = Recorder(), []
+
+    def denied(model):
+        asked.append(model)
+        raise gemini.Unavailable(gemini.describe(403), None, 403)
+
+    with pytest.raises(gemini.Unavailable, match="403"):
+        translation.with_retry(denied, ["first", "second"], stop=stop, report=lambda _: None)
+    assert asked == ["first"] and not stop.waits
+
+    def daily(model):
+        asked.append(model)
+        if model == "first":
+            raise gemini.Unavailable(gemini.describe(429, "RPD"), 30.0, 429, "RPD")
+        return "ok"
+
+    assert translation.with_retry(daily, ["first", "second"], stop=stop, report=lambda _: None)[0] == "ok"
+    assert not stop.waits
+
+
+class Context:
+    job_id = "translation-test"
+
+    def __init__(self, directory):
+        self.directory = directory
+        self.messages = []
+
+    def check(self):
+        pass
+
+    def progress(self, fraction, stage, message=""):
+        self.messages.append(message)
+
+    def log(self, *args):
+        pass
+
+
+def job(directory, **params):
+    run = pipeline.Run(Context(directory), {"input": "inputs/film.mp4", "translate_batch": 20, **params})
+    if not run.path("segments.json").exists():
+        run.save_segments(film(50))
+    return run
+
+
+@pytest.fixture
+def fake_gemini(tmp_path, monkeypatch):
+    monkeypatch.setattr(config, "DATA", tmp_path)
+    monkeypatch.setattr(translation, "BACKOFF_SECONDS", ())
+    monkeypatch.setattr(translation, "STAGGER_SECONDS", 0.01)
+    monkeypatch.setattr(gemini, "configured", lambda: True)
+    monkeypatch.setattr(gemini, "models", lambda: ["gemini-3.6-flash"])
+    asked, broken = [], set()
+
+    def translate(lines, **options):
+        asked.append(lines[0]["id"])
+        if lines[0]["id"] in broken:
+            raise gemini.Unavailable(gemini.describe(503), 0.0, 503)
+        return {line["id"]: KHMER for line in lines}
+
+    monkeypatch.setattr(gemini, "translate", translate)
+    return asked, broken
+
+
+def test_resume_translates_only_the_batches_that_are_missing(tmp_path, fake_gemini):
+    asked, broken = fake_gemini
+    broken.add(41)
+    run = job(tmp_path, translate_workers=1)
+    with pytest.raises(pipeline.jobs.JobBlocked, match="2/3 batches are saved"):
+        pipeline.translate(run)
+    assert sorted(p.name for p in (tmp_path / "translation_cache").iterdir()) == ["batch_001.json", "batch_002.json"]
+    broken.clear()
+    asked.clear()
+    run = job(tmp_path)
+    run.save_segments([{k: v for k, v in s.items() if k != "km"} for s in run.segments()])  # the cache alone
+    pipeline.translate(run)
+    assert asked == [41] and all(s["km"] == KHMER for s in run.segments())
+    assert any(m.startswith("batch 3/3") for m in run.context.messages)
+
+
+def test_web_bridge_finishes_what_the_api_could_not(tmp_path, fake_gemini):
+    asked, broken = fake_gemini
+    run = job(tmp_path, translate_mode="web")
+    with pytest.raises(pipeline.jobs.JobBlocked, match="Waiting for Gemini Web: 50 lines"):
+        pipeline.translate(run)
+    assert not asked
+    prompts = web_bridge.export(tmp_path, run.params)
+    assert len(prompts) == 3 and "\n1|S1|台词1\n" in prompts[0] and "\n1|S1|台词1\n" not in prompts[1]
+
+    reply = "```\n" + "\n".join(f"{i}|{KHMER}|happy" for i in range(1, 20)) + "\n20|还是中文|calm\n99|x|calm\n```"
+    report = web_bridge.import_reply(tmp_path, run.params, reply)
+    assert report["imported"] == 19 and report["unknown"] == [99] and list(report["rejected"]) == [20]
+    assert report["missing"] == [] and report["untranslated"] == 31
+    rest = json.dumps([{"id": i, "text": KHMER} for i in range(20, 50)])  # a JSON answer is understood too
+    report = web_bridge.import_reply(tmp_path, run.params, f"```json\n{rest}\n```")
+    assert report["missing"] == [50] and report["untranslated"] == 1
+    web_bridge.import_reply(tmp_path, run.params, f"50|{KHMER}|calm")
+    pipeline.translate(job(tmp_path, translate_mode="web"))  # nothing left, so the job carries straight on
+    assert not asked and run.segments()[0]["provider"] == "gemini-web"
+    assert run.segments()[0]["emotion"] == "happy"

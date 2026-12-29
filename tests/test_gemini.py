@@ -95,18 +95,19 @@ def test_translation_asks_again_for_missing_lines_reviews_and_caches(monkeypatch
     prompts = []
 
     def http(key, path, body=None):
-        payload = json.loads(body["contents"][0]["parts"][0]["text"])
-        prompts.append(payload["task"])
-        ids = [line["id"] for line in payload["lines"]]
+        prompt = body["contents"][0]["parts"][0]["text"]
+        prompts.append(prompt.splitlines()[0])
+        ids = [int(line.split("|")[0]) for line in prompt.splitlines() if not line.startswith("#")]
         if len(prompts) == 1:
             ids = ids[:1]  # one line is left out at first
-        return answer([{"id": i, "text": f"ខ្មែរ {i}"} for i in [*ids, 99]])
+        reply = "\n".join(f"{i}|ខ្មែរ {i}|calm" for i in [*ids, 99])
+        return {"candidates": [{"content": {"parts": [{"text": f"```\n{reply}\n```"}]}}]}
 
     monkeypatch.setattr(gemini, "_http", http)
     lines = [{"id": 1, "zh": "你好", "speaker": "A", "seconds": 1.5}, {"id": 2, "zh": "走吧", "speaker": "B", "seconds": 1}]
     result = gemini.translate(lines, model="gemini-test")
     assert result == {1: "ខ្មែរ 1", 2: "ខ្មែរ 2"}
-    assert len(prompts) == 2 and prompts[1].startswith("These lines were left out")
+    assert len(prompts) == 2 and prompts[1].startswith("# These lines were left out")
     calls = len(prompts)
     gemini.translate(lines, model="gemini-test")
     assert len(prompts) == calls + 1  # only the incomplete first answer was not cached
@@ -166,6 +167,7 @@ def test_a_blocked_job_is_paused_with_its_reason_and_can_resume(data, monkeypatc
 
 
 def test_a_busy_model_hands_over_to_the_next_and_the_line_records_it(data, monkeypatch):
+    monkeypatch.setattr("shadow.translation.BACKOFF_SECONDS", ())  # backoff has its own tests
     from types import SimpleNamespace
 
     from shadow import pipeline as p

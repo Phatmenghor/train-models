@@ -226,6 +226,12 @@ def logs(job_id: str, level: str | None = None, search: str | None = None, limit
     return [dict(row) for row in reversed(rows)]
 
 
+def set_params(job_id: str, values: dict) -> None:
+    params = {**get(job_id)["params"], **values}
+    with db.session() as connection:
+        connection.execute("UPDATE jobs SET params=? WHERE id=?", (json.dumps(params), job_id))
+
+
 def forget_params(job_id: str, names) -> None:
     params = {k: v for k, v in get(job_id)["params"].items() if k not in names}
     with db.session() as connection:

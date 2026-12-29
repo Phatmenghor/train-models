@@ -7,7 +7,7 @@ from typing import Literal
 from fastapi import APIRouter
 from pydantic import BaseModel, ConfigDict, Field
 
-from shadow import config, db, jobs
+from shadow import config, db, jobs, web_bridge
 from shadow.components.voice import VOICE_PROFILES
 from shadow.evaluation import translation_checks
 from shadow.pipeline import invalidate, read_json, write_json
@@ -137,3 +137,18 @@ def edit_speaker(job_id: str, speaker_id: str, edit: SpeakerEdit):
     write_json(folder / "speakers.json", profiles)
     invalidate(folder, "synthesize")
     return profiles
+
+
+@router.post("/{job_id}/web/export")
+def web_export(job_id: str, body: dict | None = None):
+    """Prompts to paste into the Gemini web app: text only, one per unfinished batch."""
+    folder = _folder(job_id)
+    return {"prompts": web_bridge.export(folder, {**jobs.get(job_id)["params"], **(body or {})}), "url": web_bridge.URL}
+
+
+@router.post("/{job_id}/web/import")
+@_exclusive_edit
+def web_import(job_id: str, body: dict):
+    folder = _folder(job_id)
+    params = {**jobs.get(job_id)["params"], **{k: v for k, v in body.items() if k == "translate_batch"}}
+    return web_bridge.import_reply(folder, params, str(body.get("reply") or ""))

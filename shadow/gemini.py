@@ -23,7 +23,6 @@ BASE_URL = "https://generativelanguage.googleapis.com/v1beta"
 # The newest stable Flash model the key offers, else Flash-Lite; SHADOW_GEMINI_MODEL overrides.
 # gemini-4-helium was preferred over gemini-3.6-flash on 27 of 42 film lines (2 the other way, AI judge).
 MODEL_PATTERNS = (r"gemini-(4)-helium", r"gemini-(\d+(?:\.\d+)?)-flash", r"gemini-(\d+(?:\.\d+)?)-flash-lite")
-BATCH_LINES = 150  # a whole short film goes in one request
 TIMEOUT_SECONDS = 600  # one long wait rather than repeated requests
 _LOCK = threading.Lock()
 _KEY = re.compile(r"[A-Za-z0-9_.\-]{20,200}")
@@ -34,11 +33,23 @@ class GeminiError(RuntimeError):
 
 
 class Unavailable(GeminiError):
-    """No account can take the request now; `retry_after` is when one can."""
+    """No account can take the request now; `retry_after` is when one can. `status` is the HTTP code and
+    `quota` which limit a 429 named (RPM, TPM or RPD)."""
 
-    def __init__(self, message: str, retry_after: float | None = None):
+    def __init__(self, message: str, retry_after: float | None = None, status: int | None = None,
+                 quota: str = ""):
         super().__init__(message)
-        self.retry_after = retry_after
+        self.retry_after, self.status, self.quota = retry_after, status, quota
+
+
+def describe(status: int | None, quota: str = "") -> str:
+    if status == 429:
+        return f"429 RESOURCE_EXHAUSTED: {quota or 'rate'} limit reached"
+    if status in (401, 403):
+        return f"{status}: a key was rejected (API key, billing or permission problem)"
+    if status == 503:
+        return "Gemini error HTTP 503: Google's servers are busy (temporary)"
+    return f"Gemini error HTTP {status}" if status else "no answer from Gemini"
 
 
 def _path() -> Path:
@@ -150,54 +161,65 @@ def _http(key: str, path: str, body: dict | None = None) -> dict:
         return json.load(response)
 
 
-def _retry_delay(error: urllib.error.HTTPError) -> float:
-    """Seconds Google asks us to wait, from the error body or header; a minute if it does not say."""
+def _limit(error: urllib.error.HTTPError) -> tuple[float, str]:
+    """(seconds Google asks us to wait, which quota ran out); a minute and "" if it does not say."""
+    delay, quota = None, ""
     try:
         for detail in json.load(error)["error"].get("details", []):
             if detail.get("retryDelay"):
-                return float(detail["retryDelay"].rstrip("s"))
+                delay = float(detail["retryDelay"].rstrip("s"))
+            for violation in detail.get("violations", []):
+                name = str(violation.get("quotaId", ""))
+                quota = ("RPD" if "PerDay" in name else "TPM" if "Token" in name
+                         else "RPM" if "PerMinute" in name else quota)
     except (ValueError, KeyError, AttributeError):
         pass
-    value = (error.headers or {}).get("Retry-After")
-    return float(value) if value and value.isdigit() else 60.0
+    if delay is None:
+        value = (error.headers or {}).get("Retry-After")
+        delay = float(value) if value and value.isdigit() else 60.0
+    return delay, quota
 
 
 def call(path: str, body: dict | None = None, *, account_id: str | None = None) -> dict:
     """Send one request through the best available account, moving on when one cannot serve it."""
     stored = [a for a in _load() if a["enabled"] and not a.get("bad_key") and a["id"] == (account_id or a["id"])]
     if not stored:
-        raise Unavailable("No usable Gemini account; add or reconnect one in the Gemini screen")
+        rejected = any(a.get("bad_key") for a in _load())
+        raise Unavailable("No usable Gemini account; add or reconnect one in the Gemini screen",
+                          status=403 if rejected else None)
     model = found[1] if (found := re.match(r"models/([^:?]+):", path)) else ""
 
     def cooling_until(account: dict) -> float:
         return max(account.get("cooldown_until", 0), account.get("model_cooldowns", {}).get(model, 0))
 
     ready = sorted((a for a in stored if cooling_until(a) <= time.time()), key=lambda a: (a["priority"], a["requests"]))
-    problem = "every account is waiting out a rate limit"
+    problem, status, quota = "every account is waiting out a rate limit", 429, ""
     for account in ready:
         try:
             reply = _http(account["key"], path, body)
         except urllib.error.HTTPError as error:
+            status, quota = error.code, ""
             if error.code == 429:
-                _record(account["id"], failed=True, cooldown=_retry_delay(error), model=model)
-                problem = "rate limit reached"
+                delay, quota = _limit(error)
+                _record(account["id"], failed=True, cooldown=delay, model=model)
+                problem = describe(429, quota)
                 continue
             if error.code in (401, 403):
                 _record(account["id"], failed=True, bad_key=True)
-                problem = "a key was rejected"
+                problem = describe(error.code)
                 continue
             _record(account["id"], failed=True)
             if error.code < 500:
                 raise GeminiError(f"Gemini refused the request (HTTP {error.code})") from None
-            problem = f"Gemini error HTTP {error.code}"
+            problem = describe(error.code)
         except (urllib.error.URLError, TimeoutError, OSError):
             _record(account["id"], failed=True)
-            problem = "no answer from Gemini"
+            problem, status = describe(None), None
         else:
             _record(account["id"], tokens=reply.get("usageMetadata", {}).get("totalTokenCount", 0))
             return reply
     waits = [cooling_until(a) - time.time() for a in _load() if a["enabled"] and not a.get("bad_key")]
-    raise Unavailable(f"Gemini is unavailable: {problem}", max(0.0, min(waits)) if waits else None)
+    raise Unavailable(f"Gemini is unavailable: {problem}", max(0.0, min(waits)) if waits else None, status, quota)
 
 
 def models(account_id: str | None = None) -> list[str]:
@@ -222,15 +244,15 @@ def choose_model(available: list[str]) -> str:
     return ranked_models(available)[0]
 
 
-def generate(model: str, instruction: str, prompt: str, schema: dict) -> object:
+def generate(model: str, instruction: str, prompt: str) -> str:
     reply = call(f"models/{model}:generateContent", {
         "systemInstruction": {"parts": [{"text": instruction}]},
         "contents": [{"role": "user", "parts": [{"text": prompt}]}],
-        "generationConfig": {"temperature": 0.3, "responseMimeType": "application/json", "responseSchema": schema}})
+        "generationConfig": {"temperature": 0.3}})
     try:
         parts = reply["candidates"][0]["content"]["parts"]
-        return json.loads("".join(p.get("text", "") for p in parts if not p.get("thought")))
-    except (KeyError, IndexError, ValueError):
+        return "".join(p.get("text", "") for p in parts if not p.get("thought"))
+    except (KeyError, IndexError, TypeError):
         raise GeminiError("Gemini returned no usable answer") from None
 
 
@@ -239,11 +261,6 @@ STYLES = {"cinematic": "professional movie dubbing", "modern": "modern everyday 
           "historical": "historical Chinese drama", "romance": "romantic drama", "family": "family drama",
           "comedy": "comedy", "action": "action film", "formal": "respectful, formal speech"}
 EMOTIONS = ("neutral", "calm", "happy", "sad", "angry", "excited", "surprised", "serious", "whisper")
-_SCHEMA = {"type": "ARRAY", "items": {"type": "OBJECT", "required": ["id", "text", "emotion"],
-                                      "properties": {"id": {"type": "INTEGER"}, "text": {"type": "STRING"},
-                                                     "emotion": {"type": "STRING", "enum": list(EMOTIONS)}}}}
-
-
 def instruction(target: str, style: str) -> str:
     text = (f"You are a screenplay translator and dubbing director. Translate Mandarin film dialogue into "
             f"{LANGUAGES[target]} for {STYLES.get(style, STYLES['cinematic'])}, as a voice actor would perform it. "
@@ -259,7 +276,53 @@ def instruction(target: str, style: str) -> str:
         text += (" Choose pronouns and politeness from how the speakers are related in the story, not from "
                  "their sex alone. Drop an obvious subject, avoid stiff written forms, and use particles only "
                  "where a native speaker would.")
-    return text
+    return text + "\n\n" + FORMAT
+
+
+FORMAT = ("Lines arrive as `id|speaker|chinese`. A speaker starting with M is a man, F a woman; the number tells "
+          "characters apart. Lines starting with # are earlier context: use them for names and pronouns, never "
+          "return them.\nReply with nothing but one line per id, `id|khmer|emotion`, where emotion is one of: "
+          + ", ".join(EMOTIONS) + ".")
+
+
+def _field(text: str) -> str:
+    return " ".join(str(text).replace("|", " ").split())
+
+
+def speaker_code(line: dict) -> str:
+    """S5 heard as a woman -> F5. A renamed character keeps its name."""
+    gender = {"male": "M", "female": "F"}.get(line.get("gender"), "")
+    name = str(line.get("speaker") or "S1")
+    if found := re.fullmatch(r"(?:S|SPEAKER_)(\d+)", name):
+        return f"{gender or 'S'}{int(found[1])}"
+    return _field(f"{gender}:{name}" if gender else name)
+
+
+def compact(lines: list[dict], *, glossary: dict | None = None, characters: str | None = None,
+            context: list[dict] | None = None) -> str:
+    """The whole request as text: one line per subtitle, far fewer tokens than JSON."""
+    head = [f"# characters: {_field(characters)}"] if characters else []
+    head += [f"# term: {_field(k)} = {_field(v)}" for k, v in (glossary or {}).items()
+             if any(k in line["zh"] for line in lines)]
+    head += [f"# {speaker_code(c)}|{_field(c['zh'])}" + (f"|{_field(c['km'])}" if c.get("km") else "")
+             for c in context or []]
+    return "\n".join(head + [f"{line['id']}|{speaker_code(line)}|{_field(line['zh'])}" for line in lines])
+
+
+_REPLY = re.compile(r"^[\s>*`-]*(\d+)\s*\|(.+)$")
+
+
+def parse_pipes(reply: str) -> list[dict]:
+    """{id, text, emotion} for every `id|khmer|emotion` line; other lines (fences, remarks) are ignored."""
+    items = []
+    for line in reply.splitlines():
+        if not (found := _REPLY.match(line)):
+            continue
+        parts = [part.strip() for part in found[2].strip().strip("`|").split("|")]
+        emotion = parts.pop().lower() if len(parts) > 1 and parts[-1].lower() in EMOTIONS else None
+        if text := " ".join(part for part in parts if part):
+            items.append({"id": int(found[1]), "text": text, "emotion": emotion})
+    return items
 
 
 def translate(lines: list[dict], *, target: str = "km", style: str = "cinematic",
@@ -272,27 +335,24 @@ def translate(lines: list[dict], *, target: str = "km", style: str = "cinematic"
     Successful batches are cached, so a resumed job does not pay for them again.
     """
     model = model or choose_model(models())
-    header = {"glossary": {k: v for k, v in (glossary or {}).items() if any(k in s["zh"] for s in lines)},
-              "characters": characters, "earlier_dialogue": context or []}
     cache = config.DATA / "cache" / "gemini"
 
     def ask(wanted: list[dict], task: str) -> dict[int, str]:
-        payload = {**header, "task": task, "lines": wanted}
-        prompt = json.dumps(payload, ensure_ascii=False, sort_keys=True)
+        prompt = f"# {task}\n" + compact(wanted, glossary=glossary, characters=characters, context=context)
         digest = hashlib.sha256(f"{model}\n{instruction(target, style)}\n{prompt}".encode()).hexdigest()
         stored = cache / f"{digest}.json"
         if stored.is_file():
             answer = json.loads(stored.read_text(encoding="utf-8"))
         else:
             ids = {line["id"] for line in wanted}
-            answer = [item for item in generate(model, instruction(target, style), prompt, _SCHEMA)
-                      if item.get("id") in ids and str(item.get("text", "")).strip()]
+            answer = [item for item in parse_pipes(generate(model, instruction(target, style), prompt))
+                      if item["id"] in ids]
             if {item["id"] for item in answer} == ids:
                 cache.mkdir(parents=True, exist_ok=True)
                 stored.write_text(json.dumps(answer, ensure_ascii=False), encoding="utf-8")
         if emotions is not None:
             emotions.update({item["id"]: item["emotion"] for item in answer if item.get("emotion") in EMOTIONS})
-        return {item["id"]: item["text"].strip() for item in answer}
+        return {item["id"]: item["text"] for item in answer}
 
     done = ask(lines, "Translate every line.")
     missing = [line for line in lines if line["id"] not in done]

@@ -1,0 +1,181 @@
+"""Gemini translation of a whole film: one compact request (several for a very long film, a few at a time),
+backoff, and a per-job cache.
+
+Only text leaves the computer. Every finished batch is written to <job>/translation_cache/ straight away, so a
+pause, a crash or a switch to the Gemini web app never loses or repeats translated lines.
+"""
+from __future__ import annotations
+
+import json
+import queue
+import random
+import re
+import threading
+from concurrent.futures import FIRST_COMPLETED, ThreadPoolExecutor, wait
+from pathlib import Path
+
+from shadow import gemini
+from shadow.evaluation import translation_checks as checks
+from shadow.text import khmer
+
+BATCH_LINES, MIN_BATCH, MAX_BATCH = 600, 20, 800  # one request for most films
+WORKERS, MAX_WORKERS = 2, 4
+CONTEXT_LINES = 3
+STAGGER_SECONDS = 0.5
+BACKOFF_SECONDS = (2.0, 4.0, 8.0, 16.0)  # per model, then the next model in the chain
+MAX_QUOTA_WAIT = 180.0
+CACHE_DIR = "translation_cache"
+
+
+class Stopped(Exception):
+    """The job is stopping; a waiting worker gives up quietly."""
+
+
+def settings(params: dict) -> tuple[int, int]:
+    batch = int(params.get("translate_batch") or BATCH_LINES)
+    workers = int(params.get("translate_workers") or WORKERS)
+    return max(MIN_BATCH, min(batch, MAX_BATCH)), max(1, min(workers, MAX_WORKERS))
+
+
+def batches(segments: list[dict], size: int) -> list[list[int]]:
+    """Fixed chunks of segment positions, so batch 6 of 13 means the same lines before and after a resume."""
+    positions = [i for i, segment in enumerate(segments) if not segment.get("km_manual")]
+    return [positions[i:i + size] for i in range(0, len(positions), size)]
+
+
+def context(segments: list[dict], first: int, name) -> list[dict]:
+    """The lines just before a batch, for names, pronouns and tone. Never translated again."""
+    return [{"speaker": name(s), "zh": s["zh"], "km": s.get("km", ""), "do_not_retranslate": True}
+            for s in segments[max(0, first - CONTEXT_LINES):first]]
+
+
+# --- cache --------------------------------------------------------------------------------------------
+
+def _read(path: Path) -> dict:
+    try:
+        return json.loads(path.read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return {}
+
+
+def save_batch(folder: Path, number: int, fingerprint: str, lines: list[dict]) -> None:
+    path = folder / CACHE_DIR / f"batch_{number:03d}.json"
+    path.parent.mkdir(parents=True, exist_ok=True)
+    stored = _read(path)
+    kept = {line["id"]: line for line in stored.get("lines", [])} if stored.get("fingerprint") == fingerprint else {}
+    for line in lines:
+        kept[line["id"]] = {key: line.get(key) for key in ("id", "zh", "km", "emotion", "translated_by", "provider")}
+    temporary = path.with_suffix(".tmp")
+    temporary.write_text(json.dumps({"fingerprint": fingerprint, "lines": list(kept.values())}, ensure_ascii=False,
+                                    indent=1), encoding="utf-8")
+    temporary.replace(path)
+
+
+def apply(segment: dict, item: dict, slot: float) -> None:
+    """Put one translation on its line."""
+    segment["km"] = khmer.normalize(item["km"])
+    segment["translation_flags"] = checks.check(segment["zh"], segment["km"], slot)
+    segment["translated_by"], segment["provider"] = item["translated_by"], item["provider"]
+    if item.get("emotion") in gemini.EMOTIONS and not segment.get("emotion_manual"):
+        segment["emotion"] = item["emotion"]
+    segment.pop("audio", None)
+
+
+def restore(folder: Path, segments: list[dict], fingerprint: str, slot) -> int:
+    """Fill untranslated lines from cached batches of the same settings and the same Mandarin."""
+    cached = {}
+    for path in sorted((folder / CACHE_DIR).glob("batch_*.json")):
+        stored = _read(path)
+        if stored.get("fingerprint") == fingerprint:
+            cached.update({line["id"]: line for line in stored.get("lines", [])})
+    restored = 0
+    for index, segment in enumerate(segments):
+        item = cached.get(segment["id"])
+        if not segment.get("km") and item and item.get("km") and item.get("zh") == segment["zh"]:
+            apply(segment, item, slot(index))
+            restored += 1
+    return restored
+
+
+# --- retry and run ------------------------------------------------------------------------------------
+
+def pause(stop: threading.Event, seconds: float) -> None:
+    if stop.wait(seconds):
+        raise Stopped
+
+
+def with_retry(request, models: list[str], *, stop: threading.Event, report, start: int = 0):
+    """`request(model)` with exponential backoff and jitter, then the next model. Returns (answer, position).
+
+    A rejected key or a refused request is raised at once: trying again cannot help."""
+    last = None
+    for position in range(min(start, len(models) - 1), len(models)):
+        model = models[position]
+        for attempt in range(len(BACKOFF_SECONDS) + 1):
+            if stop.is_set():
+                raise Stopped
+            try:
+                return request(model), position
+            except gemini.GeminiError as error:
+                last = error
+                status = getattr(error, "status", None)
+                if status == 404 or "HTTP 404" in str(error):
+                    break
+                if status in (401, 403) or re.search(r"HTTP 4(?!29)\d\d", str(error)):
+                    raise
+                asked = (getattr(error, "retry_after", None) or 0) if status == 429 else 0
+                if getattr(error, "quota", "") == "RPD" or asked > MAX_QUOTA_WAIT or attempt == len(BACKOFF_SECONDS):
+                    break
+                delay = BACKOFF_SECONDS[attempt]
+                delay = max(delay + random.uniform(0, delay / 2), asked + 0.5 if asked else 0)
+                report(f"{model}: {error}. Retry {attempt + 1}/{len(BACKOFF_SECONDS)} in {delay:.0f} s")
+                pause(stop, delay)
+        if position + 1 < len(models):
+            report(f"{model}: {last}. Trying {models[position + 1]}")
+    raise last
+
+
+def run(segments: list[dict], todo: list[tuple[int, list[dict], list[dict]]], *, workers: int, options: dict,
+        check, report, done) -> Exception | None:
+    """Translate `todo` = [(batch number, lines, context)], `workers` at a time.
+
+    `done(number, {id: khmer}, {id: emotion}, model)` and `report(message)` are called on this thread. After a
+    batch fails for good no new one starts; those in flight are still collected. Returns that first failure."""
+    stop, messages, shared = threading.Event(), queue.Queue(), {"model": 0, "models": []}
+    lock = threading.Lock()
+
+    def work(lines, before):
+        with lock:  # one model list for all workers
+            if not shared["models"]:
+                shared["models"] = with_retry(lambda _: gemini.ranked_models(gemini.models()), [""], stop=stop,
+                                              report=messages.put)[0]
+        emotions: dict[int, str] = {}
+        translated, position = with_retry(
+            lambda model: gemini.translate(lines, model=model, context=before, emotions=emotions, **options),
+            shared["models"], stop=stop, report=messages.put, start=shared["model"])
+        shared["model"] = position  # later batches start with the model that answered
+        return translated, emotions, shared["models"][position]
+
+    waiting, running, failure = list(todo), {}, None
+    executor = ThreadPoolExecutor(max_workers=workers)
+    try:
+        while running or (waiting and failure is None):
+            check()
+            if waiting and failure is None and len(running) < workers:
+                number, lines, before = waiting.pop(0)
+                running[executor.submit(work, lines, before)] = number
+            finished, _ = wait(running, timeout=STAGGER_SECONDS, return_when=FIRST_COMPLETED)
+            while not messages.empty():
+                report(messages.get())
+            for future in finished:
+                number = running.pop(future)
+                try:
+                    done(number, *future.result())
+                except gemini.GeminiError as error:
+                    failure = failure or error
+    finally:
+        stop.set()
+        executor.shutdown(wait=False, cancel_futures=True)
+    while not messages.empty():
+        report(messages.get())
+    return failure

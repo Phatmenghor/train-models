@@ -27,3 +27,6 @@ reports/recovery/*
 !reports/recovery/gpu.md
 !reports/recovery/pipeline.md
 !reports/recovery/dashboard.md
+
+# Downloaded test films: never committed
+test_media/

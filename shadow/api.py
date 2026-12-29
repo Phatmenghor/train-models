@@ -115,7 +115,14 @@ def get_logs(job_id: str, level: str | None = None, search: str | None = None, l
 
 @app.post("/jobs/{job_id}/{action}")
 def job_action(job_id: str, action: str, params: dict | None = None):
-    actions = {"cancel": jobs.cancel, "pause": jobs.pause, "resume": jobs.resume,
+    def resume(identifier):
+        # A resume may switch how the rest is translated; nothing else about a job changes.
+        wanted = {k: v for k, v in (params or {}).items() if k.startswith("translate_")}
+        if wanted:
+            jobs.set_params(identifier, wanted)
+        return jobs.resume(identifier)
+
+    actions = {"cancel": jobs.cancel, "pause": jobs.pause, "resume": resume,
                "retry": lambda i: jobs.retry(i, params)}
     if action not in actions:
         raise KeyError(f"Unknown action {action}")

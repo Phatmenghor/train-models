@@ -15,6 +15,9 @@ class HubConfig:
     inference_timesteps: int = 8
     mode: str = "full"  # full | dub | subtitle
     output_folder: str = ""
+    translator_mode: str = "api"  # api | web
+    batch_size: int = 600
+    workers: int = 2
     theme: str = "dark"
 
     @classmethod
@@ -30,9 +33,14 @@ class HubConfig:
         for name, value in asdict(self).items():
             settings.setValue(f"hub/{name}", value)
 
+    def translate_params(self) -> dict:
+        return {"translate_mode": self.translator_mode, "translate_batch": self.batch_size,
+                "translate_workers": self.workers}
+
     def job_params(self, source: str, uploaded_clip: str = "") -> dict:
         params = {"input": source, "mode": self.mode, "models": {"voice": "tts-voxcpm2"},
-                  "cfg_value": self.cfg_value, "inference_timesteps": self.inference_timesteps}
+                  "cfg_value": self.cfg_value, "inference_timesteps": self.inference_timesteps,
+                  **self.translate_params()}
         if self.style:
             params["voice_style"] = self.style
         if self.voice_mode == "clone" and uploaded_clip:

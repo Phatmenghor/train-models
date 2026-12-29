@@ -19,7 +19,7 @@ from pathlib import Path
 import numpy as np
 import soundfile as sf
 
-from shadow import captions, config, gemini, jobs, media, registry, subtitles
+from shadow import captions, config, gemini, jobs, media, registry, subtitles, translation
 from shadow.components import adapter_name, create
 from shadow.components.base import rss_mb
 from shadow.evaluation import translation_checks as checks
@@ -215,6 +215,12 @@ def _extract_version(run: Run) -> list[str]:
     return ["preserve-audio-pts-v2"]
 
 
+def fingerprint_of_translation(params: dict) -> str:
+    """`fingerprint(run, "translate")` from a job's parameters alone, for edits made outside a running job."""
+    settings = ["gemini-v2", params.get("glossary"), params.get("characters")]
+    return hashlib.sha256(json.dumps(settings, sort_keys=True, default=str).encode()).hexdigest()[:16]
+
+
 def fingerprint(run: "Run", stage: str) -> str:
     """Digest of everything that changes a stage's result, besides the outputs of earlier stages."""
     params, profile = run.params, run.profile
@@ -228,7 +234,6 @@ def fingerprint(run: "Run", stage: str) -> str:
                                params.get("use_embedded_subtitles", True), params.get("language"), "word-timestamps-v6"],
         "speakers": lambda: [run.models["speaker"], _model_revision(run.models["speaker"]),
                              params.get("num_speakers"), "pitch-gender-v1"],
-        "translate": lambda: ["gemini-v2", params.get("glossary"), params.get("characters")],
         "synthesize": lambda: [{run.models["voice"]: _model_revision(run.models["voice"])}, params.get("pronunciations"),
                                *[params[k] for k in ("voice_description", "voice_style", "voice_clip",
                                                      "voice_clip_text", "cfg_value", "inference_timesteps")
@@ -237,6 +242,8 @@ def fingerprint(run: "Run", stage: str) -> str:
         "validate": lambda: ["drift-v2"],
         "render": lambda: [params.get("container", "mp4"), _caption(params), "captions-v1"],
     }
+    if stage == "translate":
+        return fingerprint_of_translation(params)
     settings = inputs.get(stage, lambda: [])()
     if stage == "synthesize" and (edits := _voxcpm_edits(run)):
         settings.append(edits)
@@ -474,67 +481,71 @@ def _dialogue_slot(segments: list[dict], index: int) -> float:
     return max(0.01, segment["end"] - segment["start"], next_start - segment["start"] - 0.05)
 
 
-# A rate limit this short is waited out; a longer one stops the job with its finished lines kept.
-GEMINI_MAX_WAITS = 1  # one rate-limit wait, then the job pauses rather than asking again and again
-GEMINI_MAX_WAIT = 180.0
-GEMINI_MAX_SWITCHES = 4  # other models to try when one is busy or out of its daily quota
-
-
-def _translate_with_gemini(run: Run, segments: list[dict], pending: list[dict], positions: dict) -> None:
-    """Translate batch by batch, saving each; there is no other translator to fall back to."""
+def _translate_with_gemini(run: Run, segments: list[dict], positions: dict, wanted: set) -> None:
+    """Translate the lines still missing, batch by batch; there is no other translator to fall back to."""
+    size, workers = translation.settings(run.params)
+    groups = translation.batches(segments, size)
+    profiles = read_json(run.path("speakers.json"), {})
+    name = lambda s: profiles.get(s.get("speaker", "S1"), {}).get("name") or s.get("speaker", "S1")
+    open_line = lambda s: not s.get("km_manual") and (not s.get("km") or s["id"] in wanted)
+    todo = []
+    for number, group in enumerate(groups, 1):
+        lines = [{"id": segments[i]["id"], "zh": segments[i]["zh"], "speaker": name(segments[i]),
+                  "gender": profiles.get(segments[i].get("speaker", "S1"), {}).get("gender") or "unknown",
+                  "seconds": round(_dialogue_slot(segments, i), 1)} for i in group if open_line(segments[i])]
+        if lines:
+            todo.append((number, lines, translation.context(segments, group[0], name)))
+    if not todo:
+        return
+    untranslated = lambda: sum(open_line(s) and not s.get("km") for s in segments)
+    if run.params.get("translate_mode") == "web":
+        raise jobs.JobBlocked(f"Waiting for Gemini Web: {untranslated()} lines to translate. Open the Gemini "
+                           "Translate node, copy each batch, import the replies, then press RESUME.")
     if not gemini.configured():
         raise jobs.JobBlocked("No Gemini account is set up. Add your API key in Tools → Gemini, then resume this job. "
                            "The separated audio and the transcript are kept.")
-    profiles = read_json(run.path("speakers.json"), {})
-    name = lambda s: profiles.get(s.get("speaker", "S1"), {}).get("name") or s.get("speaker", "S1")
-    left, candidates, emotions, waits, switched = [], [], {}, 0, 0
-    for offset in range(0, len(pending), gemini.BATCH_LINES):
-        batch = pending[offset:offset + gemini.BATCH_LINES]
-        first = positions[batch[0]["id"]]
-        lines = [{"id": s["id"], "zh": s["zh"], "speaker": name(s),
-                  "gender": profiles.get(s.get("speaker", "S1"), {}).get("gender") or "unknown",
-                  "seconds": round(_dialogue_slot(segments, positions[s["id"]]), 1)} for s in batch]
-        earlier = [{"speaker": name(s), "zh": s["zh"], "km": s.get("km", "")}
-                   for s in segments[max(0, first - 6):first]]
-        while True:
-            run.context.check()
-            try:
-                candidates = candidates or gemini.ranked_models(gemini.models())
-                done = gemini.translate(lines, model=candidates[0], style=run.params.get("style") or "cinematic",
-                                        glossary=run.params.get("glossary"),
-                                        characters=run.params.get("characters"), context=earlier, emotions=emotions)
-                waits = 0
-                break
-            except gemini.GeminiError as error:
-                # retry_after > 0 is a rate limit; 0 means the model is busy or did not answer in time.
-                retry_after = getattr(error, "retry_after", None)
-                if retry_after and retry_after <= GEMINI_MAX_WAIT and waits < GEMINI_MAX_WAITS:
-                    waits += 1
-                    run.context.log(f"{error}; waiting {retry_after:.0f} s", "warning")
-                    until = time.monotonic() + retry_after + 1
-                    while time.monotonic() < until:
-                        run.context.check()
-                        time.sleep(1)
-                    continue
-                if (retry_after == 0 or (retry_after or 0) > GEMINI_MAX_WAIT or "HTTP 404" in str(error)) and len(candidates) > 1 and switched < GEMINI_MAX_SWITCHES:
-                    switched += 1
-                    run.context.log(f"{candidates[0]}: {error}. Trying {candidates[1]}.", "warning")
-                    candidates = candidates[1:]
-                    continue
-                raise jobs.JobBlocked(f"{error}. Finished lines are kept; resume the job to continue.") from None
-        for segment in batch:
-            if segment["id"] not in done:
-                left.append(segment)
-                continue
-            segment["km"] = khmer.normalize(done[segment["id"]])
-            segment["translation_flags"] = checks.check(segment["zh"], segment["km"],
-                                                        _dialogue_slot(segments, positions[segment["id"]]))
-            segment["translated_by"], segment["provider"] = candidates[0], "gemini"
-            if segment["id"] in emotions and not segment.get("emotion_manual"):
-                segment["emotion"] = emotions[segment["id"]]
-            segment.pop("audio", None)
+    finished = len(groups) - len(todo)
+    order = MODE_STAGES[run.mode]
+    digest = fingerprint(run, "translate")
+
+    def status(note: str = "") -> None:
+        fraction = finished / len(groups)
+        run.context.progress((order.index("translate") + fraction) / len(order), "translate",
+                             f"batch {finished}/{len(groups)} · {workers}x" + (f" · {note}" if note else ""))
+
+    def report(message: str) -> None:
+        run.context.log(message, "warning")
+        status(message)
+
+    left = []
+
+    def done(number: int, translated: dict, emotions: dict, model: str) -> None:
+        nonlocal finished
+        lines = []
+        for identifier in (segments[i]["id"] for i in groups[number - 1]):
+            index = positions[identifier]
+            if identifier in translated:
+                translation.apply(segments[index], {"km": translated[identifier], "emotion": emotions.get(identifier),
+                                                    "translated_by": model, "provider": "gemini"},
+                                  _dialogue_slot(segments, index))
+                wanted.discard(identifier)
+                lines.append(segments[index])
+            elif open_line(segments[index]):
+                left.append(identifier)
+        translation.save_batch(run.directory, number, digest, lines)
         run.save_segments(segments)
-        _tick(run, "translate", (offset + len(batch)) / len(pending))
+        finished += 1
+        run.context.log(f"Translation batch {number}/{len(groups)}: {len(lines)} lines by {model}")
+        status()
+
+    status()
+    options = {"style": run.params.get("style") or "cinematic", "glossary": run.params.get("glossary"),
+               "characters": run.params.get("characters")}
+    failure = translation.run(segments, todo, workers=workers, options=options, check=run.context.check,
+                              report=report, done=done)
+    if failure:
+        raise jobs.JobBlocked(f"{failure}. {finished}/{len(groups)} batches are saved; resume the job, or finish the "
+                           f"{untranslated()} remaining lines with Gemini Web.") from None
     if left:
         raise jobs.JobBlocked(f"Gemini left {len(left)} lines untranslated; resume the job to continue.")
 
@@ -552,15 +563,15 @@ def _providers(segments: list[dict]) -> dict[str, int]:
 def translate(run: Run) -> dict:
     segments = run.segments()
     wanted = set(run.params.get("segment_ids") or [])
-    pending = [s for s in segments
-               if not s.get("km_manual") and (not s.get("km") or s["id"] in wanted)]
+    positions = {segment["id"]: index for index, segment in enumerate(segments)}
     scene_times = read_json(run.path("scenes.json"), [0.0])
     for segment in segments:
         segment["scene"] = sum(t <= segment["start"] + 0.2 for t in scene_times)
-    total = len(pending)
-    if pending:
-        positions = {segment["id"]: index for index, segment in enumerate(segments)}
-        _translate_with_gemini(run, segments, pending, positions)
+    translation.restore(run.directory, segments, fingerprint(run, "translate"),
+                        lambda index: _dialogue_slot(segments, index))
+    total = sum(not s.get("km_manual") and (not s.get("km") or s["id"] in wanted) for s in segments)
+    run.save_segments(segments)
+    _translate_with_gemini(run, segments, positions, wanted)
     for index in checks.duplicate_neighbours([(s["zh"], s.get("km", "")) for s in segments]):
         segments[index]["translation_flags"] = sorted({*segments[index].get("translation_flags", []), "duplicate"})
     run.save_segments(segments)
@@ -1072,6 +1083,8 @@ def movie(context: jobs.JobContext, params: dict) -> dict:
                     segment.pop("audio", None)
         if segments:
             run.save_segments(segments)
+        if redo in order[:order.index("translate") + 1] if "translate" in order else False:
+            shutil.rmtree(run.path(translation.CACHE_DIR), ignore_errors=True)  # asked to translate again
         write_json(run.path("state.json"), run.state)
         # A redo request applies once; a later plain retry or crash recovery must not repeat it.
         jobs.forget_params(context.job_id, jobs.ONE_SHOT)

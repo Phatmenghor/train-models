@@ -748,6 +748,8 @@ def main(skip_startup: bool = False, argv: list[str] | None = None) -> int:
     args = list(sys.argv if argv is None else argv)
     if "--no-bootstrap" in args:
         skip_startup = True
+    # --watch only reads jobs and their logs: for following a render another process is running.
+    watch = "--watch" in args
 
     application = QApplication.instance() or QApplication(args)
     application.setApplicationName("Shadow AI Studio")
@@ -790,7 +792,9 @@ def main(skip_startup: bool = False, argv: list[str] | None = None) -> int:
 
         api = Api(configured_api_url(), project_setting("SHADOW_API_TOKEN"))
     window = MainWindow(api=api, refresh_ms=5000)
-    if all_in_one:
+    if watch:
+        window.hub.watch_only()
+    elif all_in_one:
         from desktop.runner import JobRunner
 
         window.runner = JobRunner(window)

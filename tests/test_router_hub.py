@@ -202,3 +202,10 @@ def test_voice_settings_are_saved_and_sent_with_the_job(window):
     assert (params["cfg_value"], params["inference_timesteps"]) == (2.5, 12)
     assert "translator" not in params and "dual_voice" not in params
     assert not hasattr(hub, "translator") and not hasattr(hub, "voice_engine")
+
+
+def test_watch_mode_cannot_start_or_stop_work_and_shows_the_log(window):
+    hub = window.hub
+    hub.watch_only()
+    assert not any(hub.findChild(QAbstractButton, name).isEnabled() for name in ("hub_start", "hub_batch", "hub_stop"))
+    assert hub.terminal_open

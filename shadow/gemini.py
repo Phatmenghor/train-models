@@ -486,7 +486,11 @@ def ask_any(instruction: str, prompt: str, model: str | None = None, tries: int 
             names.insert(0, names.pop(names.index(answering)))
     current = getattr(_waiting, "pass_", None)
     failed, last = 0, None
-    for name in names:
+    for position, name in enumerate(names):
+        # the last try goes to a high-quota model, which usually answers when the big ones are silent
+        if tries > 1 and failed == tries - 1 and model_class(name) != "lite" \
+                and any(model_class(later) == "lite" for later in names[position + 1:]):
+            continue
         if reason := unavailable_reason(name):
             if current:
                 current[1](f"Gemini {current[0]}: {name} skipped, {reason}", "info")

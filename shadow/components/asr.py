@@ -77,7 +77,8 @@ def mlx_runtime(model_id: str) -> tuple[str, Path] | None:
     python = Path(os.environ.get("SHADOW_MLX_WHISPER_PYTHON")
                   or config.ROOT / "data" / "experiments" / "asr" / "venv-mlx-whisper" / "bin" / "python")
     model = config.MODELS / f"{model_id}-mlx"
-    return (str(python), model) if python.is_file() and (model / "weights.npz").is_file() else None
+    weights = any((model / name).is_file() for name in ("weights.safetensors", "weights.npz"))
+    return (str(python), model) if python.is_file() and weights else None
 
 
 class MlxWhisper:

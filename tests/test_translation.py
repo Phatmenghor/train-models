@@ -388,3 +388,21 @@ def test_a_line_with_chinese_or_thai_letters_is_asked_again(monkeypatch, tmp_pat
 def test_a_repeated_answer_after_the_emotion_fields_is_dropped():
     merged = gemini.merge_compact_translation("1|សួស្តី|neutral|0|សួស្តី", [1])
     assert merged["matched"][1] == "សួស្តី"
+
+
+def test_the_last_try_of_a_short_pass_goes_to_a_high_quota_model(monkeypatch):
+    names = ["gemini-4-helium", "gemini-3.8-flash", "gemini-3.6-flash", "gemini-3.5-flash-lite"]
+    monkeypatch.setattr(gemini, "models", lambda: names)
+    monkeypatch.setattr(gemini, "ranked_models", lambda offered: names)
+    monkeypatch.setattr(gemini, "unavailable_reason", lambda name: None)
+    asked = []
+
+    def generate(name, *args):
+        asked.append(name)
+        if name.endswith("lite"):
+            return "ok"
+        raise gemini.Unavailable("no answer from Gemini")
+
+    monkeypatch.setattr(gemini, "generate", generate)
+    assert gemini.ask_any("rules", "prompt", tries=3) == "ok"
+    assert asked == ["gemini-4-helium", "gemini-3.8-flash", "gemini-3.5-flash-lite"]

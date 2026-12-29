@@ -22,7 +22,7 @@ BATCH_LINES, MIN_BATCH, MAX_BATCH = 600, 20, 800  # one request for most films
 WORKERS, MAX_WORKERS = 2, 4
 CONTEXT_LINES = 3
 STAGGER_SECONDS = 0.5
-BACKOFF_SECONDS = (2.0, 4.0, 8.0, 16.0)  # per model, then the next model in the chain
+BACKOFF_SECONDS = (5.0, 12.0, 25.0)  # per model, then the next model in the chain
 MAX_QUOTA_WAIT = 180.0
 CACHE_DIR = "translation_cache"
 
@@ -139,22 +139,49 @@ def run(segments: list[dict], todo: list[tuple[int, list[dict], list[dict]]], *,
         check, report, done) -> Exception | None:
     """Translate `todo` = [(batch number, lines, context)], `workers` at a time.
 
+    A request that keeps failing, or comes back short, is split into two halves once.
     `done(number, {id: khmer}, {id: emotion}, model)` and `report(message)` are called on this thread. After a
     batch fails for good no new one starts; those in flight are still collected. Returns that first failure."""
     stop, messages, shared = threading.Event(), queue.Queue(), {"model": 0, "models": []}
     lock = threading.Lock()
+
+    def ask(lines, before, emotions) -> tuple[dict, str]:
+        translated, position = with_retry(
+            lambda model: gemini.translate(lines, model=model, context=before, emotions=emotions, **options),
+            shared["models"], stop=stop, report=messages.put, start=shared["model"])
+        shared["model"] = position  # later requests start with the model that answered
+        return translated, shared["models"][position]
 
     def work(lines, before):
         with lock:  # one model list for all workers
             if not shared["models"]:
                 shared["models"] = with_retry(lambda _: gemini.ranked_models(gemini.models()), [""], stop=stop,
                                               report=messages.put)[0]
-        emotions: dict[int, str] = {}
-        translated, position = with_retry(
-            lambda model: gemini.translate(lines, model=model, context=before, emotions=emotions, **options),
-            shared["models"], stop=stop, report=messages.put, start=shared["model"])
-        shared["model"] = position  # later batches start with the model that answered
-        return translated, emotions, shared["models"][position]
+        emotions, translated, model, error = {}, {}, "", None
+        try:
+            translated, model = ask(lines, before, emotions)
+        except gemini.GeminiError as caught:
+            if len(lines) < 2 * MIN_BATCH or getattr(caught, "status", None) in (401, 403):
+                raise
+            error = caught
+        rest = [line for line in lines if line["id"] not in translated]
+        if rest and len(lines) >= 2 * MIN_BATCH:
+            messages.put(f"{len(rest)} of {len(lines)} lines missing; asking again in two halves")
+            middle, error = (len(rest) + 1) // 2, None
+            for half in (rest[:middle], rest[middle:]):
+                if not half:
+                    continue
+                earlier = [{"speaker": line["speaker"], "zh": line["zh"], "km": translated.get(line["id"], "")}
+                           for line in lines if line["id"] < half[0]["id"]][-CONTEXT_LINES:]
+                try:
+                    more, model = ask(half, earlier or before, emotions)
+                    translated.update(more)
+                except gemini.GeminiError as caught:
+                    error = caught
+                    break
+        if error and not translated:
+            raise error
+        return translated, emotions, model, error
 
     waiting, running, failure = list(todo), {}, None
     executor = ThreadPoolExecutor(max_workers=workers)
@@ -170,9 +197,12 @@ def run(segments: list[dict], todo: list[tuple[int, list[dict], list[dict]]], *,
             for future in finished:
                 number = running.pop(future)
                 try:
-                    done(number, *future.result())
-                except gemini.GeminiError as error:
-                    failure = failure or error
+                    translated, emotions, model, error = future.result()
+                except gemini.GeminiError as caught:
+                    failure = failure or caught
+                    continue
+                done(number, translated, emotions, model)
+                failure = failure or error
     finally:
         stop.set()
         executor.shutdown(wait=False, cancel_futures=True)

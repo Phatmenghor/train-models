@@ -281,8 +281,7 @@ def instruction(target: str, style: str) -> str:
 
 FORMAT = ("Lines arrive as `id|speaker|chinese`. A speaker starting with M is a man, F a woman; the number tells "
           "characters apart. Lines starting with # are earlier context: use them for names and pronouns, never "
-          "return them.\nReply with nothing but one line per id, `id|khmer|emotion`, where emotion is one of: "
-          + ", ".join(EMOTIONS) + ".")
+          "return them.\nReply with nothing but one line per id, `id|khmer`, and no other text.")
 
 
 def _field(text: str) -> str:
@@ -309,20 +308,33 @@ def compact(lines: list[dict], *, glossary: dict | None = None, characters: str 
     return "\n".join(head + [f"{line['id']}|{speaker_code(line)}|{_field(line['zh'])}" for line in lines])
 
 
-_REPLY = re.compile(r"^[\s>*`-]*(\d+)\s*\|(.+)$")
+def merge_compact_translation(reply: str, expected) -> dict:
+    """Match the `id|khmer` lines of a reply to the ids that were asked for.
 
-
-def parse_pipes(reply: str) -> list[dict]:
-    """{id, text, emotion} for every `id|khmer|emotion` line; other lines (fences, remarks) are ignored."""
-    items = []
+    Code fences, blank lines and remarks are ignored; only the first `|` separates the id. Returns the matched
+    texts and what did not match: missing, duplicate (the first one wins) and unknown ids."""
+    wanted = list(expected)
+    matched, emotions, duplicate, unknown = {}, {}, [], []
     for line in reply.splitlines():
-        if not (found := _REPLY.match(line)):
+        head, separator, text = line.strip().strip("`").partition("|")
+        head = head.strip(" \t>*-|")
+        if not separator or not head.isdigit():
             continue
-        parts = [part.strip() for part in found[2].strip().strip("`|").split("|")]
-        emotion = parts.pop().lower() if len(parts) > 1 and parts[-1].lower() in EMOTIONS else None
-        if text := " ".join(part for part in parts if part):
-            items.append({"id": int(found[1]), "text": text, "emotion": emotion})
-    return items
+        identifier, text = int(head), text.strip().strip("|`").strip()
+        # A stray `|angry` must never reach the voice as words.
+        rest, separator, last = text.rpartition("|")
+        emotion = last.strip().lower() if separator and last.strip().lower() in EMOTIONS else None
+        text = " ".join((rest if emotion else text).replace("|", " ").split())
+        if identifier not in wanted:
+            unknown.append(identifier)
+        elif identifier in matched:
+            duplicate.append(identifier)
+        elif text:
+            matched[identifier] = text
+            if emotion:
+                emotions[identifier] = emotion
+    return {"matched": matched, "emotions": emotions, "expected": len(wanted),
+            "missing": [i for i in wanted if i not in matched], "duplicate": duplicate, "unknown": unknown}
 
 
 def translate(lines: list[dict], *, target: str = "km", style: str = "cinematic",
@@ -344,10 +356,11 @@ def translate(lines: list[dict], *, target: str = "km", style: str = "cinematic"
         if stored.is_file():
             answer = json.loads(stored.read_text(encoding="utf-8"))
         else:
-            ids = {line["id"] for line in wanted}
-            answer = [item for item in parse_pipes(generate(model, instruction(target, style), prompt))
-                      if item["id"] in ids]
-            if {item["id"] for item in answer} == ids:
+            ids = [line["id"] for line in wanted]
+            merged = merge_compact_translation(generate(model, instruction(target, style), prompt), ids)
+            answer = [{"id": i, "text": text, "emotion": merged["emotions"].get(i)}
+                      for i, text in merged["matched"].items()]
+            if not merged["missing"]:
                 cache.mkdir(parents=True, exist_ok=True)
                 stored.write_text(json.dumps(answer, ensure_ascii=False), encoding="utf-8")
         if emotions is not None:

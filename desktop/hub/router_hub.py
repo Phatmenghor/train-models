@@ -212,7 +212,9 @@ class RouterHub(QWidget):
         for widget in (brand, self.device, self.status):
             layout.addWidget(widget)
         layout.addStretch(1)
-        layout.addWidget(self._button("hub_language", "EN / ខ្មែរ", self.app.toggle_language))
+        language = self._button("hub_language", "EN / ខ្មែរ", self.app.toggle_language)
+        language.setMinimumWidth(language.sizeHint().width() + 18)  # Khmer glyphs are wider than their advance
+        layout.addWidget(language)
         layout.addWidget(self._button("hub_theme", self.text["theme"], self.toggle_theme))
         layout.addWidget(self._button("hub_settings", self.text["settings"], lambda: self.app.open_tool("settings")))
         return bar
@@ -413,13 +415,13 @@ class RouterHub(QWidget):
         self.web_box = QWidget()
         web = QVBoxLayout(self.web_box)
         web.setContentsMargins(0, 0, 0, 0)
-        self.copy_button = self._button("web_copy", "Copy Batch for Gemini Web", self.copy_batch)
+        self.copy_button = self._button("web_copy", "Copy Compact Prompt", self.copy_batch)
         self.export_button = self._button("web_export", "Export All (.txt)", self.export_batches)
         self.paste = QPlainTextEdit()
         self.paste.setObjectName("web_paste")
-        self.paste.setPlaceholderText("Paste Gemini Web Reply")
+        self.paste.setPlaceholderText("Gemini Web reply: id|khmer lines")
         self.paste.setFixedHeight(90)
-        self.import_button = self._button("web_import", "Import && Validate", self.import_reply)
+        self.import_button = self._button("web_import", "Paste Reply && Merge", self.import_reply)
         self.web_result = QLabel("")
         self.web_result.setObjectName("web_result")
         self.web_result.setWordWrap(True)
@@ -578,7 +580,7 @@ class RouterHub(QWidget):
         def imported(report):
             notes = [f"Imported {report['imported']} lines; {report['untranslated']} left."]
             for label, ids in (("Missing", report["missing"]), ("Rejected", list(report["rejected"])),
-                               ("Unknown IDs", report["unknown"])):
+                               ("Unknown IDs", report["unknown"]), ("Repeated IDs", report["duplicate"])):
                 if ids:
                     notes.append(f"{label}: {', '.join(map(str, ids[:12]))}{'…' if len(ids) > 12 else ''}")
             self.web_result.setText("\n".join(notes))

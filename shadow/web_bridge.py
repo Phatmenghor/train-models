@@ -45,12 +45,12 @@ def export(folder: Path, params: dict) -> list[str]:
     return prompts
 
 
-def parse_reply(reply: str) -> list[dict]:
-    """Every translation in the pasted text: `id|khmer|emotion` lines, or JSON {id, text} objects if Gemini
-    answered that way; code fences and several replies at once are fine."""
-    if found := gemini.parse_pipes(reply):
-        return found
-    decoder, items, position = json.JSONDecoder(), [], 0
+def parse_reply(reply: str, expected) -> dict:
+    """`id|khmer` lines, or JSON {id, text} objects if Gemini answered that way."""
+    merged = gemini.merge_compact_translation(reply, expected)
+    if merged["matched"] or merged["unknown"]:
+        return merged
+    decoder, objects, position = json.JSONDecoder(), [], 0
     while found := re.compile(r"[\[{]").search(reply, position):
         try:
             value, position = decoder.raw_decode(reply, found.start())
@@ -59,38 +59,34 @@ def parse_reply(reply: str) -> list[dict]:
             continue
         if isinstance(value, dict):
             value = value.get("lines") or value.get("translations") or [value]
-        items += [item for item in value if isinstance(item, dict) and "id" in item and "text" in item]
-    return items
+        objects += [item for item in value if isinstance(item, dict) and "id" in item and "text" in item]
+    return gemini.merge_compact_translation(
+        "\n".join(f"{o['id']}|{' '.join(str(o['text']).split())}" for o in objects), expected)
 
 
 def import_reply(folder: Path, params: dict, reply: str) -> dict:
     segments = _segments(folder)
-    items = parse_reply(reply)
-    if not items:
-        raise ValueError("No translations found. Paste the reply with its id|khmer|emotion lines")
     size, _ = translation.settings(params)
     groups = translation.batches(segments, size)
     place = {segments[i]["id"]: (number, i) for number, group in enumerate(groups, 1) for i in group}
     fingerprint = fingerprint_of_translation(params)
-    accepted, rejected, unknown, touched = {}, {}, [], set()
-    for item in items:
-        try:
-            number, index = place[int(item["id"])]
-        except (KeyError, TypeError, ValueError):
-            unknown.append(item["id"])
-            continue
+    merged = parse_reply(reply, place)
+    if not merged["matched"] and not merged["unknown"]:
+        raise ValueError("No translations found. Paste the reply with its id|khmer lines")
+    accepted, rejected, touched = {}, {}, set()
+    for identifier, text in merged["matched"].items():
+        number, index = place[identifier]
         touched.add(number)
-        segment, text = segments[index], str(item["text"]).strip()
+        segment = segments[index]
         if segment.get("km"):
             continue  # already translated: a pasted reply never overwrites
         if not _KHMER.search(text) or _HAN.search(text):
-            rejected[segment["id"]] = "not Khmer" if text else "empty"
+            rejected[identifier] = "not Khmer"
             continue
-        translation.apply(segment, {"km": text, "emotion": item.get("emotion"),
+        translation.apply(segment, {"km": text, "emotion": merged["emotions"].get(identifier),
                                     "translated_by": "gemini.google.com", "provider": "gemini-web"},
                           _dialogue_slot(segments, index))
         accepted.setdefault(number, []).append(segment)
-        rejected.pop(segment["id"], None)
     for number, lines in accepted.items():
         translation.save_batch(folder, number, fingerprint, lines)
     if accepted:
@@ -99,4 +95,4 @@ def import_reply(folder: Path, params: dict, reply: str) -> dict:
     missing = [segments[i]["id"] for number in sorted(touched) for i in groups[number - 1]
                if not segments[i].get("km") and segments[i]["id"] not in rejected]
     return {"imported": sum(map(len, accepted.values())), "missing": missing, "rejected": rejected,
-            "unknown": unknown, "untranslated": sum(not s.get("km") for s in segments)}
+            "unknown": merged["unknown"], "duplicate": merged["duplicate"], "untranslated": sum(not s.get("km") for s in segments)}

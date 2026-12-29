@@ -154,7 +154,7 @@ class VoxCPMVoice(Component):
             prompt = {"ref_wav_path": str(clip.resolve())}
             if clip_text.strip():  # with its exact transcript the model also continues from the recording
                 prompt.update(prompt_wav_path=str(clip.resolve()), prompt_text=clip_text.strip())
-            self._generate(f"({style}){text}" if style and not clip_text.strip() else text, target, seed, **prompt)
+            self._generate(text, target, seed, **prompt)
             return target
         if reference is None:
             design = f"{description}, {style}" if style else description
@@ -168,11 +168,8 @@ class VoxCPMVoice(Component):
                 if sf.info(clip).frames == 0:
                     raise RuntimeError("VoxCPM generated an empty character reference")
                 clip.replace(reference)
-        if style:  # with a transcript the model continues the recording and reads the tag aloud
-            self._generate(f"({style}){text}", target, seed, ref_wav_path=str(reference.resolve()))
-        else:
-            self._generate(text, target, seed, prompt_wav_path=str(reference.resolve()),
-                           prompt_text=VOXCPM_REFERENCE_TEXT)
+        # Delivery comes from the reference audio alone: a written instruction such as "(sad)" can be read aloud.
+        self._generate(text, target, seed, prompt_wav_path=str(reference.resolve()), prompt_text=VOXCPM_REFERENCE_TEXT)
         return target
 
 

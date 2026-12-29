@@ -42,8 +42,8 @@ def test_request_is_one_compact_line_per_subtitle():
              {"id": 2, "zh": "别吵了。", "speaker": "妈妈", "gender": "female"}]
     assert gemini.compact(lines) == "1|M2|你到底 想干什么？\n2|F:妈妈|别吵了。"
     reply = f"Sure:\n```\n1|{KHMER}|angry\n2|{KHMER}\n```"
-    assert gemini.parse_pipes(reply) == [{"id": 1, "text": KHMER, "emotion": "angry"},
-                                         {"id": 2, "text": KHMER, "emotion": None}]
+    merged = gemini.merge_compact_translation(reply, [1, 2])
+    assert merged["matched"] == {1: KHMER, 2: KHMER} and merged["emotions"] == {1: "angry"}
 
 
 @pytest.mark.parametrize("status", [503, 429])
@@ -57,9 +57,9 @@ def test_busy_server_is_retried_with_growing_jittered_waits_then_the_next_model(
         return "ok"
 
     assert translation.with_retry(request, ["first", "second"], stop=stop, report=said.append) == ("ok", 1)
-    assert asked == ["first"] * 5 + ["second"]
-    assert all(base <= wait <= base * 1.5 for base, wait in zip((2, 4, 8, 16), stop.waits))
-    assert any("Retry 1/4" in line for line in said)
+    assert asked == ["first"] * 4 + ["second"]
+    assert all(base <= wait <= base * 1.5 for base, wait in zip((5, 12, 25), stop.waits))
+    assert any("Retry 1/3" in line for line in said)
 
 
 def test_rejected_key_and_daily_quota_are_not_retried():
@@ -162,3 +162,28 @@ def test_web_bridge_finishes_what_the_api_could_not(tmp_path, fake_gemini):
     pipeline.translate(job(tmp_path, translate_mode="web"))  # nothing left, so the job carries straight on
     assert not asked and run.segments()[0]["provider"] == "gemini-web"
     assert run.segments()[0]["emotion"] == "happy"
+
+
+def test_merger_splits_on_the_first_bar_and_reports_what_did_not_match():
+    reply = f"```text\n\n1|{KHMER}|{KHMER}\n2|{KHMER}\n2|{KHMER}{KHMER}\n\nDone!\n7|{KHMER}\n```"
+    merged = gemini.merge_compact_translation(reply, [1, 2, 3])
+    assert merged["matched"] == {1: f"{KHMER} {KHMER}", 2: KHMER} and merged["expected"] == 3
+    assert (merged["missing"], merged["duplicate"], merged["unknown"]) == ([3], [2], [7])
+
+
+@pytest.mark.parametrize("short", [False, True])
+def test_one_request_that_fails_or_comes_back_short_is_split_in_two(tmp_path, fake_gemini, monkeypatch, short):
+    sizes = []
+
+    def translate(lines, **options):
+        sizes.append(len(lines))
+        if len(lines) == 50 and not short:
+            raise gemini.Unavailable(gemini.describe(503), 0.0, 503)
+        kept = lines[:10] if len(lines) == 50 else lines
+        return {line["id"]: KHMER for line in kept}
+
+    monkeypatch.setattr(gemini, "translate", translate)
+    run = job(tmp_path, translate_batch=600)
+    pipeline.translate(run)
+    assert sizes == ([50, 20, 20] if short else [50, 25, 25])
+    assert all(s["km"] == KHMER for s in run.segments())

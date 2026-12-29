@@ -1967,7 +1967,7 @@ class MoviePage(Page):
             Field("mode", "mode", "choice", default="full", options=("subtitle", "dub", "full"), required=True),
             Field("profile", "profile", "choice", options=PROFILES),
             Field("subtitles", "subtitles", "file"),
-            Field("caption", "caption", "choice", default="khmer",
+            Field("caption", "caption", "choice", default="soft",
                   options=("khmer", "bilingual", "chinese", "soft", "none"), translated=True),
             Field("num_speakers", "num_speakers", "int", advanced=True),
             Field("glossary", "glossary", "glossary", advanced=True)], self.submit, name="movie")

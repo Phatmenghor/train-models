@@ -85,7 +85,7 @@ def _installed(model_id: str) -> bool:
 
 def _caption(params: dict) -> str:
     """What is drawn into the picture: "khmer" (default), "bilingual", "chinese", "soft" or "none"."""
-    value = params.get("caption") or "khmer"
+    value = params.get("caption") or "soft"  # soft subtitles keep -c:v copy
     if value not in (*captions.LANGUAGES, "soft", "none"):
         raise ValueError(f"caption must be one of {(*captions.LANGUAGES, 'soft', 'none')}")
     return value
@@ -521,9 +521,10 @@ def _translate_with_gemini(run: Run, segments: list[dict], positions: dict, want
 
     def done(number: int, translated: dict, emotions: dict, model: str) -> None:
         nonlocal finished
-        lines = []
+        lines, asked_for, missing = [], 0, []
         for identifier in (segments[i]["id"] for i in groups[number - 1]):
             index = positions[identifier]
+            asked_for += identifier in translated or open_line(segments[index])
             if identifier in translated:
                 translation.apply(segments[index], {"km": translated[identifier], "emotion": emotions.get(identifier),
                                                     "translated_by": model, "provider": "gemini"},
@@ -531,11 +532,13 @@ def _translate_with_gemini(run: Run, segments: list[dict], positions: dict, want
                 wanted.discard(identifier)
                 lines.append(segments[index])
             elif open_line(segments[index]):
-                left.append(identifier)
+                missing.append(identifier)
+        left.extend(missing)
         translation.save_batch(run.directory, number, digest, lines)
         run.save_segments(segments)
-        finished += 1
-        run.context.log(f"Translation batch {number}/{len(groups)}: {len(lines)} lines by {model}")
+        finished += not missing
+        run.context.log(f"Translation {number}/{len(groups)}: matched {len(lines)}/{asked_for} lines by {model}"
+                        + (f"; missing ids {missing[:20]}" if missing else ""))
         status()
 
     status()

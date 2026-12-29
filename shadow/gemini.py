@@ -421,6 +421,13 @@ STYLES = {"cinematic": "professional movie dubbing", "modern": "modern everyday 
           "historical": "historical Chinese drama", "romance": "romantic drama", "family": "family drama",
           "comedy": "comedy", "action": "action film", "formal": "respectful, formal speech"}
 EMOTIONS = ("neutral", "calm", "happy", "sad", "angry", "excited", "surprised", "serious", "whisper", "warm")
+SPOKEN_KHMER = (" Write the Khmer the way Cambodians talk at home, warm and friendly unless the scene is angry or "
+                "serious: everyday words instead of book or news words, short sentences, family forms of address "
+                "such as បង, អូន, ម៉ាក់, ពូ or មីង when the relationship fits, and natural sentence endings such as "
+                "ណា, អី, ហ្នឹង or ចុះ where they sound right, not on every line. Read each line aloud to yourself "
+                "and rewrite it if a person would not say it that way.")
+
+
 def instruction(target: str, style: str, frames: bool = False) -> str:
     text = (f"You are a screenplay translator and dubbing director. Translate Mandarin film dialogue into "
             f"{LANGUAGES[target]} for {STYLES.get(style, STYLES['cinematic'])}, as a voice actor would perform it. "
@@ -436,6 +443,8 @@ def instruction(target: str, style: str, frames: bool = False) -> str:
         text += (" Choose pronouns and politeness from how the speakers are related in the story, not from "
                  "their sex alone. Drop an obvious subject, avoid stiff written forms, and use particles only "
                  "where a native speaker would.")
+        if style not in ("formal", "historical"):
+            text += SPOKEN_KHMER
     return text + "\n\n" + FORMAT + ("\n" + FRAMES if frames else "")
 
 

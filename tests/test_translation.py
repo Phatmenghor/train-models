@@ -406,3 +406,9 @@ def test_the_last_try_of_a_short_pass_goes_to_a_high_quota_model(monkeypatch):
     monkeypatch.setattr(gemini, "generate", generate)
     assert gemini.ask_any("rules", "prompt", tries=3) == "ok"
     assert asked == ["gemini-4-helium", "gemini-3.8-flash", "gemini-3.5-flash-lite"]
+
+
+def test_khmer_is_asked_for_as_everyday_speech_unless_the_style_is_formal():
+    assert "Cambodians talk at home" in gemini.instruction("km", "cinematic")
+    assert "Cambodians talk at home" not in gemini.instruction("km", "formal")
+    assert "Cambodians talk at home" not in gemini.instruction("en", "cinematic")

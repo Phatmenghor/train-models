@@ -9,7 +9,7 @@ import json
 import re
 from pathlib import Path
 
-from shadow import gemini, speaker_check, translation
+from shadow import gemini, series, speaker_check, translation
 from shadow.pipeline import _dialogue_slot, fingerprint_of_translation, invalidate, read_json, write_json
 
 URL = "https://gemini.google.com"
@@ -40,7 +40,8 @@ def export(folder: Path, params: dict) -> list[str]:
                  for i in group if not segments[i].get("km")]
         if not lines:
             continue
-        body = gemini.compact(lines, glossary=params.get("glossary"), characters=params.get("characters"),
+        glossary, characters = series.notes(params)
+        body = gemini.compact(lines, glossary=glossary, characters=characters,
                               context=translation.context(segments, group[0], name))
         prompts.append(f"{gemini.instruction('km', params.get('style') or 'cinematic')}\n"
                        f"Put the whole reply in one code block.\n\nBatch {number} of {len(groups)}:\n```\n{body}\n```\n")

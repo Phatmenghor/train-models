@@ -32,10 +32,10 @@ def measure_here(model_id: str, audio: str | None, repeats: int, threads: int, d
     for _ in range(repeats):
         getattr(component, "_cache", {}).clear()  # a cached translation would time a dictionary lookup
         started = time.perf_counter()
-        if adapter in ("ct2-translation", "hf-translation", "llama-translation"):
+        if adapter in ("ct2-translation", "hf-translation"):
             component.translate(SAMPLE_LINES)
             extra = {"lines": len(SAMPLE_LINES)}
-        elif adapter in ("vits", "vits-onnx-graphemes"):
+        elif adapter in ("voxcpm", "voxcpm2-mlx"):
             component.synthesize(SAMPLE_KHMER, out / "bench.wav")
             extra = {"media_seconds": media.probe(out / "bench.wav")["duration"]}
         elif audio is None:
@@ -47,7 +47,7 @@ def measure_here(model_id: str, audio: str | None, repeats: int, threads: int, d
         else:
             component.separate(Path(audio), out / "bench_bg.wav", out / "bench_voice.wav")
         latencies.append(time.perf_counter() - started)
-    if audio and "media_seconds" not in extra and adapter not in ("ct2-translation", "hf-translation", "llama-translation"):
+    if audio and "media_seconds" not in extra and adapter not in ("ct2-translation", "hf-translation"):
         extra = {"media_seconds": media.probe(Path(audio))["duration"]}
     started = time.perf_counter()
     component.unload()

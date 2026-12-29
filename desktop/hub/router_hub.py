@@ -30,7 +30,6 @@ STAGE_NODE = {"probe": "input", "extract": "ffmpeg", "scenes": "ffmpeg", "separa
               "transcribe": "asr", "speakers": "speaker", "translate": "translator", "synthesize": "voice",
               "mix": "mux", "subtitles": "mux", "render": "mux", "validate": "output"}
 NODE_MODEL = {"separator": "sep-uvr-kara2", "asr": "asr-whisper-small", "speaker": "spk-diarization"}
-FAST_VOICES = ("tts-khm-female-vits", "tts-khm-male-vits", "tts-mms-khm")
 ACTIVE = ("preparing", "running", "pausing", "cancelling")
 STYLES = ("", "calm", "serious", "happy", "sad", "excited", "gentle voice", "whisper")
 DRAWER_WIDTH, TERMINAL_HEIGHT, SLIDE_MS = 280, 180, 200
@@ -380,9 +379,6 @@ class RouterHub(QWidget):
         form = QFormLayout(self.translator_box)
         form.setContentsMargins(0, 0, 0, 0)
         form.setRowWrapPolicy(QFormLayout.WrapAllRows)
-        self.translator = self._combo("inspector_translator", (("gemini", "Gemini API (text only)"),
-                                      ("local", "Local Fallback (offline)")), "translator")
-        form.addRow("Translator", self.translator)
         form.addRow(self._button("hub_latency", "Check Gemini latency", self.check_latency))
         layout.addWidget(self.translator_box)
 
@@ -390,8 +386,6 @@ class RouterHub(QWidget):
         form = QFormLayout(self.voice_box)
         form.setContentsMargins(0, 0, 0, 0)
         form.setRowWrapPolicy(QFormLayout.WrapAllRows)
-        self.voice_engine = self._combo("inspector_voice_engine", (("voxcpm2", "VoxCPM2 (Studio 48kHz)"),
-                                        ("fast", "Fast Fallback (VITS/MMS)")), "voice_engine")
         self.voice_mode = self._combo("inspector_voice_mode", (("design", "Voice Design"),
                                       ("clone", "Clone from Speaker Clip")), "voice_mode")
         self.style = QComboBox()
@@ -417,7 +411,7 @@ class RouterHub(QWidget):
         self.steps.setRange(4, 50)
         self.steps.setValue(self.config.inference_timesteps)
         self.steps.valueChanged.connect(lambda value: self.set_config(inference_timesteps=value))
-        for label, widget in (("Engine", self.voice_engine), ("Voice Mode", self.voice_mode),
+        for label, widget in (("Voice Mode", self.voice_mode),
                               ("Voice design", self.description), ("Style / emotion", self.style),
                               ("Speaker clip", clip_row), ("Clip transcript", self.clip_text),
                               ("cfg_value", self.cfg), ("inference_timesteps", self.steps)):
@@ -524,7 +518,7 @@ class RouterHub(QWidget):
 
         def work():
             clip = ""
-            if config.voice_engine == "voxcpm2" and config.voice_mode == "clone":
+            if config.voice_mode == "clone":
                 if not config.clip or not Path(config.clip).is_file():
                     raise ValueError("Choose a speaker clip in the Voice Router first")
                 clip = self.app.api.upload_now(Path(config.clip))
@@ -642,16 +636,9 @@ class RouterHub(QWidget):
         for key, model_id in NODE_MODEL.items():
             label = "sep-uvr · CPU" if key == "separator" else "READY · CPU"
             states[key] = ("ready", label) if self.installed(model_id) else ("missing", "MISSING")
-        if self.config.translator == "gemini":
-            states["translator"] = ("ready", "TEXT ONLY") if self.gemini_ready() else ("missing", "NO KEY")
-        else:
-            states["translator"] = ("ready", "LOCAL · OFFLINE")
-        if self.config.voice_engine == "voxcpm2":
-            states["voice"] = (("ready", f"48kHz · {device_name(self.hardware)}")
-                               if self.installed("tts-voxcpm2") else ("missing", "NOT INSTALLED"))
-        else:
-            found = any(self.installed(m) for m in FAST_VOICES)
-            states["voice"] = ("ready", "VITS · MMS") if found else ("missing", "MISSING")
+        states["translator"] = ("ready", "TEXT ONLY") if self.gemini_ready() else ("missing", "NO KEY")
+        states["voice"] = (("ready", f"48kHz · {device_name(self.hardware)}")
+                           if self.installed("tts-voxcpm2") else ("missing", "NOT INSTALLED"))
         folder = Path(self.config.output_folder).name if self.config.output_folder else "APP DATA"
         states["folder"] = ("ready", self._short(folder, "CUSTOM FOLDER"))
         states["queue"] = ("ready" if self.queued else "idle", f"{self.queued} QUEUED")
@@ -696,9 +683,8 @@ class RouterHub(QWidget):
     def render_state(self) -> None:
         if not hasattr(self, "map"):
             return
-        self.map.cards["translator"].title = ("Gemini Translate" if self.config.translator == "gemini"
-                                              else "Local Translate")
-        self.map.cards["voice"].title = "VoxCPM2 Voice" if self.config.voice_engine == "voxcpm2" else "Fast Voice"
+        self.map.cards["translator"].title = "Gemini Translate"
+        self.map.cards["voice"].title = "VoxCPM2 Voice"
         fraction = self.stage_fraction()
         for key, (state, detail) in self.node_states().items():
             self.map.cards[key].fraction = fraction if state == "running" else None
@@ -792,7 +778,7 @@ class RouterHub(QWidget):
         self.inspector_title.setText(TITLES[self.selected])
         model_id = NODE_MODEL.get(self.selected)
         if self.selected == "voice":
-            model_id = "tts-voxcpm2" if self.config.voice_engine == "voxcpm2" else FAST_VOICES[0]
+            model_id = "tts-voxcpm2"
         device = device_name(self.hardware)
         lines = [f"Status: {card.state.title()}", card.status]
         if model_id:
@@ -833,10 +819,9 @@ class RouterHub(QWidget):
         """Only measured or recorded values; anything not measured says so."""
         engine, stages = ENGINES[key]
         if key == "translator":
-            engine = "Google Gemini API · text only" if self.config.translator == "gemini" else "Local translator"
+            engine = "Google Gemini API · text only"
         if key == "voice":
-            engine = ("openbmb/VoxCPM2 4-bit · 48 kHz" if self.config.voice_engine == "voxcpm2"
-                      else "Khmer VITS / MMS")
+            engine = "openbmb/VoxCPM2 4-bit · 48 kHz"
         rows = [("Engine", engine.format(ffmpeg=self.ffmpeg or "missing")), ("Status", self.map.cards[key].status)]
         if key == "input" and self.job:
             rows.append(("File", Path(self.job["params"]["input"]).name))
@@ -852,8 +837,8 @@ class RouterHub(QWidget):
             if key == "monitor" and self.timing():
                 rows.append(("Now", " · ".join(self.timing())))
             return rows
-        cloud = key == "translator" and self.config.translator == "gemini"
-        accelerated = key == "voice" and self.config.voice_engine == "voxcpm2"
+        cloud = key == "translator"
+        accelerated = key == "voice"
         rows.append(("Device", "Google cloud" if cloud else device_name(self.hardware) if accelerated else "CPU"))
         report = self._read(self.job, "processing_report.json", None) or self._read(
             self.last_done, "processing_report.json", {})

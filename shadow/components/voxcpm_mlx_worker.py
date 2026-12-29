@@ -6,6 +6,22 @@ import traceback
 from pathlib import Path
 
 
+def cache_reference_features(model, mx) -> None:
+    """Encode each speaker's reference clip once per job instead of once per line."""
+    encode, cache = model._encode_wav, {}
+
+    def cached(audio, padding_mode="right", trim_silence_vad=False):
+        if not isinstance(audio, str):
+            return encode(audio, padding_mode, trim_silence_vad)
+        key = (audio, os.stat(audio).st_mtime_ns, padding_mode, trim_silence_vad)
+        if key not in cache:
+            cache[key] = encode(audio, padding_mode, trim_silence_vad)
+            mx.eval(cache[key])
+        return cache[key]
+
+    model._encode_wav = cached
+
+
 def main():
     # Reserve stdout for the protocol, including when native libraries write logs.
     output = os.fdopen(os.dup(sys.stdout.fileno()), "w", encoding="utf-8", buffering=1)
@@ -24,6 +40,7 @@ def main():
         if not path.is_dir():
             raise ValueError(f"Expected a local model directory, got {path}")
         model = load_model(path)
+        cache_reference_features(model, mx)
     except Exception as error:
         traceback.print_exc()
         reply(error=f"{type(error).__name__}: {error}")
@@ -36,7 +53,7 @@ def main():
             mx.random.seed(request["seed"])
             prompt = request.get("prompt", {})
             options = {"cfg_value": float(request.get("cfg_value", 2.0)),
-                       "inference_timesteps": int(request.get("inference_timesteps", 10))}
+                       "inference_timesteps": int(request.get("inference_timesteps", 8))}
             if clip := prompt.get("prompt_wav_path"):
                 options.update(prompt_audio=clip, prompt_text=prompt["prompt_text"])
             if clip := prompt.get("ref_wav_path"):

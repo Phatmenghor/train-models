@@ -26,7 +26,9 @@ def translate_text(context: jobs.JobContext, params: dict) -> dict:
     lines = [chinese.normalize(line) for line in params["text"].splitlines() if line.strip()]
     if not lines:
         raise ValueError("Enter at least one line of Chinese text")
-    model_ids = params.get("models") or [config.get_profile(params.get("profile")).translate_model]
+    model_ids = params.get("models")
+    if not model_ids:
+        raise ValueError("Choose at least one translation model to compare")
     results = []
     for index, model_id in enumerate(model_ids):
         context.check()
@@ -46,7 +48,7 @@ def translate_text(context: jobs.JobContext, params: dict) -> dict:
 
 @jobs.handler("voice_preview")
 def voice_preview(context: jobs.JobContext, params: dict) -> dict:
-    model_id = params.get("model_id") or config.get_profile(params.get("profile")).voice_model
+    model_id = params.get("model_id") or config.VOICE_MODEL
     raw, final = context.directory / "raw.wav", context.directory / "preview.wav"
     with create(model_id) as voice:
         voice.synthesize(params["text"], raw, pronunciations=params.get("pronunciations"))

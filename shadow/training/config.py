@@ -25,7 +25,7 @@ class TrainConfig(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
     name: str = Field(pattern=r"^[A-Za-z0-9][A-Za-z0-9_.-]{0,63}$")
-    task: Literal["translation", "voice", "asr", "speaker", "audio"] = "translation"
+    task: Literal["translation", "asr", "speaker", "audio"] = "translation"
     method: Literal["full", "lora", "qlora", "distill_sequence", "distill_logits"] = "lora"
     base_model: str  # installed model id, or a model folder under the data directory
     dataset: str  # "<name>/<version>" under data/datasets
@@ -74,8 +74,6 @@ class TrainConfig(BaseModel):
     allow_paid_gpu: bool = False
     hourly_price_usd: float | None = Field(None, ge=0)
 
-    speaker: str | None = None  # voice: which speaker of the dataset to train
-    max_clip_seconds: float = Field(20, ge=2, le=30)  # voice: longer clips are skipped (memory)
     language: str = Field("zh", pattern=r"^[a-z]{2,3}$")  # asr: Whisper language code
 
     @model_validator(mode="after")
@@ -86,11 +84,6 @@ class TrainConfig(BaseModel):
             raise ValueError("Paid GPU training is disabled. Set allow_paid_gpu: true after deciding to pay for it.")
         if self.method in DISTILL and not self.teacher_model:
             raise ValueError(f"{self.method} needs teacher_model")
-        if self.task == "voice" and self.method != "full":
-            raise ValueError("Voice (VITS) training supports only method: full (adversarial fine-tuning); "
-                             "LoRA, QLoRA and distillation are not available for this architecture.")
-        if self.task == "voice" and self.precision == "bf16":
-            raise ValueError("The voice recipe supports only fp16 or fp32")
         if self.task == "asr" and self.method != "lora":
             raise ValueError("ASR (Whisper) training supports only method: lora")
         if self.student_layers and (self.method in ("lora", "qlora") or self.task != "translation"):
@@ -147,9 +140,7 @@ def recommend_batch_size(method: str, info: dict | None = None, task: str = "tra
     if vram_gpus:
         gpu = max(vram_gpus, key=lambda g: g["vram_total_mb"])
         vram = gpu["vram_total_mb"] / 1024
-        if task == "voice":
-            per_gb = 0.67
-        elif task == "asr":
+        if task == "asr":
             per_gb = 0.8
         else:
             per_gb = {"full": 0.6, "lora": 1.0, "qlora": 1.5, "distill_sequence": 1.0, "distill_logits": 0.5}[method]

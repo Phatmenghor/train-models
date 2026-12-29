@@ -83,7 +83,7 @@ def test_switching_routes_changes_saved_config_and_job_parameters(window):
     hub.translator.setCurrentIndex(hub.translator.findData("gemini"))
     params = HubConfig.load(window.settings).job_params("inputs/a.mp4")
     assert params["translator"] == "gemini" and params["models"] == {"voice": "tts-voxcpm2"}
-    assert (params["cfg_value"], params["inference_timesteps"]) == (2.0, 10)
+    assert (params["cfg_value"], params["inference_timesteps"]) == (2.0, 8)
 
 
 def test_a_clone_clip_is_only_sent_in_clone_mode():

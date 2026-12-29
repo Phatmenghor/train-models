@@ -1965,14 +1965,10 @@ class MoviePage(Page):
         self.form = Form(app, [
             Field("input", "input", "file", required=True),
             Field("mode", "mode", "choice", default="full", options=("subtitle", "dub", "full"), required=True),
-            Field("translator", "translator", "choice", default="gemini",
-                  options=("gemini", "local"), required=True, translated=True),
-            Field("local_fallback", "local_fallback", "bool", default=False),
             Field("profile", "profile", "choice", options=PROFILES),
             Field("subtitles", "subtitles", "file"),
             Field("caption", "caption", "choice", default="khmer",
                   options=("khmer", "bilingual", "chinese", "soft", "none"), translated=True),
-            Field("dual_voice", "dual_voice", "bool", default=False),
             Field("num_speakers", "num_speakers", "int", advanced=True),
             Field("glossary", "glossary", "glossary", advanced=True)], self.submit, name="movie")
         self.jobs = JobTable(app, ("movie",), name="movie_jobs")

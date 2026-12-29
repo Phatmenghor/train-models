@@ -12,9 +12,8 @@ import json
 import shutil
 import time
 from bisect import bisect_left
-from collections.abc import Iterable
 from difflib import SequenceMatcher
-from contextlib import ExitStack, nullcontext
+from contextlib import ExitStack
 from pathlib import Path
 
 import numpy as np
@@ -48,20 +47,13 @@ MAX_GAP_ADVANCE = 1.5
 LITE_SEPARATOR = "sep-spleeter"
 # Far cleaner than Spleeter on the 1948 test film (blind AI listening 7/10 against 3/10), so used when installed.
 BEST_SEPARATOR = "sep-uvr-kara2"
-# Dual-voice casting speaks everyone with the female Khmer VITS voice and lowers its pitch for men. In
-# listening checks that was far clearer (9/10) than the male VITS export (4/10) or MMS on film lines
-# (6/10), and it keeps a commercially usable licence.
-DUAL_VOICE = "tts-khm-female-vits"
-MALE_PROFILE = "low"
+# The only engines: VoxCPM2 speaks every line and Gemini (text only) translates it.
+VOICE_MODEL = config.VOICE_MODEL
 TRAILING_SILENCE_MIN_SECONDS = 0.08
 TRAILING_SILENCE_DBFS = -45.0
 MIN_SPEECH_SECONDS = 0.1
 MIN_SPEECH_PEAK_DBFS = -45.0
 HEAVY_AI_STAGES = frozenset({"separate", "transcribe", "speakers", "translate", "synthesize"})
-RETRY_SETTINGS = ({"num_beams": 4, "no_repeat_ngram_size": 3},
-                  {"num_beams": 6, "no_repeat_ngram_size": 2, "repetition_penalty": 1.3})
-
-
 def _release_memory() -> None:
     """Run garbage collection and release cached CUDA VRAM between heavy AI stages."""
     gc.collect()
@@ -99,83 +91,30 @@ def _caption(params: dict) -> str:
     return value
 
 
-def _voice_models(run: "Run") -> tuple[str, ...]:
-    overrides = run.params.get("speaker_models", {})
-    if not isinstance(overrides, dict) or any(not isinstance(v, str) or not v for v in overrides.values()):
-        raise ValueError("speaker_models must map speaker IDs to voice model IDs")
-    defaults = (DUAL_VOICE,) if run.params.get("dual_voice") else (run.models["voice"],)
-    if any(_needs_female_voice(run, speaker) for speaker in read_json(run.path("speakers.json"), {})):
-        defaults += (DUAL_VOICE,)
-    return tuple(dict.fromkeys((*defaults, *overrides.values())))
-
-
-def _voxcpm_models(model_ids: Iterable[str]) -> set[str]:
-    found = set()
-    for model_id in model_ids:
-        try:
-            if adapter_name(model_id) in ("voxcpm", "voxcpm2-mlx"):
-                found.add(model_id)
-        except registry.ModelNotInstalled:
-            pass
-    return found
+def _voice_model(requested: str | None) -> str:
+    """VoxCPM2, or another VoxCPM build the job names; any other engine in an old job is replaced."""
+    try:
+        if requested and adapter_name(requested) in ("voxcpm", "voxcpm2-mlx"):
+            return requested
+    except registry.ModelNotInstalled:
+        pass
+    return VOICE_MODEL
 
 
 def _voice_tuning(run: "Run") -> dict:
     return {"cfg_value": max(1.0, min(float(run.params.get("cfg_value") or 2.0), 5.0)),
-            "inference_timesteps": max(4, min(int(run.params.get("inference_timesteps") or 10), 50))}
+            "inference_timesteps": max(4, min(int(run.params.get("inference_timesteps") or 8), 50))}
 
 
 def _voxcpm_edits(run: "Run") -> list:
-    models = _voxcpm_models(_voice_models(run))
-    if not models:
-        return []
     profiles = read_json(run.path("speakers.json"), {})
     edits = []
     for segment in run.segments():
         speaker = segment.get("speaker", "S1")
-        if _voice_for(run, speaker) in models:
-            profile = profiles.get(speaker, {})
-            edits.append([segment["id"], speaker, voxcpm_style(segment.get("emotion")),
-                          [profile.get(field) for field in ("gender", "age", "speed", "gain_db", "pitch_offset")]])
+        profile = profiles.get(speaker, {})
+        edits.append([segment["id"], speaker, voxcpm_style(segment.get("emotion")),
+                      [profile.get(field) for field in ("gender", "age", "speed", "gain_db", "pitch_offset", "description")]])
     return edits
-
-
-# Voices that only sound like a man; a woman must not be dubbed with one while a female voice is installed.
-MALE_ONLY_VOICES = ("tts-mms-khm", "tts-khm-male-vits")
-
-
-def _needs_female_voice(run: "Run", speaker: str) -> bool:
-    if run.models["voice"] not in MALE_ONLY_VOICES:
-        return False
-    if read_json(run.path("speakers.json"), {}).get(speaker, {}).get("gender") != "female":
-        return False
-    try:
-        registry.path_of(DUAL_VOICE)
-    except registry.ModelNotInstalled:
-        return False
-    return True
-
-
-def _voice_for(run: "Run", speaker: str) -> str:
-    """An explicit choice, else the dubbing voice."""
-    override = run.params.get("speaker_models", {}).get(speaker)
-    if override:
-        return override
-    if run.params.get("dual_voice") or _needs_female_voice(run, speaker):
-        return DUAL_VOICE
-    return run.models["voice"]
-
-
-def _cast_profile(run: "Run", speaker: str, profile: dict) -> dict:
-    """The profile to voice with: a man's line is lowered unless the user chose a voice or pitch."""
-    if (not run.params.get("dual_voice") or speaker in run.params.get("speaker_models", {})
-            or profile.get("voice_manual") or profile.get("voice", "neutral") != "neutral"):
-        return profile
-    gender = profile.get("gender")
-    if not gender:  # no measurable pitch: alternate by cluster number
-        number = int(speaker[1:]) if speaker.startswith("S") and speaker[1:].isdecimal() else 1
-        gender = "male" if number % 2 == 0 else "female"
-    return {**profile, "voice": MALE_PROFILE} if gender == "male" else profile
 
 
 def _required_models(run: "Run", order: tuple[str, ...]) -> list[str]:
@@ -184,7 +123,6 @@ def _required_models(run: "Run", order: tuple[str, ...]) -> list[str]:
         "separate": "audio",
         "transcribe": "asr",
         "speakers": "speaker",
-        "translate": "translate",
         "synthesize": "voice",
     }
     redo = run.params.get("from_stage")
@@ -203,14 +141,13 @@ def _required_models(run: "Run", order: tuple[str, ...]) -> list[str]:
         upstream_invalidated = True
 
         key = stage_model_keys.get(stage_name)
-        if not key or (stage_name == "translate" and _translator(run.params) == "gemini"):  # a fallback loads only if used
+        if not key:
             continue
         if stage_name == "transcribe" and run.params.get("subtitles"):
             continue
-        candidates = _voice_models(run) if key == "voice" else (run.models.get(key),)
-        for model_id in candidates:
-            if model_id and model_id not in required:
-                required.append(model_id)
+        model_id = run.models.get(key)
+        if model_id and model_id not in required:
+            required.append(model_id)
     return required
 
 
@@ -236,8 +173,9 @@ class Run:
         self.profile = config.get_profile(params.get("profile"))
         self.source = config.safe_path(params["input"], roots=(config.INPUTS, config.DATA))
         self.models = {"asr": self.profile.asr_model, "speaker": "spk-diarization",
-                       "audio": self.profile.separation_model, "translate": self.profile.translate_model,
-                       "voice": self.profile.voice_model, **params.get("models", {})}
+                       "audio": self.profile.separation_model, **params.get("models", {})}
+        self.models.pop("translate", None)  # jobs stored by older versions may still name one
+        self.models["voice"] = _voice_model(self.models.get("voice"))
         # Ducking leaves the Mandarin audible under the Khmer. The separator is small, so `lite`
         # uses it whenever it is installed; {"audio": null} in `models` still turns it off.
         if self.profile.name == "lite" and "audio" not in params.get("models", {}) and _installed(LITE_SEPARATOR):
@@ -290,10 +228,8 @@ def fingerprint(run: "Run", stage: str) -> str:
                                params.get("use_embedded_subtitles", True), params.get("language"), "word-timestamps-v6"],
         "speakers": lambda: [run.models["speaker"], _model_revision(run.models["speaker"]),
                              params.get("num_speakers"), "pitch-gender-v1"],
-        "translate": lambda: [_translator(params), _may_use_local(params), "gemini-v2", run.models["translate"], _model_revision(run.models["translate"]), profile.beam_size,
-                              profile.context_lines, params.get("glossary"), params.get("characters"), "terse-retry-v1"],
-        "synthesize": lambda: [{m: _model_revision(m) for m in _voice_models(run)},
-                               params.get("dual_voice"), params.get("speaker_models"), params.get("pronunciations"),
+        "translate": lambda: ["gemini-v2", params.get("glossary"), params.get("characters")],
+        "synthesize": lambda: [{run.models["voice"]: _model_revision(run.models["voice"])}, params.get("pronunciations"),
                                *[params[k] for k in ("voice_description", "voice_style", "voice_clip",
                                                      "voice_clip_text", "cfg_value", "inference_timesteps")
                                  if params.get(k) is not None]],
@@ -470,33 +406,6 @@ def speakers(run: Run) -> dict:
     return {"speakers": len(names), "turns": len(turns)}
 
 
-def _line_context(segments: list[dict], index: int, limit: int) -> list[str]:
-    scene = segments[index].get("scene")
-    lines = []
-    for prev in reversed(segments[max(0, index - limit):index]):
-        if prev.get("scene") != scene:
-            break
-        speaker = f"{prev['speaker']}: " if prev.get("speaker") else ""
-        lines.append(f"{speaker}{prev['zh']} -> {prev['km']}" if prev.get("km") else f"{speaker}{prev['zh']}")
-    return lines[::-1]
-
-
-def _character_context(segments: list[dict], profiles: dict[str, dict], notes: str | None = None) -> str | None:
-    parts = [str(notes).strip()] if notes else []
-    seen: list[str] = []
-    for segment in segments:
-        speaker = segment.get("speaker")
-        if speaker and speaker not in seen:
-            seen.append(speaker)
-    if seen:
-        labels = []
-        for speaker in seen:
-            display = (profiles.get(speaker) or {}).get("name")
-            labels.append(f"{speaker} ({display})" if display and display != speaker else speaker)
-        parts.append("Speakers: " + ", ".join(labels))
-    return "; ".join(parts) if parts else None
-
-
 # Semitones given to the second, third... character sharing one voice and gender, so they can be told apart.
 CHARACTER_PITCHES = (0.0, -2.5, 2.0, -4.0, 3.5)
 
@@ -524,29 +433,15 @@ def _dialogue_slot(segments: list[dict], index: int) -> float:
     return max(0.01, segment["end"] - segment["start"], next_start - segment["start"] - 0.05)
 
 
-# A rate limit this short is waited out; a longer one hands the rest to the local translator or stops the job.
+# A rate limit this short is waited out; a longer one stops the job with its finished lines kept.
 GEMINI_MAX_WAITS = 1  # one rate-limit wait, then the job pauses rather than asking again and again
 GEMINI_MAX_WAIT = 180.0
 GEMINI_MAX_SWITCHES = 4  # other models to try when one is busy or out of its daily quota
 
 
-def _translator(params: dict) -> str:
-    """"gemini" (the default) or "local". "auto", stored by earlier jobs, means Gemini too."""
-    value = params.get("translator") or "gemini"
-    if value not in ("auto", "gemini", "local"):
-        raise ValueError("translator must be gemini or local")
-    return "local" if value == "local" else "gemini"
-
-
-def _may_use_local(params: dict) -> bool:
-    """Local translation happens only when the job asks for it, never by itself."""
-    return _translator(params) == "local" or bool(params.get("local_fallback"))
-
-
-def _translate_with_gemini(run: Run, segments: list[dict], pending: list[dict], positions: dict) -> list[dict]:
-    """Translate batch by batch, saving each, and return the lines the local translator still has to do."""
-    required = not _may_use_local(run.params)
-    if required and not gemini.configured():
+def _translate_with_gemini(run: Run, segments: list[dict], pending: list[dict], positions: dict) -> None:
+    """Translate batch by batch, saving each; there is no other translator to fall back to."""
+    if not gemini.configured():
         raise jobs.JobBlocked("No Gemini account is set up. Add your API key in Tools → Gemini, then resume this job. "
                            "The separated audio and the transcript are kept.")
     profiles = read_json(run.path("speakers.json"), {})
@@ -585,10 +480,7 @@ def _translate_with_gemini(run: Run, segments: list[dict], pending: list[dict], 
                     run.context.log(f"{candidates[0]}: {error}. Trying {candidates[1]}.", "warning")
                     candidates = candidates[1:]
                     continue
-                if required:
-                    raise jobs.JobBlocked(f"{error}. Finished lines are kept; resume the job to continue.") from None
-                run.context.log(f"{error}. The local translator will do the remaining lines.", "warning")
-                return left + pending[offset:]
+                raise jobs.JobBlocked(f"{error}. Finished lines are kept; resume the job to continue.") from None
         for segment in batch:
             if segment["id"] not in done:
                 left.append(segment)
@@ -602,9 +494,8 @@ def _translate_with_gemini(run: Run, segments: list[dict], pending: list[dict], 
             segment.pop("audio", None)
         run.save_segments(segments)
         _tick(run, "translate", (offset + len(batch)) / len(pending))
-    if left and required:
+    if left:
         raise jobs.JobBlocked(f"Gemini left {len(left)} lines untranslated; resume the job to continue.")
-    return left
 
 
 def _providers(segments: list[dict]) -> dict[str, int]:
@@ -627,80 +518,8 @@ def translate(run: Run) -> dict:
         segment["scene"] = sum(t <= segment["start"] + 0.2 for t in scene_times)
     total = len(pending)
     if pending:
-        glossary = run.params.get("glossary") or {}
-        speaker_profiles = read_json(run.path("speakers.json"), {})
-        character_notes = run.params.get("characters")
         positions = {segment["id"]: index for index, segment in enumerate(segments)}
-        if _translator(run.params) == "gemini":
-            pending = _translate_with_gemini(run, segments, pending, positions)
-        with run.component("translate") if pending else nullcontext() as translator:
-            supports_context = bool(getattr(translator, "supports_context", False))
-            scene_characters: dict[int, str | None] = {}
-            if supports_context:
-                scene_segments: dict[int, list[dict]] = {}
-                for segment in segments:
-                    scene_segments.setdefault(segment["scene"], []).append(segment)
-                scene_characters = {scene: _character_context(lines, speaker_profiles, character_notes)
-                                    for scene, lines in scene_segments.items()}
-            # Context adapters share one prompt context across their input list.
-            # Surrounding dialogue can make a context model echo Chinese, so the last retry drops it.
-            retry_settings = (({"repetition_penalty": 1.3}, {"context": [], "characters": None},
-                               *({"terse_seed": seed} for seed in (0, 7, 11, 29)))
-                              if supports_context else RETRY_SETTINGS)
-            for offset in range(0, len(pending), 8):
-                batch = pending[offset:offset + 8]
-                groups = ([segment] for segment in batch) if supports_context else (batch,)
-                for group in groups:
-                    run.context.check()
-                    options = {"glossary": glossary}
-                    if supports_context:
-                        segment = group[0]
-                        index = positions[segment["id"]]
-                        slot = _dialogue_slot(segments, index)
-                        options["target_seconds"] = round(slot, 2)
-                        options["context"] = _line_context(segments, index, run.profile.context_lines)
-                        characters = scene_characters[segment["scene"]]
-                        if characters:
-                            options["characters"] = characters
-                    else:
-                        options["num_beams"] = run.profile.beam_size
-                    outputs = translator.translate([s["zh"] for s in group], **options)
-                    if len(outputs) != len(group):
-                        raise RuntimeError(f"Translation returned {len(outputs)} results for {len(group)} lines")
-                    generation_flags = list(getattr(translator, "last_flags", []) or [[] for _ in outputs])
-                    for segment, output, line_flags in zip(group, outputs, generation_flags, strict=True):
-                        # Judge length against the time the line really has, including the pause after it.
-                        duration = _dialogue_slot(segments, positions[segment["id"]])
-                        flags = checks.check(segment["zh"], output, duration) + line_flags
-                        for settings in retry_settings:
-                            if not flags:
-                                break
-                            if "context" in settings and not {"untranslated_chinese", "not_khmer"} & set(flags):
-                                continue
-                            if "terse_seed" in settings and not (
-                                    {"too_long_for_timing", "untranslated_chinese", "not_khmer"} & set(flags)):
-                                continue
-                            retry_options = options | settings
-                            if supports_context and "too_long_for_timing" in flags:
-                                retry_options["target_seconds"] = round(min(slot, max(0.15, slot * 0.8)), 2)
-                            candidates = translator.translate([segment["zh"]], **retry_options)
-                            if len(candidates) != 1:
-                                raise RuntimeError(f"Translation retry returned {len(candidates)} results for one line")
-                            candidate = candidates[0]
-                            if not candidate.strip():
-                                continue  # silence is never an improvement on a flawed line
-                            candidate_flags = checks.check(segment["zh"], candidate, duration)
-                            candidate_flags += (getattr(translator, "last_flags", None) or [[]])[0]
-                            if set(candidate_flags) - set(flags) - {"too_long_for_timing"}:
-                                continue  # never trade a long line for a lost number or another new fault
-                            if ((len(candidate_flags), checks.estimated_seconds(candidate))
-                                    < (len(flags), checks.estimated_seconds(output))):
-                                output, flags = candidate, candidate_flags
-                        segment["km"], segment["translation_flags"] = khmer.normalize(output), flags
-                        segment["translated_by"], segment["provider"] = run.models["translate"], "local"
-                        segment.pop("audio", None)
-                run.save_segments(segments)
-                _tick(run, "translate", (offset + len(batch)) / len(pending))
+        _translate_with_gemini(run, segments, pending, positions)
     for index in checks.duplicate_neighbours([(s["zh"], s.get("km", "")) for s in segments]):
         segments[index]["translation_flags"] = sorted({*segments[index].get("translation_flags", []), "duplicate"})
     run.save_segments(segments)
@@ -765,76 +584,63 @@ def synthesize(run: Run) -> dict:
     folder.mkdir(exist_ok=True)
     failed = []
     last_voxcpm_error = None
-    revisions = {m: _model_revision(m) for m in _voice_models(run)}
-    voxcpm = _voxcpm_models(revisions)
+    model_id = run.models["voice"]
+    revision = _model_revision(model_id)
     next_variant = 1 + max((p.get("voxcpm_variant", -1) for p in profiles.values()), default=-1)
     job_seed = int.from_bytes(hashlib.sha256(run.directory.name.encode()).digest()[:4], "big")
     for segment in segments:
         speaker = segment.get("speaker", "S1")
         profile = profiles.setdefault(speaker, {"name": speaker, "voice": "neutral"})
-        profile["model_id"] = _voice_for(run, speaker)
-        if profile["model_id"] in voxcpm and "voxcpm_variant" not in profile:
+        profile["model_id"] = model_id
+        if "voxcpm_variant" not in profile:
             profile["voxcpm_variant"] = next_variant
             next_variant += 1
     _distinct_pitches(segments, profiles)
     write_json(run.path("speakers.json"), profiles)
-    # Group clips so that even a large cast needs just one loaded voice at a time.
-    def model_at(index):
-        return profiles[segments[index].get("speaker", "S1")]["model_id"]
-
-    active_model = None
+    voice = None
     with ExitStack() as stack:
-        for count, index in enumerate(sorted(range(len(segments)), key=model_at), 1):
-            segment = segments[index]
+        for count, segment in enumerate(segments, 1):
+            index = count - 1
             run.context.check()
             target = folder / f"{segment['id']:05d}.wav"
             speaker = segment.get("speaker", "S1")
-            profile = _cast_profile(run, speaker, profiles[speaker])
-            model_id = profile["model_id"]
-            inputs = [model_id, revisions[model_id], profile, segment.get("km"), run.params.get("pronunciations")]
-            options = {}
-            if model_id in voxcpm:
-                gender = profile.get("gender") or "unspecified"
-                variant = profile["voxcpm_variant"]
-                description = voxcpm_description(gender, profile.get("age") or "adult", variant)
-                seed = (job_seed + variant) % (2 ** 32)
-                identity = [speaker, model_id, revisions[model_id], description, seed, VOXCPM_REFERENCE_TEXT]
-                key = hashlib.sha256(json.dumps(identity).encode()).hexdigest()[:24]
-                reference = run.path("voice_references") / f"{key}.wav"
-                custom = run.params.get("voice_description")
-                description = custom or description
-                if custom:
-                    identity[3] = custom
-                    key = hashlib.sha256(json.dumps(identity).encode()).hexdigest()[:24]
-                    reference = run.path("voice_references") / f"{key}.wav"
-                style = voxcpm_style(segment.get("emotion")) or run.params.get("voice_style") or ""
-                options = {"description": description, "seed": seed, "reference": reference, "style": style}
-                if clip := run.params.get("voice_clip"):
-                    options.update(clip=config.safe_path(clip, roots=(config.INPUTS,)),
-                                   clip_text=run.params.get("voice_clip_text") or "")
-                inputs.extend([identity, style, "tag-not-spoken-v1", _voice_tuning(run), run.params.get("voice_clip"),
-                               run.params.get("voice_clip_text")])
+            profile = profiles[speaker]
+            gender = profile.get("gender") or "unspecified"
+            variant = profile["voxcpm_variant"]
+            custom = profile.get("description") or run.params.get("voice_description")  # this speaker's first
+            description = custom or voxcpm_description(gender, profile.get("age") or "adult", variant)
+            seed = (job_seed + variant) % (2 ** 32)
+            identity = [speaker, model_id, revision, description, seed, VOXCPM_REFERENCE_TEXT]
+            key = hashlib.sha256(json.dumps(identity).encode()).hexdigest()[:24]
+            reference = run.path("voice_references") / f"{key}.wav"
+            style = voxcpm_style(segment.get("emotion")) or run.params.get("voice_style") or ""
+            options = {"description": description, "seed": seed, "reference": reference, "style": style}
+            if clip := run.params.get("voice_clip"):
+                options.update(clip=config.safe_path(clip, roots=(config.INPUTS,)),
+                               clip_text=run.params.get("voice_clip_text") or "")
+            inputs = [model_id, revision, profile, segment.get("km"), run.params.get("pronunciations"), identity, style,
+                      "tag-not-spoken-v1", _voice_tuning(run), run.params.get("voice_clip"),
+                      run.params.get("voice_clip_text")]
             if "ៗ" in (segment.get("km") or ""):
                 inputs.append("spoken-repetition-v1")  # re-voice clips made before the sign was expanded
             inputs.append("slow-short-lines-v1")
             signature = hashlib.sha256(json.dumps(inputs, sort_keys=True).encode()).hexdigest()[:16]
             if (target.exists() and segment.get("audio", {}).get("signature") == signature
-                    and segment["id"] not in wanted and (not options or "clip" in options or reference.is_file())):
+                    and segment["id"] not in wanted and ("clip" in options or reference.is_file())):
                 continue
             segment.pop("audio", None)
             if not segment.get("km"):
                 failed.append(segment["id"])
                 continue
-            if active_model != model_id:
-                stack.close()
+            if voice is None:  # loaded once, for every line of the film
                 voice = stack.enter_context(create(model_id, threads=run.profile.threads,
                                                    compute_type=run.profile.compute_type))
-                if model_id in voxcpm:
-                    voice.settings = _voice_tuning(run)
-                active_model = model_id
+                voice.settings = _voice_tuning(run)
             raw = folder / f"{segment['id']:05d}.raw.wav"
             try:
+                began = time.monotonic()
                 voice.synthesize(segment["km"], raw, pronunciations=run.params.get("pronunciations"), **options)
+                took = time.monotonic() - began
                 _trim_trailing_silence(raw)
                 # The next line's start is the real deadline: a line may use the pause after it.
                 slot = _dialogue_slot(segments, index)
@@ -855,10 +661,13 @@ def synthesize(run: Run) -> dict:
                     raise RuntimeError("synthesized audio is empty or silent")
                 segment["audio"] = {"file": f"clips/{target.name}", "seconds": round(length, 3),
                                     "model": model_id, "signature": signature,
-                                    "speed": round(speed, 3), "overrun_seconds": round(max(0, length - slot), 3)}
+                                    "speed": round(speed, 3), "overrun_seconds": round(max(0, length - slot), 3),
+                                    "generation_seconds": round(took, 2), "natural_seconds": round(natural, 3),
+                                    "rtf": round(took / max(natural, 0.01), 2)}
+                run.context.log(f"Line {segment['id']} ({speaker}, {model_id}): generated in {took:.1f} s, "
+                                f"audio {natural:.1f} s, RTF {took / max(natural, 0.01):.2f}")
             except Exception as error:
-                if options:
-                    last_voxcpm_error = error
+                last_voxcpm_error = error
                 run.context.log(f"Segment {segment['id']}: speech failed: {error}", "warning")
                 failed.append(segment["id"])
                 segment.pop("audio", None)
@@ -872,7 +681,11 @@ def synthesize(run: Run) -> dict:
         if last_voxcpm_error is not None:
             raise RuntimeError(f"Speech synthesis failed for every line: {last_voxcpm_error}") from last_voxcpm_error
         raise RuntimeError("Speech synthesis failed for every line")
-    return {"failed_segments": failed, "speaker_models": {s: p.get("model_id") for s, p in profiles.items()}}
+    voiced = [s["audio"] for s in segments if s.get("audio", {}).get("generation_seconds") is not None]
+    spoken, took = sum(a["natural_seconds"] for a in voiced), sum(a["generation_seconds"] for a in voiced)
+    return {"failed_segments": failed, "speaker_models": {s: p.get("model_id") for s, p in profiles.items()},
+            "generation_seconds": round(took, 1), "speech_seconds": round(spoken, 1),
+            "rtf": round(took / spoken, 2) if spoken else None}
 
 
 def schedule(segments: list[dict]) -> list[tuple[float, str]]:
@@ -1103,7 +916,7 @@ def validate(run: Run) -> dict:
                                  if s.get("audio", {}).get("delay_seconds", 0) < -0.25}
         report["accelerated_lines"] = [s["id"] for s in segments if s.get("audio", {}).get("speed", 1) > MAX_SPEEDUP]
         report["voice_mismatches"] = [s["id"] for s in segments if s.get("audio") and
-                                      s["audio"].get("model") != _voice_for(run, s.get("speaker", "S1"))]
+                                      s["audio"].get("model") != run.models["voice"]]
         if report["voice_mismatches"]:
             problems.append("voice model differs from assignment or is unrecorded")
         report["cut_off_lines"] = [s["id"] for s in segments if s.get("audio")

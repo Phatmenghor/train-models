@@ -19,7 +19,6 @@ TEXT: dict[str, tuple[str, str]] = {
     # Gemini accounts and movie translator
     "gemini": ("Gemini", "Gemini"),
     "translator": ("Translator", "ប្រព័ន្ធបកប្រែ"),
-    "local_fallback": ("Use the local translator if Gemini fails", "ប្រើប្រព័ន្ធបកប្រែក្នុងម៉ាស៊ីន បើ Gemini បរាជ័យ"),
     "translated_by": ("Translated by", "បកប្រែដោយ"),
     "auto": ("Auto", "ស្វ័យប្រវត្តិ"),
     "local": ("Local", "ក្នុងម៉ាស៊ីន"),
@@ -271,7 +270,6 @@ TEXT: dict[str, tuple[str, str]] = {
     "commercial_training": ("I verified commercial training rights", "ខ្ញុំបានផ្ទៀងផ្ទាត់សិទ្ធិបណ្តុះបណ្តាលពាណិជ្ជកម្ម"),
     "khmer_voice_consent": ("All Khmer speakers consented to this use", "អ្នកនិយាយខ្មែរទាំងអស់បានយល់ព្រម"),
     "dialogue_zh_km": ("Verified Mandarin–Khmer dialogue", "បានផ្ទៀងផ្ទាត់សន្ទនាចិន–ខ្មែរ"),
-    "dual_voice": ("Alternate female and male voices by speaker", "ប្តូរវេនប្រើសំឡេងស្រី និងប្រុសតាមអ្នកនិយាយ"),
     "movie_history": ("Movie history", "ប្រវត្តិភាពយន្ត"),
     "01_environment": ("Environment Setup", "ការរៀបចំបរិស្ថាន"),
     "02_models": ("Model Management", "ការគ្រប់គ្រងម៉ូដែល"),

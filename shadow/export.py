@@ -18,10 +18,6 @@ REQUIREMENTS = {
     "faster-whisper": ("faster-whisper", "ctranslate2", "numpy", "soundfile", "opencc-python-reimplemented"),
     "ct2-translation": ("ctranslate2", "transformers", "sentencepiece", "opencc-python-reimplemented"),
     "hf-translation": ("torch", "transformers", "sentencepiece", "opencc-python-reimplemented"),
-    "llama-translation": ("llama-cpp-python",),
-    "vits": ("torch","transformers", "soundfile", "numpy"),
-    "vits-onnx": ("onnxruntime", "transformers", "soundfile", "numpy"),
-    "vits-onnx-graphemes": ("onnxruntime", "soundfile", "numpy"),
     "sherpa-diarization": ("sherpa-onnx", "soundfile", "numpy"),
     "sherpa-separation": ("sherpa-onnx", "soundfile", "numpy"),
 }
@@ -29,7 +25,6 @@ REQUIREMENTS = {
 ADAPTER_SOURCES = ["__init__.py", "components/__init__.py", "components/base.py", "text/__init__.py",
                    "text/chinese.py", "text/khmer.py", "config.py", "db.py", "jobs.py", "registry.py"]
 ADAPTER_FILES = {"faster-whisper": "asr", "ct2-translation": "translate", "hf-translation": "translate",
-                 "vits": "voice", "vits-onnx": "voice", "vits-onnx-graphemes": "voice",
                  "sherpa-diarization": "speaker", "sherpa-separation": "audio"}
 
 
@@ -154,7 +149,7 @@ def package(model_id: str) -> Path:
         for path in _export_model_files(directory):
             add_file(f"model/{path.relative_to(directory).as_posix()}", path)
         source_root = config.ROOT / "shadow"
-        adapter = f"components/{'llm_translate' if meta['adapter'] == 'llama-translation' else ADAPTER_FILES[meta['adapter']]}.py"
+        adapter = f"components/{ADAPTER_FILES[meta['adapter']]}.py"
         for relative in [*ADAPTER_SOURCES, adapter]:
             add_file(f"adapter/shadow/{relative}", source_root / relative)
         add_file("adapter/config/models.yaml", config.CATALOG)
@@ -229,8 +224,7 @@ def _bundle_model_ids(tier: str, model_ids: list[str] | None) -> list[str]:
             raise ValueError("model_ids must contain at least one model id")
         return selected
     profile = config.get_profile(tier)
-    selected = [m for m in (profile.asr_model, profile.translate_model, profile.voice_model,
-                            profile.separation_model) if m]
+    selected = [m for m in (profile.asr_model, profile.separation_model) if m]  # VoxCPM2 needs its own runtime
     try:
         registry.get("spk-diarization")
         if "spk-diarization" not in selected:
@@ -294,7 +288,7 @@ def export_bundle(tier: str, model_ids: list[str] | None = None) -> Path:
                 add_file(f"models/{model_id}/{path.relative_to(directory).as_posix()}", path)
 
             adapter_key = meta["adapter"]
-            adapter_rel = f"components/{'llm_translate' if adapter_key == 'llama-translation' else ADAPTER_FILES[adapter_key]}.py"
+            adapter_rel = f"components/{ADAPTER_FILES[adapter_key]}.py"
             if adapter_rel not in adapter_modules:
                 adapter_modules.append(adapter_rel)
             for pkg in REQUIREMENTS[adapter_key]:

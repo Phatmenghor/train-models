@@ -10,12 +10,8 @@ ADAPTERS = {
     "faster-whisper": ("shadow.components.asr", "WhisperASR"),
     "ct2-translation": ("shadow.components.translate", "CT2Translator"),
     "hf-translation": ("shadow.components.translate", "TransformersTranslator"),
-    "llama-translation": ("shadow.components.llm_translate", "LlamaTranslator"),
     "voxcpm": ("shadow.components.voice", "VoxCPMVoice"),
     "voxcpm2-mlx": ("shadow.components.voice", "VoxCPM2Voice"),
-    "vits": ("shadow.components.voice", "VitsVoice"),
-    "vits-onnx": ("shadow.components.voice", "VitsOnnxVoice"),
-    "vits-onnx-graphemes": ("shadow.components.voice", "GraphemeVitsVoice"),
     "sherpa-diarization": ("shadow.components.speaker", "SherpaDiarizer"),
     "sherpa-separation": ("shadow.components.audio", "SherpaSeparator"),
 }

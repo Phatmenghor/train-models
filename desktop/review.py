@@ -153,11 +153,9 @@ class Review(QDialog):
             load_options(self.api, "models:voice", self.populate_voices, self.note.setText, self)
 
     def populate_voices(self, models):
-        names = {"tts-khm-female-vits": label("Female VITS", "សំឡេងស្រី"),
-                 "tts-mms-khm": label("Male MMS", "សំឡេងប្រុស"),
-                 "tts-khm-male-vits": label("Male VITS (distorted)", "សំឡេងប្រុស VITS (ខូចទ្រង់ទ្រាយ)")}
         for model in models:
-            self.voice.addItem(names.get(model, model), model)
+            if "voxcpm" in model:
+                self.voice.addItem("VoxCPM2", model)
 
     def frame(self, frame):
         if frame.isValid() and self.video.isVisible():
@@ -287,9 +285,6 @@ class Review(QDialog):
         if self.job["params"].get("mode") == "subtitle":
             if row.get("km"):
                 params["from_stage"] = "subtitles"
-        elif self.voice.currentData() and row.get("speaker"):
-            params["speaker_models"] = {**self.job["params"].get("speaker_models", {}),
-                                        row["speaker"]: self.voice.currentData()}
         self.player.stop()
         self.player.setSource(QUrl())
         self.render.setEnabled(False)

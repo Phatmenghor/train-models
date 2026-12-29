@@ -2,13 +2,13 @@
 from __future__ import annotations
 
 from shadow import jobs
-from shadow.training import trainer, voice
+from shadow.training import trainer
 from shadow.training.config import DISTILL, load_config
 
 
 def execute(cfg, ctx, run=None) -> dict:
     run = run or trainer.run_directory(cfg)
-    return voice.train_voice(cfg, ctx, run) if cfg.task == "voice" else trainer.train(cfg, ctx, run)
+    return trainer.train(cfg, ctx, run)
 
 
 @jobs.handler("train")

@@ -22,11 +22,10 @@ def peak_rss_mb() -> float:
 def load_dynamic_int8(directory: Path):
     """Rebuild the quantized module structure, then load the saved weights."""
     import torch
-    from transformers import AutoConfig, AutoModelForSeq2SeqLM, VitsModel
+    from transformers import AutoConfig, AutoModelForSeq2SeqLM
 
     configuration = AutoConfig.from_pretrained(directory)
-    model = VitsModel(configuration) if configuration.model_type == "vits" else \
-        AutoModelForSeq2SeqLM.from_config(configuration)
+    model = AutoModelForSeq2SeqLM.from_config(configuration)
     model = torch.ao.quantization.quantize_dynamic(model.eval(), {torch.nn.Linear}, dtype=torch.qint8)
     # Packed quantized weights need the full unpickler; this file is one we wrote ourselves.
     model.load_state_dict(torch.load(directory / "dynamic_int8.pt", map_location="cpu", weights_only=False))
@@ -35,7 +34,7 @@ def load_dynamic_int8(directory: Path):
 
 def run(kind: str, directory: Path, texts: list[str]) -> dict:
     import torch
-    from transformers import AutoConfig, AutoModelForSeq2SeqLM, VitsModel
+    from transformers import AutoConfig, AutoModelForSeq2SeqLM
 
     from shadow.components.translate import load_tokenizer
     from shadow.training.adapters import set_languages
@@ -47,38 +46,19 @@ def run(kind: str, directory: Path, texts: list[str]) -> dict:
         import ctranslate2
 
         model = ctranslate2.Translator(str(directory), device="cpu", compute_type="default")
-    elif kind == "vits_onnx":
-        import onnxruntime
-
-        model = onnxruntime.InferenceSession(str(directory / "model.onnx"), providers=["CPUExecutionProvider"])
     else:
         if kind == "dynamic":
             model = load_dynamic_int8(directory)
         else:
-            is_vits = AutoConfig.from_pretrained(directory).model_type == "vits"
-            loader = VitsModel if is_vits else AutoModelForSeq2SeqLM
             # Keep the stored precision: that is what is being measured.
-            model = loader.from_pretrained(directory, torch_dtype="auto").eval()
+            model = AutoModelForSeq2SeqLM.from_pretrained(directory, torch_dtype="auto").eval()
             parameters = sum(p.numel() for p in model.parameters())
     load_seconds = time.perf_counter() - started
-    voice = kind.startswith("vits") or (kind == "dynamic" and model.config.model_type == "vits")
-    target = None if voice else set_languages(tokenizer)[3]
+    target = set_languages(tokenizer)[3]
 
     result: dict = {}
     started = time.perf_counter()
-    if voice:
-        waveforms = []
-        for text in texts:
-            ids = tokenizer(text, return_tensors="pt")["input_ids"]
-            if kind == "vits_onnx":
-                waveform = model.run(None, {"input_ids": ids.numpy()})[0][0]
-            else:
-                model.noise_scale = model.noise_scale_duration = 0.0
-                with torch.no_grad():
-                    waveform = model(input_ids=ids).waveform[0].float().numpy()
-            waveforms.append(waveform.tolist())
-        result["waveforms"] = waveforms
-    elif kind == "ct2":
+    if kind == "ct2":
         tokens = [tokenizer.convert_ids_to_tokens(tokenizer(t)["input_ids"]) for t in texts]
         output = model.translate_batch(tokens, target_prefix=[[target]] * len(tokens), max_batch_size=4,
                                        beam_size=1, max_decoding_length=128)

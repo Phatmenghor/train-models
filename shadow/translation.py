@@ -11,6 +11,7 @@ import queue
 import random
 import re
 import threading
+import time
 from concurrent.futures import FIRST_COMPLETED, ThreadPoolExecutor, wait
 from pathlib import Path
 
@@ -18,7 +19,7 @@ from shadow import gemini
 from shadow.evaluation import translation_checks as checks
 from shadow.text import khmer
 
-BATCH_LINES, MIN_BATCH, MAX_BATCH = 600, 20, 800  # one request for most films
+BATCH_LINES, MIN_BATCH, MAX_BATCH = 200, 20, 800  # a reply for this many arrives well inside the time limit
 WORKERS, MAX_WORKERS = 2, 4
 CONTEXT_LINES = 3
 STAGGER_SECONDS = 0.5
@@ -108,12 +109,13 @@ def with_retry(request, models: list[str], *, stop: threading.Event, report, sta
     """`request(model)` with exponential backoff and jitter, then the next model. Returns (answer, position).
 
     A rejected key or a refused request is raised at once: trying again cannot help."""
-    last = None
+    last, silent = None, 0
     for position in range(min(start, len(models) - 1), len(models)):
         model = models[position]
         for attempt in range(len(BACKOFF_SECONDS) + 1):
             if stop.is_set():
                 raise Stopped
+            began = time.monotonic()
             try:
                 return request(model), position
             except gemini.GeminiError as error:
@@ -123,15 +125,23 @@ def with_retry(request, models: list[str], *, stop: threading.Event, report, sta
                     break
                 if status in (401, 403) or re.search(r"HTTP 4(?!29)\d\d", str(error)):
                     raise
+                note = f"(translation pass, {gemini.outcome(error)} after {time.monotonic() - began:.0f} s)"
+                if status is None and "HTTP" not in str(error):
+                    # No answer: the next model at once, and after two of those, Gemini Web.
+                    silent += 1
+                    if silent == 2:
+                        report(f"{model}: no answer. Giving up; Gemini Web can finish these lines {note}")
+                        raise
+                    break
                 asked = (getattr(error, "retry_after", None) or 0) if status == 429 else 0
                 if getattr(error, "quota", "") == "RPD" or asked > MAX_QUOTA_WAIT or attempt == len(BACKOFF_SECONDS):
                     break
                 delay = BACKOFF_SECONDS[attempt]
                 delay = max(delay + random.uniform(0, delay / 2), asked + 0.5 if asked else 0)
-                report(f"{model}: {error}. Retry {attempt + 1}/{len(BACKOFF_SECONDS)} in {delay:.0f} s")
+                report(f"{model}: {error}. Retry {attempt + 1}/{len(BACKOFF_SECONDS)} in {delay:.0f} s {note}")
                 pause(stop, delay)
         if position + 1 < len(models):
-            report(f"{model}: {last}. Trying {models[position + 1]}")
+            report(f"{model}: {last}. Trying {models[position + 1]} {note}")
     raise last
 
 

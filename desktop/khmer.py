@@ -57,6 +57,13 @@ KM = {
     "TEXT ONLY": "តែអត្ថបទ", "young woman, gentle voice": "ស្ត្រីវ័យក្មេង សំឡេងទន់ភ្លន់",
     "a recording you may clone": "សំឡេងដែលអ្នកមានសិទ្ធិចម្លង",
     "exact words in the clip (optional)": "ពាក្យពិតក្នុងសំឡេង (ស្រេចចិត្ត)",
+    "Input Video": "វីដេអូចូល", "FFmpeg Inspect": "ពិនិត្យ FFmpeg", "Batch Queue": "ជួរការងារ",
+    "Output Folder": "ថតលទ្ធផល", "Vocal Split": "បំបែកសំឡេង", "Whisper ASR": "Whisper សរសេរសំដី",
+    "Diarization": "បែងចែកអ្នកនិយាយ", "Memory & Jobs": "ប្រវត្តិការងារ", "Gemini Translate": "Gemini បកប្រែ",
+    "VoxCPM2 Voice": "សំឡេង VoxCPM2", "Live Monitor": "តាមដានផ្ទាល់", "FFmpeg Mux": "ផ្គុំ FFmpeg",
+    "Export Output": "នាំចេញ", "Final Ready": "រួចរាល់", "STUDIO": "ស្ទូឌីយោ",
+    "Gemini API (Auto)": "Gemini API (ស្វ័យប្រវត្តិ)", "Gemini Web (Pro Bridge)": "Gemini Web (ដោយដៃ)",
+    "cfg_value": "កម្រិតតាមការណែនាំ (cfg)", "inference_timesteps": "ចំនួនជំហានបង្កើតសំឡេង",
     "DONE": "រួច", "FAILED": "បរាជ័យ", "PAUSED": "បានផ្អាក", "STARTING": "ចាប់ផ្តើម",
 }
 _PATTERNS = ((r"(\d+) QUEUED", r"\1 រង់ចាំ"), (r"(\d+) FILMS?", r"\1 ការងារ"), (r"(\w+) SELECTED", r"បានជ្រើស \1"),

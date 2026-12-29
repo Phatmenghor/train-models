@@ -7,6 +7,7 @@ A rate-limited account waits as long as Google asks; rotation is for availabilit
 from __future__ import annotations
 
 import hashlib
+from contextlib import contextmanager
 import json
 import os
 import re
@@ -23,7 +24,8 @@ BASE_URL = "https://generativelanguage.googleapis.com/v1beta"
 # The newest stable Flash model the key offers, else Flash-Lite; SHADOW_GEMINI_MODEL overrides.
 # gemini-4-helium was preferred over gemini-3.6-flash on 27 of 42 film lines (2 the other way, AI judge).
 MODEL_PATTERNS = (r"gemini-(4)-helium", r"gemini-(\d+(?:\.\d+)?)-flash", r"gemini-(\d+(?:\.\d+)?)-flash-lite")
-TIMEOUT_SECONDS = 600  # one long wait rather than repeated requests
+TIMEOUT_SECONDS = 90  # then the next model, and after that Gemini Web
+OPTIONAL_TIMEOUT = 50  # a pass the film can do without: one retry, then skip
 _LOCK = threading.Lock()
 _KEY = re.compile(r"[A-Za-z0-9_.\-]{20,200}")
 
@@ -153,11 +155,25 @@ def _record(account_id: str, *, tokens: int = 0, failed: bool = False, cooldown:
         _save(stored)
 
 
+_waiting = threading.local()
+
+
+@contextmanager
+def optional(name: str, log, seconds: float = OPTIONAL_TIMEOUT):
+    """A shorter wait for a pass the job can do without; `log(message, level)` hears of every failed request."""
+    before = getattr(_waiting, "pass_", None)
+    _waiting.pass_ = (name, log, seconds)
+    try:
+        yield
+    finally:
+        _waiting.pass_ = before
+
+
 def _http(key: str, path: str, body: dict | None = None) -> dict:
     request = urllib.request.Request(
         f"{BASE_URL}/{path}", data=None if body is None else json.dumps(body).encode("utf-8"),
         headers={"x-goog-api-key": key, "Content-Type": "application/json"})
-    with urllib.request.urlopen(request, timeout=TIMEOUT_SECONDS) as response:
+    with urllib.request.urlopen(request, timeout=(getattr(_waiting, "pass_", None) or (None, None, TIMEOUT_SECONDS))[2]) as response:
         return json.load(response)
 
 
@@ -245,10 +261,17 @@ def choose_model(available: list[str]) -> str:
 
 
 def generate(model: str, instruction: str, prompt: str) -> str:
-    reply = call(f"models/{model}:generateContent", {
-        "systemInstruction": {"parts": [{"text": instruction}]},
-        "contents": [{"role": "user", "parts": [{"text": prompt}]}],
-        "generationConfig": {"temperature": 0.3}})
+    began = time.monotonic()
+    try:
+        reply = call(f"models/{model}:generateContent", {
+            "systemInstruction": {"parts": [{"text": instruction}]},
+            "contents": [{"role": "user", "parts": [{"text": prompt}]}],
+            "generationConfig": {"temperature": 0.3}})
+    except GeminiError as error:
+        if current := getattr(_waiting, "pass_", None):
+            current[1](f"Gemini {current[0]} ({model}): {outcome(error)} after {time.monotonic() - began:.0f} s",
+                       "warning")
+        raise
     try:
         parts = reply["candidates"][0]["content"]["parts"]
         return "".join(p.get("text", "") for p in parts if not p.get("thought"))
@@ -287,6 +310,23 @@ FORMAT = ("Lines arrive as `id|speaker|seconds|chinese`. seconds is the time the
 
 def _field(text: str) -> str:
     return " ".join(str(text).replace("|", " ").split())
+
+
+def outcome(error: Exception) -> str:
+    status = getattr(error, "status", None)
+    return f"HTTP {status}" if status else "no HTTP status (timed out or no connection)"
+
+
+def ask_any(instruction: str, prompt: str, model: str | None = None, tries: int = 2) -> str:
+    """`generate`, with one more try on the next model while Google is busy or silent."""
+    names = [model] if model else ranked_models(models())[:tries]
+    for number, name in enumerate(names, 1):
+        try:
+            return generate(name, instruction, prompt)
+        except Unavailable:
+            if number == len(names):
+                raise
+    raise Unavailable("No Gemini model is available")
 
 
 def speaker_code(line: dict) -> str:
@@ -385,9 +425,24 @@ def polish(lines: list[dict], *, model: str | None = None, characters: str | Non
     head = f"# characters: {_field(characters)}\n" if characters else ""
     prompt = head + "\n".join(f"{line['id']}|{speaker_code(line)}|{line.get('seconds', 0):g}|{_field(line['zh'])}|"
                               f"{_field(line['km'])}" for line in lines)
-    reply = generate(model or choose_model(models()), POLISH, prompt)
+    reply = ask_any(POLISH, prompt, model)
     matched = merge_compact_translation(reply, [line["id"] for line in lines])["matched"]
     return {i: text for i, text in matched.items() if _KHMER.search(text) and not re.search(r"[\u4e00-\u9fff]", text)}
+
+
+FIT = ("You shorten Khmer film dubbing that does not fit its time. Each line is "
+       "`id|speaker|seconds allowed|seconds spoken|chinese|khmer`. Rewrite the Khmer as natural colloquial speech "
+       "with fewer syllables (at least one to three fewer, more when far over), same meaning, same names and "
+       "politeness. Never drop a negation, question or number. Return `id|khmer` only.")
+
+
+def fit(lines: list[dict], *, model: str | None = None) -> dict[int, str]:
+    """{id: shorter Khmer} for lines too long to be spoken in their time."""
+    prompt = "\n".join(f"{line['id']}|{speaker_code(line)}|{line['seconds']:g}|{line['spoken']:g}|"
+                       f"{_field(line['zh'])}|{_field(line['km'])}" for line in lines)
+    reply = ask_any(FIT, prompt, model)
+    matched = merge_compact_translation(reply, [line["id"] for line in lines])["matched"]
+    return {i: t for i, t in matched.items() if _KHMER.search(t) and not re.search(r"[A-Za-z\u4e00-\u9fff]", t)}
 
 
 def translate(lines: list[dict], *, target: str = "km", style: str = "cinematic",

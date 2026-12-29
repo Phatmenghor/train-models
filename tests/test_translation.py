@@ -33,7 +33,7 @@ def test_517_lines_split_into_40_with_three_read_only_context_lines():
     before = translation.context(segments, groups[1][0], lambda s: s["speaker"])
     assert [line["zh"] for line in before] == ["台词38", "台词39", "台词40"]
     assert all(line["do_not_retranslate"] for line in before)
-    assert [len(group) for group in translation.batches(segments, translation.settings({})[0])] == [517]
+    assert [len(group) for group in translation.batches(segments, translation.settings({})[0])] == [200, 200, 117]
     assert translation.settings({"translate_batch": 5, "translate_workers": 9}) == (20, 4)
 
 
@@ -219,3 +219,47 @@ def test_the_polishing_pass_edits_drafts_and_never_blocks_the_job(tmp_path, fake
     run.save_segments(film(50))
     pipeline.translate(job(tmp_path, translate_batch=600))
     assert all(s["km"] for s in run.segments())
+
+
+def test_speaker_check_splits_one_label_joins_cut_sentences_and_ignores_bad_labels():
+    from shadow import speaker_check
+
+    lines = [{"id": i, "speaker": "S2", "start": i * 2.0, "end": i * 2.0 + 1.9, "zh": "好。", "km": "ល្អ។"}
+             for i in range(1, 4)]
+    reply = "1|S2|woman|angry|join\n2|S2|woman|neutral|-\n3|CHILD_1|girl|excited|-\n3|rm -rf|girl|warm|-"
+    answers = speaker_check.parse(reply, {1, 2, 3})
+    roles, changed = speaker_check.apply(lines, answers)
+    assert roles == {"S2": "woman", "CHILD_1": "girl"} and changed == 1
+    joined, count = speaker_check.join_sentences(lines)
+    assert count == 1 and [s["speaker"] for s in joined] == ["S2", "CHILD_1"]
+    assert joined[0]["end"] == lines[1]["end"] and joined[0]["emotion"] == "angry"
+
+
+def test_a_silent_model_is_left_at_once_and_two_of_them_end_the_wait():
+    import threading
+
+    from shadow import translation
+
+    asked, notes = [], []
+
+    def silent(model):
+        asked.append(model)
+        raise gemini.Unavailable("Gemini is unavailable: no answer from Gemini")
+
+    with pytest.raises(gemini.Unavailable):
+        translation.with_retry(silent, ["a", "b", "c"], stop=threading.Event(), report=notes.append)
+    assert asked == ["a", "b"] and "timed out" in notes[-1]
+
+
+def test_an_optional_pass_waits_less_tries_twice_and_logs_the_status(monkeypatch):
+    logged = []
+
+    def busy(path, body=None, **_):
+        raise gemini.Unavailable("busy", status=503)
+
+    monkeypatch.setattr(gemini, "call", busy)
+    monkeypatch.setattr(gemini, "models", lambda: [])
+    monkeypatch.setattr(gemini, "ranked_models", lambda _: ["a", "b", "c"])
+    with gemini.optional("polish", lambda message, level: logged.append(message)), pytest.raises(gemini.Unavailable):
+        gemini.ask_any("rules", "text")
+    assert len(logged) == 2 and "polish (a): HTTP 503 after" in logged[0]

@@ -64,11 +64,15 @@ def merge_ranges(ranges: list[tuple[int, int]], gap: int) -> list[tuple[int, int
     return merged
 
 
+# Models that have an MLX copy beside them (`<id>-mlx`), best first.
+MLX_MODELS = ("asr-whisper-large-v3-turbo", "asr-whisper-small")
+
+
 def mlx_runtime(model_id: str) -> tuple[str, Path] | None:
     """(interpreter, model folder) when this Mac can run Whisper on its GPU, else None and faster-whisper runs.
 
     SHADOW_ASR_BACKEND=faster forces the CPU engine."""
-    if os.environ.get("SHADOW_ASR_BACKEND") == "faster" or model_id != "asr-whisper-small":
+    if os.environ.get("SHADOW_ASR_BACKEND") == "faster" or model_id not in MLX_MODELS:
         return None
     python = Path(os.environ.get("SHADOW_MLX_WHISPER_PYTHON")
                   or config.ROOT / "data" / "experiments" / "asr" / "venv-mlx-whisper" / "bin" / "python")

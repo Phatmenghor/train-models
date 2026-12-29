@@ -36,11 +36,24 @@ SAME_PITCH = 0.06   # median pitches closer than this share count as the same re
 SAME_VOICE = 0.72   # cosine similarity of speaker embeddings
 
 
+# what the speaker check heard in the dialogue -> the base of that character's designed voice
+ROLE_VOICES = {"boy": PRESETS["boy"][2], "girl": PRESETS["girl"][2],
+               "young_woman": "A young woman in her early twenties", "young_man": "A young man in his early twenties",
+               "woman": "An adult woman in her thirties", "man": "An adult man in his thirties",
+               "parent_female": "A mother in her sixties, mature", "parent_male": "A father in his sixties, mature",
+               "announcer": "A female public-address announcer, crisp, formal and even"}
+
+
 def description(profile: dict, variant: int) -> str:
     gender = profile.get("gender") if profile.get("gender") in ("male", "female") else ""
     person = {"male": "man", "female": "woman"}.get(gender, "person")
     if preset := PRESETS.get(profile.get("preset")):
         return preset[2].format(person=person)
+    if role := ROLE_VOICES.get(profile.get("role")):
+        kind = "female" if "woman" in role or "girl" in role or "mother" in role or "female" in role else "male"
+        if profile.get("role") in ("boy", "girl", "announcer"):
+            return role
+        return f"{role}, {TIMBRES[kind][variant % len(TIMBRES[kind])]}"
     age = profile.get("age") or "adult"
     if age == "child":
         return PRESETS["girl" if gender == "female" else "boy"][2]

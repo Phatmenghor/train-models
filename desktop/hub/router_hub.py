@@ -896,8 +896,8 @@ class RouterHub(QWidget):
     def render_state(self) -> None:
         if not hasattr(self, "map"):
             return
-        self.map.cards["translator"].title = "Gemini Translate"
-        self.map.cards["voice"].title = "VoxCPM2 Voice"
+        for key, title in TITLES.items():
+            self.map.cards[key].title = say(title)
         fraction = self.stage_fraction()
         for key, (state, detail) in self.node_states().items():
             self.map.cards[key].fraction = fraction if state == "running" else None
@@ -991,7 +991,7 @@ class RouterHub(QWidget):
         if not self.selected:
             return
         card = self.map.cards[self.selected]
-        self.inspector_title.setText(TITLES[self.selected])
+        self.inspector_title.setText(say(TITLES[self.selected]))
         model_id = NODE_MODEL.get(self.selected)
         if self.selected == "voice":
             model_id = "tts-voxcpm2"

@@ -24,7 +24,9 @@ from shadow import captions, config, gemini, jobs, media, registry, subtitles, t
 from shadow.components import adapter_name, create
 from shadow.components.base import rss_mb
 from shadow.evaluation import translation_checks as checks
-from shadow.components.voice import VOXCPM_REFERENCE_TEXT, voxcpm_style
+from shadow.components.asr import mlx_runtime
+from shadow.components.voice import MOODS, VOXCPM_REFERENCE_TEXT, voxcpm_style
+from shadow import series, spatial, speaker_check
 from shadow.pitch import MALE_BELOW_HZ, speaker_genders
 from shadow.text import khmer
 
@@ -37,11 +39,11 @@ MODE_STAGES = {
             "mix", "subtitles", "validate"),
     "full": STAGES,
 }
-MAX_SPEEDUP = 1.15
+MAX_SPEEDUP = 1.12
 # A line that finishes long before the actor stops talking is spoken a little slower, never below this.
-MIN_SLOWDOWN = 0.90
+MIN_SLOWDOWN = 0.92
 SHORT_LINE_SHARE = 0.75
-MAX_BOUNDARY_SPEEDUP = 1.18
+MAX_BOUNDARY_SPEEDUP = 1.12
 SAFE_EARLY_SHIFT = 0.24
 MAX_BOUNDARY_SHIFT = 0.35
 MAX_GAP_ADVANCE = 1.5
@@ -177,6 +179,10 @@ class Run:
                        "audio": self.profile.separation_model, **params.get("models", {})}
         self.models.pop("translate", None)  # jobs stored by older versions may still name one
         self.models["voice"] = _voice_model(self.models.get("voice"))
+        # The larger Whisper is the default wherever the Apple GPU can run it; `asr_lightweight` keeps small.
+        if "asr" not in params.get("models", {}) and not params.get("asr_lightweight") \
+                and _installed("asr-whisper-large-v3-turbo") and mlx_runtime("asr-whisper-large-v3-turbo"):
+            self.models["asr"] = "asr-whisper-large-v3-turbo"
         # Ducking leaves the Mandarin audible under the Khmer. The separator is small, so `lite`
         # uses it whenever it is installed; {"audio": null} in `models` still turns it off.
         if self.profile.name == "lite" and "audio" not in params.get("models", {}) and _installed(LITE_SEPARATOR):
@@ -218,7 +224,7 @@ def _extract_version(run: Run) -> list[str]:
 
 def fingerprint_of_translation(params: dict) -> str:
     """`fingerprint(run, "translate")` from a job's parameters alone, for edits made outside a running job."""
-    settings = ["gemini-v2", params.get("glossary"), params.get("characters")]
+    settings = ["gemini-v2", *series.notes(params)]
     return hashlib.sha256(json.dumps(settings, sort_keys=True, default=str).encode()).hexdigest()[:16]
 
 
@@ -239,7 +245,8 @@ def fingerprint(run: "Run", stage: str) -> str:
                                *[params[k] for k in ("voice_description", "voice_style", "voice_clip",
                                                      "voice_clip_text", "cfg_value", "inference_timesteps")
                                  if params.get(k) is not None]],
-        "mix": lambda: ["steady-gain-v1", "dialogue-fit-v3", "speech-only-bed-v2", "line-loudness-duck-v1"],
+        "mix": lambda: ["steady-gain-v1", "dialogue-fit-v3", "speech-only-bed-v2", "line-loudness-duck-v1",
+                        "room-sound-v1", params.get("room_sound", True)],
         "validate": lambda: ["drift-v2"],
         "render": lambda: [params.get("container", "mp4"), _caption(params), "captions-v1"],
     }
@@ -507,7 +514,8 @@ def _judge_characters(run: Run, segments: list[dict], genders: dict) -> dict:
         if len(entry["lines"]) < 8 and len(segment["zh"]) > 3:
             entry["lines"].append(segment["zh"])
     try:
-        return gemini.describe_characters(samples)
+        with gemini.optional("character ages", run.context.log):
+            return gemini.describe_characters(samples)
     except gemini.GeminiError as error:
         run.context.log(f"Character ages were not judged: {error}", "warning")
         return {}
@@ -539,12 +547,28 @@ def _cast_voices(run: Run, segments: list[dict], profiles: dict[str, dict], job_
                 entry["clone"] = {"file": entry["reference"]["file"], "text": entry["reference"]["text"]}
         cast[name] = entry
     pitches = {name: profiles[name]["pitch_hz"] for name in cast if profiles[name].get("pitch_hz")}
-    alike = voice_cast.similar(pitches, voice_cast.embeddings(run.models["speaker"], clips))
+    prints = voice_cast.embeddings(run.models["speaker"], clips)
+    if run.params.get("series"):
+        _series_voices(run, segments, cast, profiles, counts)
+    alike = voice_cast.similar(pitches, prints)
     write_json(run.path("voice_cast.json"), {"speakers": cast, "similar": alike})
     if alike:
         run.context.log("Voices that sound alike (merge them or give them different presets): "
                         + ", ".join("+".join(item["speakers"]) for item in alike[:10]), "warning")
     return cast
+
+
+def _series_voices(run: Run, segments: list[dict], cast: dict, profiles: dict, counts: dict) -> None:
+    """Returning characters of the series keep the voice they had in earlier episodes."""
+    source = run.path("original_dialogue.wav")
+    if not source.is_file():
+        return
+    with TemporaryDirectory(dir=run.directory) as folder:
+        clips = voice_cast.speaker_clips(source, segments, Path(folder))
+        prints = voice_cast.embeddings(run.models["speaker"], clips)
+    found = series.apply(run.params["series"], cast, prints, profiles, counts)
+    for speaker, identifier in found.items():
+        cast[speaker]["series_id"] = identifier
 
 
 # Semitones given to the second, third... character sharing one voice and gender, so they can be told apart.
@@ -574,7 +598,7 @@ def _dialogue_slot(segments: list[dict], index: int) -> float:
     return max(0.01, segment["end"] - segment["start"], next_start - segment["start"] - 0.05)
 
 
-def _polish_translation(run: Run, segments: list[dict], size: int = 200) -> None:
+def _polish_translation(run: Run, segments: list[dict], size: int = 40) -> None:
     """Let Gemini edit its own drafts with the whole scene in view. A busy service only costs the polish."""
     if not run.params.get("translate_polish", True) or run.params.get("translate_mode") == "web" \
             or not gemini.configured():
@@ -590,9 +614,12 @@ def _polish_translation(run: Run, segments: list[dict], size: int = 200) -> None
         run.context.check()
         chunk = lines[first:first + size]
         try:
-            better = gemini.polish(chunk, characters=run.params.get("characters"))
+            glossary, characters = series.notes(run.params)
+            terms = "; ".join(f"{k} = {v}" for k, v in (glossary or {}).items())
+            with gemini.optional("polish", run.context.log):
+                better = gemini.polish(chunk, characters="; ".join(filter(None, [characters, terms])) or None)
         except gemini.GeminiError as error:
-            run.context.log(f"Translation was not polished: {error}", "warning")
+            run.context.log(f"Polish skipped: {error}", "warning")
             break
         for identifier, text in better.items():
             index, segment = by_id[identifier]
@@ -607,6 +634,42 @@ def _polish_translation(run: Run, segments: list[dict], size: int = 200) -> None
         run.save_segments(segments)
     if changed:
         run.context.log(f"Polished {changed}/{len(lines)} lines")
+
+
+def _check_speakers(run: Run, segments: list[dict]) -> list[dict]:
+    """Let the dialogue correct who speaks, how they feel and which lines are one sentence."""
+    if not run.params.get("speaker_check", True) or run.params.get("translate_mode") == "web" \
+            or run.mode == "subtitle" or not gemini.configured() or any(s.get("speaker_checked") for s in segments):
+        return segments
+    try:
+        glossary, characters = series.notes(run.params)
+        with gemini.optional("speaker check", run.context.log):
+            answers = speaker_check.ask(segments, notes="; ".join(filter(None, [
+                characters, *(f"{k} = {v}" for k, v in (glossary or {}).items())])))
+    except gemini.GeminiError as error:
+        run.context.log(f"Speaker check skipped: {error}", "warning")
+        return segments
+    roles, changed = speaker_check.apply(segments, answers)
+    segments, joined = speaker_check.join_sentences(segments)
+    for segment in segments:
+        segment["speaker_checked"] = True
+    profiles = read_json(run.path("speakers.json"), {})
+    kept = {}
+    for name in sorted({s.get("speaker", "S1") for s in segments}):
+        profile = profiles.get(name) or {"name": name, "voice": "neutral"}
+        if (role := roles.get(name)) and not profile.get("gender_manual"):
+            gender, age = speaker_check.ROLES[role]
+            measured = profile.get("pitch_hz")
+            if role != "announcer" and (measured is None or age == "child" or 150 <= measured <= 190):
+                profile["gender"] = gender
+            profile.setdefault("gender", gender)
+            profile.update(age=age, role=role)
+        kept[name] = profile
+    write_json(run.path("speakers.json"), kept)
+    run.save_segments(segments)
+    run.context.log(f"Speaker check: {changed} lines given to another character, {joined} cut sentences joined, "
+                    f"{len(kept)} characters")
+    return segments
 
 
 def _translate_with_gemini(run: Run, segments: list[dict], positions: dict, wanted: set) -> None:
@@ -670,8 +733,8 @@ def _translate_with_gemini(run: Run, segments: list[dict], positions: dict, want
         status()
 
     status()
-    options = {"style": run.params.get("style") or "cinematic", "glossary": run.params.get("glossary"),
-               "characters": run.params.get("characters")}
+    glossary, characters = series.notes(run.params)
+    options = {"style": run.params.get("style") or "cinematic", "glossary": glossary, "characters": characters}
     failure = translation.run(segments, todo, workers=workers, options=options, check=run.context.check,
                               report=report, done=done)
     if failure:
@@ -704,6 +767,7 @@ def translate(run: Run) -> dict:
     run.save_segments(segments)
     _translate_with_gemini(run, segments, positions, wanted)
     _polish_translation(run, segments)
+    segments = _check_speakers(run, segments)
     for index in checks.duplicate_neighbours([(s["zh"], s.get("km", "")) for s in segments]):
         segments[index]["translation_flags"] = sorted({*segments[index].get("translation_flags", []), "duplicate"})
     run.save_segments(segments)
@@ -794,12 +858,17 @@ def synthesize(run: Run) -> dict:
             variant = profile["voxcpm_variant"]
             description, seed = cast[speaker]["description"], cast[speaker]["seed"]
             identity = [speaker, model_id, revision, description, seed, VOXCPM_REFERENCE_TEXT]
+            character = cast[speaker].get("series_id")
             key = hashlib.sha256(json.dumps(identity).encode()).hexdigest()[:24]
             # A preset's anchor is designed once and shared by every film; other voices belong to their film.
             anchors = config.DATA / "voices" / "presets" if profile.get("preset") else run.path("voice_references")
             reference = anchors / f"{key}.wav"
+            if character:  # one recording for the whole series, with its emotion variants beside it
+                reference = series.folder(run.params["series"]) / "voices" / f"{character}.wav"
             style = voxcpm_style(segment.get("emotion")) or run.params.get("voice_style") or ""
-            options = {"description": description, "seed": seed, "reference": reference, "style": style}
+            mood = segment.get("emotion") if segment.get("emotion") in MOODS else ""
+            options = {"description": description, "seed": seed, "reference": reference, "style": style,
+                       "mood": mood}
             if clip := run.params.get("voice_clip"):
                 options.update(clip=config.safe_path(clip, roots=(config.INPUTS,)),
                                clip_text=run.params.get("voice_clip_text") or "")
@@ -811,6 +880,10 @@ def synthesize(run: Run) -> dict:
             if "ៗ" in (segment.get("km") or ""):
                 inputs.append("spoken-repetition-v1")  # re-voice clips made before the sign was expanded
             inputs.append("slow-short-lines-v1")
+            if character:
+                inputs.append(["series", run.params["series"], character])
+            if mood:
+                inputs.append(["mood-reference-v1", mood])
             signature = hashlib.sha256(json.dumps(inputs, sort_keys=True).encode()).hexdigest()[:16]
             if (target.exists() and segment.get("audio", {}).get("signature") == signature
                     and segment["id"] not in wanted and ("clip" in options or reference.is_file())):
@@ -868,12 +941,54 @@ def synthesize(run: Run) -> dict:
         if last_voxcpm_error is not None:
             raise RuntimeError(f"Speech synthesis failed for every line: {last_voxcpm_error}") from last_voxcpm_error
         raise RuntimeError("Speech synthesis failed for every line")
+    if _shorten_long_lines(run, segments):
+        return synthesize(run)  # only the rewritten lines are voiced again
     voiced = [s["audio"] for s in segments if s.get("audio", {}).get("generation_seconds") is not None]
     spoken, took = sum(a["natural_seconds"] for a in voiced), sum(a["generation_seconds"] for a in voiced)
     return {"failed_segments": failed, "speaker_models": {s: p.get("model_id") for s, p in profiles.items()},
             "generation_seconds": round(took, 1), "speech_seconds": round(spoken, 1),
             "rtf": round(took / spoken, 2) if spoken else None,
             "voice_peak_memory_mb": getattr(voice, "peak_memory_mb", None)}
+
+
+def _shorten_long_lines(run: Run, segments: list[dict]) -> int:
+    """Once per line: ask for shorter Khmer where the voice needs more than the speed limit to fit."""
+    if not run.params.get("fit_to_slot", True) or run.params.get("translate_mode") == "web" \
+            or not gemini.configured():
+        return 0
+    lines = []
+    for index, segment in enumerate(segments):
+        audio, slot = segment.get("audio") or {}, _dialogue_slot(segments, index)
+        if (audio.get("natural_seconds", 0) > slot * MAX_SPEEDUP and not segment.get("km_manual")
+                and not segment.get("fit_tried")):
+            lines.append({"id": segment["id"], "zh": segment["zh"], "km": segment["km"],
+                          "speaker": segment.get("speaker", "S1"), "seconds": round(slot, 1),
+                          "spoken": round(audio["natural_seconds"], 1), "index": index})
+    if not lines:
+        return 0
+    shorter: dict[int, str] = {}
+    try:
+        with gemini.optional("fit-to-time", run.context.log):
+            for first in range(0, len(lines), 40):
+                shorter.update(gemini.fit(lines[first:first + 40]))
+    except gemini.GeminiError as error:
+        run.context.log(f"Fit-to-time skipped: {error}", "warning")
+    if not shorter:
+        return 0
+    changed = 0
+    for line in lines:
+        segment = segments[line["index"]]
+        segment["fit_tried"] = True
+        text = khmer.normalize(shorter.get(line["id"], ""))
+        if text and len(text) < len(segment["km"]):
+            segment.setdefault("km_draft", segment["km"])
+            segment["km"] = text
+            segment["translation_flags"] = checks.check(segment["zh"], text, line["seconds"])
+            segment.pop("audio", None)
+            changed += 1
+    run.save_segments(segments)
+    run.context.log(f"Fit to time: {len(lines)} lines too long, {changed} rewritten shorter")
+    return changed
 
 
 def schedule(segments: list[dict]) -> list[tuple[float, str]]:
@@ -1019,6 +1134,9 @@ def mix(run: Run) -> dict:
     segments = run.segments()
     clips = fit_boundary_clips(segments, run.directory, float(info["duration"]))
     run.save_segments(segments)
+    if run.params.get("room_sound", True):
+        clips = spatial.place_in_room(clips, segments, read_json(run.path("speakers.json"), {}),
+                                      run.path("spatial"))
     dialogue = media.place_clips(run.path("khmer_dialogue.wav"), clips, info["duration"],
                                  level=media.LINE_LOUDNESS)
     bed, original_share = run.path("background.wav"), None

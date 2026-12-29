@@ -36,6 +36,11 @@ VOXCPM_STYLES = {
 VOXCPM_REFERENCE_TEXT = "ថ្ងៃនេះអាកាសធាតុល្អណាស់។ យើងអាចដើរលេងជុំវិញភូមិ ហើយនិយាយគ្នាបន្តិច។"
 
 
+# Emotions that get their own reference recording. The words direct that recording only, never a film line.
+MOODS = {"angry": "tense, angry, raised voice", "excited": "urgent and excited, quick",
+         "warm": "warm, soft and gentle"}
+
+
 def voxcpm_style(emotion: str | None) -> str:
     label = (emotion or "").strip().lower()
     if label == "whispering":
@@ -144,7 +149,7 @@ class VoxCPMVoice(Component):
     def synthesize(self, text: str, target: Path, pronunciations: dict | None = None, seed: int = 555,
                    *, description: str = "An adult speaker with a clear, steady voice",
                    reference: Path | None = None, style: str = "", clip: Path | None = None,
-                   clip_text: str = "") -> Path:
+                   clip_text: str = "", mood: str = "") -> Path:
         text = khmer.verbalize(text, pronunciations)
         if not text.strip():
             raise ValueError("The text contains nothing this voice can pronounce")
@@ -168,8 +173,28 @@ class VoxCPMVoice(Component):
                 if sf.info(clip).frames == 0:
                     raise RuntimeError("VoxCPM generated an empty character reference")
                 clip.replace(reference)
+        if mood in MOODS:
+            reference = self._mood_reference(reference, mood, seed)
         # Delivery comes from the reference audio alone: a written instruction such as "(sad)" can be read aloud.
         self._generate(text, target, seed, prompt_wav_path=str(reference.resolve()), prompt_text=VOXCPM_REFERENCE_TEXT)
+        return target
+
+
+    def _mood_reference(self, neutral: Path, mood: str, seed: int) -> Path:
+        """The same voice performing `mood`, designed once by cloning the neutral reference.
+
+        A recording much longer than the neutral one has probably read the instruction aloud: it is not used."""
+        target = neutral.with_name(f"{neutral.stem}-{mood}.wav")
+        if not target.is_file():
+            with TemporaryDirectory(dir=neutral.parent) as staging:
+                clip = Path(staging) / "mood.wav"
+                self._generate(f"({MOODS[mood]}){VOXCPM_REFERENCE_TEXT}", clip, seed,
+                               ref_wav_path=str(neutral.resolve()))
+                usable = 0 < sf.info(clip).duration <= sf.info(neutral).duration * 1.45
+                if usable:
+                    clip.replace(target)
+                else:
+                    target.write_bytes(neutral.read_bytes())
         return target
 
 

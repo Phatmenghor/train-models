@@ -60,3 +60,65 @@ def test_over_split_and_tiny_speakers_are_merged_without_chaining_or_crossing_ge
     lines = {"S1": 40, "S2": 10, "S3": 30, "S4": 8, "S5": 1}
     merged = voice_cast.merge(voices, lines, {"S1": "female", "S2": "female", "S3": "female", "S4": "male"})
     assert merged == {"S2": "S1", "S5": "S3"}
+
+
+def test_a_mood_reference_is_cloned_once_and_rejected_when_the_instruction_was_read_out(tmp_path):
+    import numpy as np
+    import soundfile as sf
+
+    from shadow.components.voice import VoxCPM2Voice
+
+    voice = VoxCPM2Voice.__new__(VoxCPM2Voice)
+    neutral = tmp_path / "v.wav"
+    sf.write(neutral, np.zeros(48000, dtype="float32"), 48000)
+    calls, length = [], {"seconds": 1.0}
+
+    def generate(text, target, seed, **prompt):
+        calls.append(prompt)
+        sf.write(target, np.ones(int(48000 * length["seconds"]), dtype="float32") * 0.1, 48000)
+
+    voice._generate = generate
+    good = voice._mood_reference(neutral, "angry", 1)
+    assert sf.info(good).duration == 1.0 and voice._mood_reference(neutral, "angry", 1) == good and len(calls) == 1
+    assert "ref_wav_path" in calls[0]
+    length["seconds"] = 3.0
+    assert sf.info(voice._mood_reference(neutral, "warm", 1)).duration == 1.0
+
+
+def test_series_characters_keep_their_voice_in_the_next_episode(tmp_path, monkeypatch):
+    import numpy as np
+
+    from shadow import config, series
+
+    monkeypatch.setattr(config, "DATA", tmp_path)
+    mother, son = np.array([1, 0, 0], dtype="float32"), np.array([0, 1, 0], dtype="float32")
+    profiles = {"S1": {"gender": "female", "role": "parent_female"}, "S2": {"gender": "male"}}
+    first = {"S1": {"seed": 7, "description": "mother", "pitch_offset": 0},
+             "S2": {"seed": 8, "description": "son", "pitch_offset": 0}}
+    series.apply("Later Years", first, {"S1": mother, "S2": son}, profiles, {"S1": 9, "S2": 2})
+    assert list(series.cast("Later Years")) == ["C01"]  # two lines do not make a main character
+    second = {"S4": {"seed": 99, "description": "other", "pitch_offset": 2}}
+    found = series.apply("Later Years", second, {"S4": mother * 0.9 + son * 0.1}, {"S4": {"gender": "female"}},
+                         {"S4": 9})
+    assert found == {"S4": "C01"} and second["S4"]["seed"] == 7 and second["S4"]["description"] == "mother"
+
+
+def test_series_glossary_reaches_the_compact_prompt(tmp_path, monkeypatch):
+    import json
+
+    from shadow import config, gemini, series
+
+    monkeypatch.setattr(config, "DATA", tmp_path)
+    series.folder("drama").mkdir(parents=True)
+    (series.folder("drama") / "glossary.json").write_text(json.dumps(
+        {"names": {"刘红艳": "លីវ ហុងយាន"}, "pronouns": {"mother -> son": "ម៉ាក់ / កូន"}}), encoding="utf-8")
+    glossary, characters = series.notes({"series": "drama"})
+    prompt = gemini.compact([{"id": 1, "speaker": "S1", "zh": "刘红艳来了。"}], glossary=glossary, characters=characters)
+    assert "刘红艳 = លីវ ហុងយាន" in prompt and "ម៉ាក់ / កូន" in prompt
+
+
+def test_announcements_sound_like_a_loudspeaker_and_people_like_a_room():
+    from shadow import spatial
+
+    assert spatial.line_filter("announcer") == spatial.PA_FILTER == spatial.line_filter(None, "ANNOUNCER_1")
+    assert spatial.line_filter("woman", "S1") == spatial.ROOM_FILTER

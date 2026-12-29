@@ -279,7 +279,8 @@ def instruction(target: str, style: str) -> str:
     return text + "\n\n" + FORMAT
 
 
-FORMAT = ("Lines arrive as `id|speaker|chinese`. A speaker starting with M is a man, F a woman; the number tells "
+FORMAT = ("Lines arrive as `id|speaker|seconds|chinese`. seconds is the time the line has: the Khmer must be "
+          "speakable within it, so say it shorter when needed. A speaker starting with M is a man, F a woman; the number tells "
           "characters apart. Lines starting with # are earlier context: use them for names and pronouns, never "
           "return them.\nReply with nothing but one line per id, `id|khmer`, and no other text.")
 
@@ -305,7 +306,11 @@ def compact(lines: list[dict], *, glossary: dict | None = None, characters: str 
              if any(k in line["zh"] for line in lines)]
     head += [f"# {speaker_code(c)}|{_field(c['zh'])}" + (f"|{_field(c['km'])}" if c.get("km") else "")
              for c in context or []]
-    return "\n".join(head + [f"{line['id']}|{speaker_code(line)}|{_field(line['zh'])}" for line in lines])
+    def row(line: dict) -> str:
+        limit = f"{line['seconds']:g}|" if line.get("seconds") else ""
+        return f"{line['id']}|{speaker_code(line)}|{limit}{_field(line['zh'])}"
+
+    return "\n".join(head + [row(line) for line in lines])
 
 
 def merge_compact_translation(reply: str, expected) -> dict:
@@ -321,7 +326,8 @@ def merge_compact_translation(reply: str, expected) -> dict:
         if not separator or not head.isdigit():
             continue
         identifier, text = int(head), text.strip().strip("|`").strip()
-        # A stray `|angry` must never reach the voice as words.
+        # An echoed time limit or a stray `|angry` must never reach the voice as words.
+        text = re.sub(r"^\d+(\.\d+)?\s*\|", "", text)
         rest, separator, last = text.rpartition("|")
         emotion = last.strip().lower() if separator and last.strip().lower() in EMOTIONS else None
         text = " ".join((rest if emotion else text).replace("|", " ").split())

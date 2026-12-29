@@ -34,6 +34,7 @@ def export(folder: Path, params: dict) -> list[str]:
     prompts = []
     for number, group in enumerate(groups, 1):
         lines = [{"id": segments[i]["id"], "speaker": name(segments[i]), "zh": segments[i]["zh"],
+                  "seconds": round(_dialogue_slot(segments, i), 1),
                   "gender": profiles.get(segments[i].get("speaker", "S1"), {}).get("gender") or "unknown"}
                  for i in group if not segments[i].get("km")]
         if not lines:

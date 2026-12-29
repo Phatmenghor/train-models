@@ -39,8 +39,9 @@ def test_517_lines_split_into_40_with_three_read_only_context_lines():
 
 def test_request_is_one_compact_line_per_subtitle():
     lines = [{"id": 1, "zh": "你到底|想干什么？", "speaker": "S2", "gender": "male"},
-             {"id": 2, "zh": "别吵了。", "speaker": "妈妈", "gender": "female"}]
-    assert gemini.compact(lines) == "1|M2|你到底 想干什么？\n2|F:妈妈|别吵了。"
+             {"id": 2, "zh": "别吵了。", "speaker": "妈妈", "gender": "female", "seconds": 1.5}]
+    assert gemini.compact(lines) == "1|M2|你到底 想干什么？\n2|F:妈妈|1.5|别吵了。"
+    assert gemini.merge_compact_translation(f"2|1.5|{KHMER}", [2])["matched"] == {2: KHMER}
     reply = f"Sure:\n```\n1|{KHMER}|angry\n2|{KHMER}\n```"
     merged = gemini.merge_compact_translation(reply, [1, 2])
     assert merged["matched"] == {1: KHMER, 2: KHMER} and merged["emotions"] == {1: "angry"}
@@ -149,7 +150,7 @@ def test_web_bridge_finishes_what_the_api_could_not(tmp_path, fake_gemini):
         pipeline.translate(run)
     assert not asked
     prompts = web_bridge.export(tmp_path, run.params)
-    assert len(prompts) == 3 and "\n1|S1|台词1\n" in prompts[0] and "\n1|S1|台词1\n" not in prompts[1]
+    assert len(prompts) == 3 and "\n1|S1|1.9|台词1\n" in prompts[0] and "\n1|S1|1.9|台词1\n" not in prompts[1]
 
     reply = "```\n" + "\n".join(f"{i}|{KHMER}|happy" for i in range(1, 20)) + "\n20|还是中文|calm\n99|x|calm\n```"
     report = web_bridge.import_reply(tmp_path, run.params, reply)

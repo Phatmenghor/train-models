@@ -437,6 +437,11 @@ class RouterHub(QWidget):
         self.quota_view.setWordWrap(True)
         for label, widget in (("Quota tier", self.quota_tier), ("Quota left today (app's estimate)", self.quota_view)):
             form.addRow(label, widget)
+        self.visual_hints = QCheckBox("Send frames to Gemini")
+        self.visual_hints.setObjectName("inspector_visual_hints")
+        self.visual_hints.setChecked(self.config.visual_hints)
+        self.visual_hints.toggled.connect(lambda on: (self.set_config(visual_hints=on), self.render_inspector()))
+        form.addRow(self.visual_hints)
         self.latency_button = self._button("hub_latency", "Check Gemini latency", self.check_latency)
         form.addRow(self.latency_button)
         self.web_box = QWidget()
@@ -920,7 +925,7 @@ class RouterHub(QWidget):
             label = ("sep-uvr · CPU" if key == "separator"
                      else f"READY · {asr_engine()[1]}" if key == "asr" else "READY · CPU")
             states[key] = ("ready", label) if self.installed(model_id) else ("missing", "MISSING")
-        states["translator"] = ("ready", "TEXT ONLY") if self.gemini_ready() else ("missing", "NO KEY")
+        states["translator"] = ("ready", "READY") if self.gemini_ready() else ("missing", "NO KEY")
         states["voice"] = (("ready", f"48kHz · {device_name(self.hardware)}")
                            if self.installed("tts-voxcpm2") else ("missing", "NOT INSTALLED"))
         folder = Path(self.config.output_folder).name if self.config.output_folder else "APP DATA"
@@ -1102,7 +1107,9 @@ class RouterHub(QWidget):
         if self.job and self.job.get("error") and card.state == "error":
             lines.append(self.job["error"][:300])
         if self.selected == "translator":
-            lines.append(say("Only text is sent to Gemini; audio and video stay on this computer."))
+            lines.append(say("Text and one small frame per line are sent to Gemini; audio and video files stay on "
+                             "this computer." if self.config.visual_hints and self.config.translator_mode == "api"
+                             else "Only text is sent to Gemini; audio and video stay on this computer."))
         if self.selected == "voice" and self.config.voice_mode == "clone":
             lines.append(say("Only clone a voice you have permission to use."))
         self.inspector_info.setText("\n".join(line for line in lines if line))
@@ -1133,7 +1140,7 @@ class RouterHub(QWidget):
         """Only measured or recorded values; anything not measured says so."""
         engine, stages = ENGINES[key]
         if key == "translator":
-            engine = "Google Gemini API · text only"
+            engine = "Google Gemini API"
         if key == "voice":
             engine = "openbmb/VoxCPM2 4-bit · 48 kHz"
         if key == "asr":

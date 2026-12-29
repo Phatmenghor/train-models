@@ -28,6 +28,9 @@ TIMBRES = {"male": ("very deep bass voice", "bright tenor voice", "husky, gravel
                     "nasal, thin voice", "full, booming voice"),
            "female": ("low alto voice", "high, bright soprano voice", "husky, smoky voice", "soft, breathy voice",
                       "nasal, thin voice", "round, resonant voice")}
+# an older character never gets a bright or light voice
+OLDER_TIMBRES = {"male": ("very deep bass voice", "husky, gravelly voice", "full, booming voice"),
+                 "female": ("low alto voice", "husky, smoky voice", "round, resonant voice")}
 DELIVERIES = ("speaking at a natural, lively pace", "speaking briskly", "with a lilting melody", "in a flat, dry manner")
 CLIP_SECONDS = (3.0, 10.0)
 MERGE_AT = 0.75     # cosine similarity of two groups' average voices above which they are one character
@@ -40,7 +43,8 @@ SAME_VOICE = 0.72   # cosine similarity of speaker embeddings
 ROLE_VOICES = {"boy": PRESETS["boy"][2], "girl": PRESETS["girl"][2],
                "young_woman": "A young woman in her early twenties", "young_man": "A young man in his early twenties",
                "woman": "An adult woman in her thirties", "man": "An adult man in his thirties",
-               "parent_female": "A mother in her sixties, mature", "parent_male": "A father in his sixties, mature",
+               "parent_female": "A mother in her sixties, aged, slightly hoarse voice",
+               "parent_male": "A father in his sixties, aged, slightly hoarse voice",
                "announcer": "A female public-address announcer, crisp, formal and even"}
 
 
@@ -53,7 +57,8 @@ def description(profile: dict, variant: int) -> str:
         kind = "female" if "woman" in role or "girl" in role or "mother" in role or "female" in role else "male"
         if profile.get("role") in ("boy", "girl", "announcer"):
             return role
-        return f"{role}, {TIMBRES[kind][variant % len(TIMBRES[kind])]}"
+        timbres = (OLDER_TIMBRES if profile["role"].startswith("parent") else TIMBRES)[kind]
+        return f"{role}, {timbres[variant % len(timbres)]}"
     age = profile.get("age") or "adult"
     if age == "child":
         return PRESETS["girl" if gender == "female" else "boy"][2]

@@ -20,6 +20,7 @@ from tempfile import TemporaryDirectory
 import numpy as np
 import soundfile as sf
 
+from shadow import contact_sheets
 from shadow import captions, config, gemini, jobs, media, registry, subtitles, translation, voice_cast
 from shadow.components import adapter_name, create
 from shadow.components.base import rss_mb
@@ -673,10 +674,14 @@ def _settle_characters(run: Run, segments: list[dict], roles: dict[str, str]) ->
                 profile.update(role="announcer", gender="female", age="adult")
             elif name.startswith("CHILD"):
                 profile["age"] = "child"
-        if (role := roles.get(name)) and not profile.get("gender_manual"):
+        votes = [s["gender_age"] for s in segments if s.get("speaker", "S1") == name and s.get("gender_age")]
+        seen = max(votes, key=votes.count) if votes else None
+        if seen:
+            profile["gender_age"] = seen
+        if (role := gemini.ARCHETYPES.get(seen) or roles.get(name)) and not profile.get("gender_manual"):
             gender, age = speaker_check.ROLES[role]
             measured = profile.get("pitch_hz")
-            if role != "announcer" and (measured is None or age == "child" or 150 <= measured <= 190):
+            if seen or (role != "announcer" and (measured is None or age == "child" or 150 <= measured <= 190)):
                 profile["gender"] = gender
             profile.setdefault("gender", gender)
             profile.update(age=age, role=role)
@@ -685,6 +690,21 @@ def _settle_characters(run: Run, segments: list[dict], roles: dict[str, str]) ->
     run.save_segments(segments)
     run.context.log(f"{len(kept)} characters, {joined} cut sentences joined")
     return segments
+
+
+def _add_frames(run: Run, segments: list[dict], positions: dict, lines: list[dict]) -> None:
+    """Give each line to translate a small frame from its middle; the request tiles them into contact sheets."""
+    run.context.log("Taking one frame per line for Gemini to judge age and sex")
+    found = 0
+    for line in lines:
+        run.context.check()
+        segment = segments[positions[line["id"]]]
+        frame = contact_sheets.grab(run.source, (segment["start"] + segment["end"]) / 2,
+                                    run.path(f"frames/{line['id']}-{round(segment['start'] * 1000)}.jpg"))
+        if frame:
+            line["frame"] = str(frame)
+            found += 1
+    run.context.log(f"Frames: {found}/{len(lines)} lines; {-(-found // 20)} contact sheets go to Gemini with the text")
 
 
 def _translate_with_gemini(run: Run, segments: list[dict], positions: dict, wanted: set) -> None:
@@ -706,6 +726,8 @@ def _translate_with_gemini(run: Run, segments: list[dict], positions: dict, want
     if not todo:
         return
     untranslated = lambda: sum(open_line(s) and not s.get("km") for s in segments)
+    if run.params.get("translate_mode") != "web" and run.params.get("visual_hints", True) and gemini.configured():
+        _add_frames(run, segments, positions, [line for _, lines, _ in todo for line in lines])
     if run.params.get("translate_mode") == "web":
         raise jobs.JobBlocked(f"Waiting for Gemini Web: {untranslated()} lines to translate. Open the Gemini "
                            "Translate node, copy each batch, import the replies, then press RESUME.")

@@ -18,6 +18,7 @@ class HubConfig:
     translator_mode: str = "api"  # api | web
     batch_size: int = 200  # a reply for this many arrives well inside the time limit
     workers: int = 2
+    visual_hints: bool = True  # small frames go to Gemini with the text, to judge age and sex
     clone_film_voices: bool = False  # the user confirms they may clone this film's actors
     theme: str = "dark"
 
@@ -27,7 +28,8 @@ class HubConfig:
         for item in fields(cls):
             value = settings.value(f"hub/{item.name}")
             if value not in (None, ""):
-                setattr(config, item.name, type(getattr(config, item.name))(value))
+                kind = type(getattr(config, item.name))
+                setattr(config, item.name, str(value).lower() == "true" if kind is bool else kind(value))
         if config.batch_size == 600:  # the earlier default: a full episode in one request times out
             config.batch_size = 200
         return config
@@ -38,7 +40,7 @@ class HubConfig:
 
     def translate_params(self) -> dict:
         return {"translate_mode": self.translator_mode, "translate_batch": self.batch_size,
-                "translate_workers": self.workers}
+                "translate_workers": self.workers, "visual_hints": self.visual_hints}
 
     def job_params(self, source: str, uploaded_clip: str = "") -> dict:
         params = {"input": source, "mode": self.mode, "models": {"voice": "tts-voxcpm2"},

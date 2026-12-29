@@ -92,7 +92,7 @@ def join_sentences(segments: list[dict]) -> tuple[list[dict], int]:
     return joined, len(segments) - len(joined)
 
 
-def take(segment: dict, label: str, continues: bool | None) -> None:
+def take(segment: dict, label: str, continues: bool | None, gender_age: str | None = None) -> None:
     """Put the one-request answer about a line on it: who says it and whether the sentence carries on."""
     if not segment.get("speaker_manual") and label != segment.get("speaker") and _NAME.fullmatch(label):
         segment.setdefault("speaker_heard", segment.get("speaker", "S1"))  # what diarization said
@@ -100,3 +100,5 @@ def take(segment: dict, label: str, continues: bool | None) -> None:
         segment.pop("audio", None)
     segment["sentence_continues"] = bool(continues)
     segment["one_shot"] = True
+    if gender_age in gemini.ARCHETYPES:
+        segment["gender_age"] = gender_age

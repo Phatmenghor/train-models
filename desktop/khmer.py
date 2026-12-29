@@ -65,7 +65,9 @@ KM = {
     "Gemini API (Auto)": "Gemini API (ស្វ័យប្រវត្តិ)", "Gemini Web (Pro Bridge)": "Gemini Web (ដោយដៃ)",
     "cfg_value": "កម្រិតតាមការណែនាំ (cfg)", "inference_timesteps": "ចំនួនជំហានបង្កើតសំឡេង",
     "DONE": "រួច", "CACHED": "មានស្រាប់", "Total": "សរុប", "Quota tier": "ប្រភេទគណនី",
-    "Quota left today (app's estimate)": "កូតានៅសល់ថ្ងៃនេះ (ប៉ាន់ស្មាន)", "Quota left": "កូតានៅសល់", "FAILED": "បរាជ័យ", "PAUSED": "បានផ្អាក", "STARTING": "ចាប់ផ្តើម",
+    "Quota left today (app's estimate)": "កូតានៅសល់ថ្ងៃនេះ (ប៉ាន់ស្មាន)", "Quota left": "កូតានៅសល់", "Send frames to Gemini": "ផ្ញើរូបភាពទៅ Gemini",
+    "Text and one small frame per line are sent to Gemini; audio and video files stay on this computer.":
+        "អត្ថបទ និងរូបភាពតូចមួយក្នុងមួយជួរត្រូវបានផ្ញើទៅ Gemini។ ឯកសារសំឡេង និងវីដេអូនៅលើកុំព្យូទ័រនេះ។", "FAILED": "បរាជ័យ", "PAUSED": "បានផ្អាក", "STARTING": "ចាប់ផ្តើម",
 }
 _PATTERNS = ((r"(\d+) QUEUED", r"\1 រង់ចាំ"), (r"(\d+) FILMS?", r"\1 ការងារ"), (r"(\w+) SELECTED", r"បានជ្រើស \1"),
              (r"(\d+/\d+) batches cached · (\d+) lines left", r"រួច \1 សំណើ · នៅសល់ \2 បន្ទាត់"))

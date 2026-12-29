@@ -6,3 +6,4 @@ transformers
 sentencepiece
 huggingface_hub
 setuptools>=84.1
+pillow>=10.1  # contact sheets of film frames

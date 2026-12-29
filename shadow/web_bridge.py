@@ -90,7 +90,8 @@ def import_reply(folder: Path, params: dict, reply: str) -> dict:
                                     "translated_by": "gemini.google.com", "provider": "gemini-web"},
                           _dialogue_slot(segments, index))
         if identifier in merged["speakers"]:
-            speaker_check.take(segment, merged["speakers"][identifier], merged["continues"].get(identifier))
+            speaker_check.take(segment, merged["speakers"][identifier], merged["continues"].get(identifier),
+                               merged["archetypes"].get(identifier))
         accepted.setdefault(number, []).append(segment)
     for number, lines in accepted.items():
         translation.save_batch(folder, number, fingerprint, lines)

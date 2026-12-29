@@ -6,6 +6,7 @@ A rate-limited account waits as long as Google asks; rotation is for availabilit
 """
 from __future__ import annotations
 
+import base64
 import hashlib
 from contextlib import contextmanager
 import json
@@ -19,6 +20,7 @@ import urllib.request
 from pathlib import Path
 
 from shadow import config
+from shadow import contact_sheets
 from shadow import quota as quota_log
 
 BASE_URL = "https://generativelanguage.googleapis.com/v1beta"
@@ -387,10 +389,13 @@ def choose_model(available: list[str]) -> str:
     return ranked_models(available)[0]
 
 
-def generate(model: str, instruction: str, prompt: str) -> str:
+def generate(model: str, instruction: str, prompt: str, images: list[bytes] | None = None) -> str:
     began = time.monotonic()
     try:
         body = {"contents": [{"role": "user", "parts": [{"text": prompt}]}], "generationConfig": {"temperature": 0.3}}
+        body["contents"][0]["parts"] += [{"inlineData": {"mimeType": "image/jpeg",
+                                                         "data": base64.b64encode(image).decode()}}
+                                         for image in images or []]
         if model.startswith("gemma"):  # not every Gemma takes a system instruction
             body["contents"][0]["parts"].insert(0, {"text": instruction})
         else:
@@ -416,7 +421,7 @@ STYLES = {"cinematic": "professional movie dubbing", "modern": "modern everyday 
           "historical": "historical Chinese drama", "romance": "romantic drama", "family": "family drama",
           "comedy": "comedy", "action": "action film", "formal": "respectful, formal speech"}
 EMOTIONS = ("neutral", "calm", "happy", "sad", "angry", "excited", "surprised", "serious", "whisper", "warm")
-def instruction(target: str, style: str) -> str:
+def instruction(target: str, style: str, frames: bool = False) -> str:
     text = (f"You are a screenplay translator and dubbing director. Translate Mandarin film dialogue into "
             f"{LANGUAGES[target]} for {STYLES.get(style, STYLES['cinematic'])}, as a voice actor would perform it. "
             "Translate meaning and intention, not word order. The Mandarin comes from speech recognition and can "
@@ -431,7 +436,19 @@ def instruction(target: str, style: str) -> str:
         text += (" Choose pronouns and politeness from how the speakers are related in the story, not from "
                  "their sex alone. Drop an obvious subject, avoid stiff written forms, and use particles only "
                  "where a native speaker would.")
-    return text + "\n\n" + FORMAT
+    return text + "\n\n" + FORMAT + ("\n" + FRAMES if frames else "")
+
+
+# age and sex of a character -> what the voice casting calls it
+ARCHETYPES = {"older_woman": "parent_female", "adult_woman": "woman", "young_woman": "young_woman",
+              "older_man": "parent_male", "adult_man": "man", "child_girl": "girl", "child_boy": "boy",
+              "announcer": "announcer"}
+FRAMES = ("The attached pictures are contact sheets of film frames. Each tile is from the middle of the line whose "
+          "id is in its corner. A frame often shows the listener or a wide shot instead of the speaker, so weigh "
+          "it together with the dialogue. Judge only apparent age group and sex of the film character; do not "
+          "identify anyone. Because pictures are attached, reply instead with "
+          "`id|final_speaker|gender_age|emotion|cont|khmer`, where gender_age is one of "
+          f"{', '.join(ARCHETYPES)} and stays the same on every line of a speaker.")
 
 
 FORMAT = ("Lines arrive as `id|speaker|start_ms|end_ms|chinese` in scene order; `# speakers:` gives each label's "
@@ -531,7 +548,7 @@ def merge_compact_translation(reply: str, expected) -> dict:
     texts and what did not match: missing, duplicate (the first one wins) and unknown ids."""
     wanted = list(expected)
     matched, emotions, duplicate, unknown = {}, {}, [], []
-    speakers, continues = {}, {}
+    speakers, continues, archetypes = {}, {}, {}
     for line in reply.splitlines():
         head, separator, text = line.strip().strip("`").partition("|")
         head = head.strip(" \t>*-|")
@@ -540,7 +557,9 @@ def merge_compact_translation(reply: str, expected) -> dict:
         identifier, text = int(head), text.strip().strip("|`").strip()
         # Gemini sometimes echoes the input (`id|F1|2.5|khmer`) or adds `|angry`: none of that may be spoken.
         fields = [field.strip() for field in text.split("|")]
-        label = None
+        label = archetype = None
+        if len(fields) >= 5 and fields[2].lower() in EMOTIONS and fields[3] in ("0", "1"):
+            archetype = fields.pop(1).lower()
         if len(fields) >= 4 and fields[1].lower() in EMOTIONS and fields[2] in ("0", "1"):
             label, mood, carries = fields[0], fields[1].lower(), fields[2] == "1"
             fields = fields[3:]
@@ -557,10 +576,12 @@ def merge_compact_translation(reply: str, expected) -> dict:
         elif text:
             if label is not None:
                 speakers[identifier], emotion, continues[identifier] = label, mood, carries
+                if archetype in ARCHETYPES:
+                    archetypes[identifier] = archetype
             matched[identifier] = text
             if emotion:
                 emotions[identifier] = emotion
-    return {"matched": matched, "emotions": emotions, "speakers": speakers, "continues": continues, "expected": len(wanted),
+    return {"matched": matched, "emotions": emotions, "speakers": speakers, "continues": continues, "archetypes": archetypes, "expected": len(wanted),
             "missing": [i for i in wanted if i not in matched], "duplicate": duplicate, "unknown": unknown}
 
 
@@ -633,15 +654,28 @@ def translate(lines: list[dict], *, target: str = "km", style: str = "cinematic"
 
     def ask(wanted: list[dict], task: str) -> dict[int, str]:
         prompt = f"# {task}\n" + compact(wanted, glossary=glossary, characters=characters, context=context)
-        digest = hashlib.sha256(f"{model}\n{instruction(target, style)}\n{prompt}".encode()).hexdigest()
+        frames = [(line["id"], Path(line["frame"])) for line in wanted if line.get("frame")]
+        images = contact_sheets.sheets(frames) if frames else []
+        rules = instruction(target, style, bool(images))
+        digest = hashlib.sha256(f"{model}\n{rules}\n{prompt}".encode())
+        for image in images:
+            digest.update(image)
+        digest = digest.hexdigest()
         stored = cache / f"{digest}.json"
         if stored.is_file():
             answer = json.loads(stored.read_text(encoding="utf-8"))
         else:
             ids = [line["id"] for line in wanted]
-            merged = merge_compact_translation(generate(model, instruction(target, style), prompt), ids)
+            try:
+                reply = generate(model, rules, prompt, *([images] if images else []))
+            except GeminiError as error:
+                if not images or error.status != 400:  # a model that takes no pictures gets the text alone
+                    raise
+                reply = generate(model, instruction(target, style), prompt)
+            merged = merge_compact_translation(reply, ids)
             answer = [{"id": i, "text": text, "emotion": merged["emotions"].get(i),
-                       "speaker": merged["speakers"].get(i), "cont": merged["continues"].get(i)}
+                       "speaker": merged["speakers"].get(i), "cont": merged["continues"].get(i),
+                       "gender_age": merged["archetypes"].get(i)}
                       for i, text in merged["matched"].items()]
             if not merged["missing"]:
                 cache.mkdir(parents=True, exist_ok=True)
@@ -649,7 +683,7 @@ def translate(lines: list[dict], *, target: str = "km", style: str = "cinematic"
         if emotions is not None:
             emotions.update({item["id"]: item["emotion"] for item in answer if item.get("emotion") in EMOTIONS})
             # who speaks and whether the sentence carries on travel in the same mapping, under pair keys
-            emotions.update({("speaker", item["id"]): (item["speaker"], item.get("cont"))
+            emotions.update({("speaker", item["id"]): (item["speaker"], item.get("cont"), item.get("gender_age"))
                              for item in answer if item.get("speaker")})
         return {item["id"]: item["text"] for item in answer}
 

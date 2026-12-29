@@ -1,6 +1,6 @@
 # History (append-only; newest last)
 
-Not needed to resume. Read only to find out why something was done. Details are in `reports/final/` and `git log`.
+Not needed to resume. Read only to find out why something was done. Details are in `git log`.
 
 ## 2026-12-26
 - Fixed Whisper timestamp errors that played dubbed speech up to 73 s early; earlier movie figures were wrong.
@@ -51,3 +51,4 @@ Not needed to resume. Read only to find out why something was done. Details are 
 - 2026-12-29: 24 voice steps and voice polish; new three-tab interface with multi-video queue and outputs tab (344 tests).
 
 - 2026-12-29: folder groups, mirrored video-only output, series reference file, warm batch worker, dark theme only.
+- 2026-12-29: cleanup approved by the owner: about 26 GB (unused experiment files, training data, exports, jobs, old translation models, old notes and check scripts) moved to the Trash.

@@ -1,4 +1,4 @@
-"""`python -m shadow.training <config.yaml>`: train without the job queue (notebooks, rented GPUs).
+"""`python -m shadow.training <config.yaml>`: train without the job queue (rented GPUs).
 
 Running the same command again resumes. Ctrl+C or SIGTERM saves a checkpoint and exits.
 """

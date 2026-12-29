@@ -31,8 +31,8 @@ application and does not integrate with Shadow Translator.
 | ASR | faster-whisper | Whisper small | not needed until baseline error is measured |
 | Speaker | sherpa-onnx diarization | pyannote 3.0 segmentation + CAM++ | not supported |
 | Audio | sherpa-onnx separation | Spleeter 2-stem | not supported |
-| Translate | CTranslate2 / transformers / llama.cpp | NLLB-200 600M (non-commercial) | see TRAINING.md |
-| Voice | VITS | facebook/mms-tts-khm | see TRAINING.md |
+| Translate | CTranslate2 / transformers / llama.cpp | NLLB-200 600M (non-commercial) | |
+| Voice | VITS | facebook/mms-tts-khm | |
 
 ## Movie test pipeline
 `shadow/pipeline.py`. Stages: probe, extract, scenes, separate, transcribe, speakers, translate,

@@ -7,14 +7,7 @@ Stable reference. **Start with [CHECKPOINT.md](CHECKPOINT.md)**, which says what
 next; open this file only when you need a rule, a decision or a command. Past work is in
 [HISTORY.md](HISTORY.md). Never write secrets, personal details or private media into any of them.
 
-## Read next
-
-1. [reports/final/FULL_REPORT_2026-12-27.md](reports/final/FULL_REPORT_2026-12-27.md): status, models, measurements, UI testing.
-2. [reports/final/TIMING_AND_QUALITY_2026-12-26.md](reports/final/TIMING_AND_QUALITY_2026-12-26.md): movie quality history.
-
-`PROJECT_STATUS.md`, `REMAINING_TASKS.md`, `KNOWN_ISSUES.md`, `AGENT_TASKS.md`, `FINAL_REPORT.md` and
-`DEVELOPMENT_PROGRESS.md` are **older** (2026-12-26 or earlier, partly about Windows). Where they differ,
-this file and the two reports win.
+Old reports and status files were removed on 2026-12-29; `git log` still has them.
 
 ## Owner's rules
 
@@ -55,14 +48,10 @@ Codex: `codex exec -s read-only -o out.txt "prompt" < /dev/null`. Antigravity:
 
 ## State of the product
 
-- Pushed through commit `e165d9a`. Desktop UI tested by real clicks; fixes are committed.
-- Best 15-minute video: `data/macos-preview/outputs/spring_15min_best_v5_ai_edited/movie_khmer.mp4`
-  (AI-edited text; some Mandarin still audible; no Khmer speaker has checked it).
-- Local translation is weak (about 40 of 60 lines correct in a blind AI scoring); prompting did not help.
-- Not clicked for real: Import Modern Movie, Browse, dataset import, evaluation, optimization, training.
+- Gemini (text only) translates, VoxCPM2 4-bit speaks. Old jobs, exports, training data and the local translation
+  models were moved to the Trash on 2026-12-29, so earlier dubs cannot be reopened.
+- No Khmer speaker has approved a dub.
 
 ## Needs the owner
 
-Film dialogue and Khmer recordings reviewed by a person; a modern or longer film; a Khmer speaker to
-approve dubs; a Windows computer; the Windows migration archive (`~/Shadow-Migration-20261226/`, not on
-this Mac); authorization for any full training run.
+Film dialogue and Khmer recordings reviewed by a person; a Khmer speaker to approve dubs; a Windows computer.

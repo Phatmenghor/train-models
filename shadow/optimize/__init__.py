@@ -1,1 +1,1 @@
-"""Model optimisation with before/after measurement. See docs/OPTIMIZATION.md."""
+"""Model optimisation with before/after measurement."""

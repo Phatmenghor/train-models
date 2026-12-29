@@ -71,7 +71,7 @@ Server field names, job stages, messages and error texts are shown as the server
 ## Tests
 
 `tests/test_desktop.py` starts the real API on a random localhost port, clicks the real widgets and runs
-queued jobs with the real worker function. It also saves screenshots to `docs/screenshots/`.
+queued jobs with the real worker function.
 
 ```bash
 docker run --rm --memory 2g -v "<project>:/app" shadow-ai-studio:test python -m pytest tests/test_desktop.py

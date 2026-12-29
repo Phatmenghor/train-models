@@ -245,7 +245,7 @@ def test_batch_and_memory_limits_for_six_gigabytes():
     assert recommend_batch_size("lora", _gpu())["batch_size"] == 4
     assert recommend_batch_size("full", _gpu())["batch_size"] == 2
     assert recommend_batch_size("lora", _gpu("Tesla T4", 15360))["batch_size"] == 15
-    # 483.9M parameters (measured, docs/TRAINING_READINESS.md) on a 6 GB card.
+    # 483.9M parameters (measured) on a 6 GB card.
     with pytest.raises(ValueError, match="adafactor"):
         trainer.check_full_weight_memory(483_900_000, "adamw", 6 * 2**30)
     trainer.check_full_weight_memory(483_900_000, "adafactor", 6 * 2**30)

@@ -1,6 +1,0 @@
-﻿model,device,chrf,bleu_char,lines,seconds,lines_s,tokens_s,limit_hits,warm_s,load_s,rss_mib,movie_s
-mt-hymt2-1.8b-gguf extended,CUDA,36.8,41.12,100,189.307,0.528,99.68,8,,,,5.285
-mt-hymt2-1.8b-gguf,CUDA,29.47,28.94,100,157.126,0.636,87.43,73,,,,3.909
-mt-m2m100-418m,CPU,28.64,30.66,100,208.261,0.48,27.03,,0.000644,10.067,1373.3671875,2.596
-mt-nllb-600m,CPU,38.49,43.36,100,195.206,0.512,25.4,,0.000508,4.234,1251.3515625,2.98
-Hy-MT selective retry,CUDA,37.44,42.33,100,241.501,0.414,,0,,,,5.285

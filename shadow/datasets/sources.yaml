@@ -86,7 +86,7 @@ sources:
     size_note: 826 MB (866086951 bytes)
     notes: >-
       With `limit`, a few clips per speaker are read from the remote zip and are ready to import as a voice
-      dataset. Full archive: unzip, then import line_index.tsv with columns and speaker_pattern (docs/DATASETS.md).
+      dataset. Full archive: unzip, then import line_index.tsv with columns and speaker_pattern.
       No per-speaker consent forms are distributed.
     sample:
       reader: openslr42

@@ -6,4 +6,3 @@ data/
 .pytest_cache/
 *.log
 .env
-reports/recovery/

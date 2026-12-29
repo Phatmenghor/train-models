@@ -19,14 +19,6 @@ __pycache__/
 *.mp4
 *.wav
 Shadow-*.zip
-reports/recovery/*
-!reports/recovery/benchmarks.csv
-!reports/recovery/cards.json
-!reports/recovery/checksums.json
-!reports/recovery/pytest.json
-!reports/recovery/gpu.md
-!reports/recovery/pipeline.md
-!reports/recovery/dashboard.md
 
 # Downloaded test films: never committed
 test_media/

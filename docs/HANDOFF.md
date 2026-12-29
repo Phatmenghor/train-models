@@ -1,6 +1,6 @@
 # Continue on another computer
 
-State: 2026-12-25. Read [TRAINING_READINESS.md](TRAINING_READINESS.md) for what works and what does not.
+State: 2026-12-25. Current state: [../CHECKPOINT.md](../CHECKPOINT.md).
 
 ## What Git does not carry
 Everything under `data/` and `.env`. The database (jobs, datasets, approvals) is a Docker volume, so
@@ -46,11 +46,11 @@ if Debian downloads crawl, set a nearby mirror in `.env`.
    This is the main blocker; nothing public is large and clearly licensed.
 2. Decide whether the product must be commercial. NLLB and the MMS voice are non-commercial.
 3. Have a Khmer speaker rate translations and the voice (Evaluation page).
-4. On a GPU: run `notebooks/` or `scripts/gpu/`, starting with a short LoRA run on M2M100 418M.
+4. On a GPU: run `scripts/gpu/`, starting with a short LoRA run on M2M100 418M.
 5. Benchmark Hy-MT2 1.8B (Apache-2.0) as a teacher or replacement; it has never been run here.
 6. Try the desktop app on Windows: `.\scripts\shadow.ps1 ui` (needs Python on the host; untested there).
 
 ## For an AI assistant picking this up
-Start with this file, `TRAINING_READINESS.md`, `CONTRACTS.md`. Rules from the owner: this is a lab, not
+Start with this file and `CONTRACTS.md`. Rules from the owner: this is a lab, not
 the Shadow Translator app, and must not modify it; no full-scale training, GPU purchase or paid service
 without explicit approval; only licensed data and consented voices; report only measured results.

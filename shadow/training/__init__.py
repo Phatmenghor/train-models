@@ -1,1 +1,1 @@
-"""Training of the translation and speech-recognition models. See docs/TRAINING.md."""
+"""Training of the translation and speech-recognition models."""

@@ -188,7 +188,7 @@ def test_running_stage_shows_progress_and_a_live_message(qtbot, window):
     qtbot.wait(50)
     hub.apply_jobs([job_row(message="transcribe 40%")])
     assert hub.map.cards["asr"].fraction == 0.4
-    assert "Transcribing Chinese speech… [32%]" in hub.summary.text()
+    assert "Transcribing Chinese speech... [32%]" in hub.summary.text()
     assert "RAM " in hub.device.text()
     hub.apply_jobs([job_row("completed", "validate")])
     assert "RAM " not in hub.device.text() and not hub.map.animation.isActive()

@@ -64,7 +64,7 @@ KM = {
     "Export Output": "នាំចេញ", "Final Ready": "រួចរាល់", "STUDIO": "ស្ទូឌីយោ",
     "Gemini API (Auto)": "Gemini API (ស្វ័យប្រវត្តិ)", "Gemini Web (Pro Bridge)": "Gemini Web (ដោយដៃ)",
     "cfg_value": "កម្រិតតាមការណែនាំ (cfg)", "inference_timesteps": "ចំនួនជំហានបង្កើតសំឡេង",
-    "DONE": "រួច", "FAILED": "បរាជ័យ", "PAUSED": "បានផ្អាក", "STARTING": "ចាប់ផ្តើម",
+    "DONE": "រួច", "CACHED": "មានស្រាប់", "FAILED": "បរាជ័យ", "PAUSED": "បានផ្អាក", "STARTING": "ចាប់ផ្តើម",
 }
 _PATTERNS = ((r"(\d+) QUEUED", r"\1 រង់ចាំ"), (r"(\d+) FILMS?", r"\1 ការងារ"), (r"(\w+) SELECTED", r"បានជ្រើស \1"),
              (r"(\d+/\d+) batches cached · (\d+) lines left", r"រួច \1 សំណើ · នៅសល់ \2 បន្ទាត់"))

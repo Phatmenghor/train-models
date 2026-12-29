@@ -86,6 +86,16 @@ def device_name(hardware: dict) -> str:
     return "CPU"
 
 
+def asr_engine() -> tuple[str, str]:
+    """(engine, device) the next transcription will use: the Apple GPU when an MLX Whisper is installed."""
+    from shadow.components.asr import MLX_MODELS, mlx_runtime
+
+    for model in MLX_MODELS:
+        if mlx_runtime(model):
+            return f"mlx-whisper {model.removeprefix('asr-whisper-')}", "MPS"
+    return "faster-whisper small", "CPU"
+
+
 class RouterHub(QWidget):
     def __init__(self, app, config: HubConfig | None = None):
         super().__init__()
@@ -150,6 +160,7 @@ class RouterHub(QWidget):
         QLabel#hub_device, QLabel#hub_status {{ border: 1px solid {c['control_border']}; border-radius: 9px;
             padding: 1px 9px; }}
         QPushButton, QToolButton, QComboBox {{ min-height: 20px; padding: 2px 10px; }}
+        QPushButton#hub_language {{ font-size: 15px; }}
         QPushButton#hub_start {{ background: {c['primary']}; border: 1px solid {c['primary_border']};
             color: #ffffff; font-weight: 700; }}
         QPushButton#hub_start:hover {{ background: {c['primary_hover']}; }}
@@ -215,6 +226,7 @@ class RouterHub(QWidget):
             layout.addWidget(widget)
         layout.addStretch(1)
         language = self._button("hub_language", "EN / ខ្មែរ", self.app.toggle_language)
+        language.ensurePolished()
         language.setMinimumWidth(language.sizeHint().width() + 18)  # Khmer glyphs are wider than their advance
         layout.addWidget(language)
         layout.addWidget(self._button("hub_theme", self.text["theme"], self.toggle_theme))
@@ -842,7 +854,8 @@ class RouterHub(QWidget):
         for key in ("ffmpeg", "mux"):
             states[key] = ("ready" if self.ffmpeg else "missing", version)
         for key, model_id in NODE_MODEL.items():
-            label = "sep-uvr · CPU" if key == "separator" else "READY · CPU"
+            label = ("sep-uvr · CPU" if key == "separator"
+                     else f"READY · {asr_engine()[1]}" if key == "asr" else "READY · CPU")
             states[key] = ("ready", label) if self.installed(model_id) else ("missing", "MISSING")
         states["translator"] = ("ready", "TEXT ONLY") if self.gemini_ready() else ("missing", "NO KEY")
         states["voice"] = (("ready", f"48kHz · {device_name(self.hardware)}")
@@ -863,12 +876,19 @@ class RouterHub(QWidget):
         status = job["status"]
         if status in (*ACTIVE, "failed", "paused", "completed"):
             reached = len(ORDER) if status == "completed" else ORDER.index(current)
+            reused = self.reused_stages(job)
             for key in ORDER[:reached]:
-                states[key] = ("done", states[key][1])
+                stages = ENGINES[key][1]
+                detail = states[key][1]
+                if stages:
+                    detail = "CACHED" if reused.issuperset(stages) else "DONE"
+                states[key] = ("done", detail)
             if status in ACTIVE:
                 batch = re.match(r"batch (\d+/\d+) · (\dx)", job.get("message") or "")
-                states[current] = ("running", f"BATCH {batch[1]} · {batch[2]}" if current == "translator" and batch
-                                   else DOING.get(job.get("stage"), ("STARTING",))[0])
+                doing = DOING.get(job.get("stage"), ("STARTING",))[0]
+                if current == "translator" and batch:  # a short film goes to Gemini in one request
+                    doing = f"1-SHOT · {batch[1]}" if batch[1].endswith("/1") else f"BATCH {batch[1]} · {batch[2]}"
+                states[current] = ("running", doing)
             elif status in ("failed", "paused"):
                 states[current] = ("error", status.upper())
         path = Path(job["params"]["input"])
@@ -878,6 +898,16 @@ class RouterHub(QWidget):
             states["output"] = ("done", "COMPLETE")
             states["ready"] = ("done", "FINAL READY")
         return states
+
+    def reused_stages(self, job: dict) -> set[str]:
+        """Stages of this job that were copied from an earlier job on the same film."""
+        from shadow import jobs
+
+        try:
+            rows = jobs.logs(job["id"], search="reused the result")
+        except Exception:  # no job database yet: nothing to call cached
+            return set()
+        return {row["message"].split(":", 1)[0] for row in rows}
 
     def _short(self, text: str, otherwise: str) -> str:
         """A name is shown in full or not at all; the hover preview always has the whole of it."""
@@ -957,7 +987,7 @@ class RouterHub(QWidget):
         word = self.text["active" if busy else "idle"]
         if busy:
             doing = say(DOING.get(self.job.get("stage"), ("", "Starting"))[1])
-            parts = [f"[● {word}]", f"{doing}… [{percent}%]", *self.timing()]
+            parts = [f"[● {word}]", f"{doing}... [{percent}%]", *self.timing()]
         else:
             readable = [row["message"] for row in self.log_rows if "{" not in row["message"]]  # not raw data
             last = say(self.message or (readable[-1] if readable else "Ready: choose a film"))
@@ -1043,6 +1073,8 @@ class RouterHub(QWidget):
             engine = "Google Gemini API · text only"
         if key == "voice":
             engine = "openbmb/VoxCPM2 4-bit · 48 kHz"
+        if key == "asr":
+            engine = asr_engine()[0]
         rows = [("Engine", engine.format(ffmpeg=self.ffmpeg or "missing")), ("Status", self.map.cards[key].status)]
         if key == "input" and self.job:
             rows.append(("File", Path(self.job["params"]["input"]).name))
@@ -1060,7 +1092,8 @@ class RouterHub(QWidget):
             return rows
         cloud = key == "translator"
         accelerated = key == "voice"
-        rows.append(("Device", "Google cloud" if cloud else device_name(self.hardware) if accelerated else "CPU"))
+        device = device_name(self.hardware) if accelerated else asr_engine()[1] if key == "asr" else "CPU"
+        rows.append(("Device", "Google cloud" if cloud else device))
         report = self._read(self.job, "processing_report.json", None) or self._read(
             self.last_done, "processing_report.json", {})
         measured = [report.get("stages", {}).get(stage) for stage in stages]

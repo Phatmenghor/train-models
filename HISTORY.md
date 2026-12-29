@@ -40,3 +40,4 @@ Not needed to resume. Read only to find out why something was done. Details are 
 - Hub polish (SVG icons, hover previews, live load). VoxCPM2 4-bit installed; 30 s film end to end in the app: 164 s, 4 lines overran. Tests 293 passed.
 - Removed VITS/MMS/VoxPocket, voice training and the local film translator; VoxCPM2 and Gemini only; per-film reuse of separation and transcript. Real 30 s renders 101 s then 31 s. Tests 278 passed.
 - 2026-12-29: Real 20 min episode dubbed (515+ lines, job 322dd8160072). Compact Gemini translation (517/517 in one request, 71 s vs 198 s), Gemini Web bridge, MLX Whisper, character voice cast, smoother mix, hub watch mode. 21 GB of old runs deleted at the user's request. Tests 293 passed.
+- 2026-12-29: Fixed spoken speaker codes, added line time limits (overruns 184 -> 22), speaker merging, Khmer interface; QA of job ddd4b014ff96. Tests 296 passed.

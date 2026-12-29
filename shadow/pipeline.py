@@ -108,7 +108,7 @@ def _voice_model(requested: str | None) -> str:
 
 def _voice_tuning(run: "Run") -> dict:
     return {"cfg_value": max(1.0, min(float(run.params.get("cfg_value") or 2.0), 5.0)),
-            "inference_timesteps": max(4, min(int(run.params.get("inference_timesteps") or 8), 50))}
+            "inference_timesteps": max(4, min(int(run.params.get("inference_timesteps") or 24), 50))}
 
 
 def _voxcpm_edits(run: "Run") -> list:
@@ -249,7 +249,7 @@ def fingerprint(run: "Run", stage: str) -> str:
                                  if params.get(k) is not None],
                                *voice_memory.chosen(params)],
         "mix": lambda: ["steady-gain-v1", "dialogue-fit-v3", "speech-only-bed-v2", "line-loudness-duck-v1",
-                        "room-sound-v1", params.get("room_sound", True), *voice_memory.effects(params)],
+                        "room-sound-v1", "voice-polish-v1", params.get("room_sound", True), *voice_memory.effects(params)],
         "validate": lambda: ["drift-v2"],
         "render": lambda: [params.get("container", "mp4"), _caption(params), "captions-v1"],
     }

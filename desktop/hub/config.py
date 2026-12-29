@@ -12,7 +12,7 @@ class HubConfig:
     clip: str = ""  # an authorized reference recording on this computer
     clip_text: str = ""
     cfg_value: float = 2.0
-    inference_timesteps: int = 8
+    inference_timesteps: int = 24  # chosen by ear over 8
     mode: str = "full"  # full | dub | subtitle
     output_folder: str = ""
     translator_mode: str = "api"  # api | web
@@ -32,6 +32,8 @@ class HubConfig:
                 setattr(config, item.name, str(value).lower() == "true" if kind is bool else kind(value))
         if config.batch_size == 600:  # the earlier default: a full episode in one request times out
             config.batch_size = 200
+        if config.inference_timesteps == 8:  # the earlier default
+            config.inference_timesteps = 24
         return config
 
     def save(self, settings) -> None:

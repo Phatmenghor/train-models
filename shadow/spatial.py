@@ -11,6 +11,11 @@ PHONE_FILTER = "highpass=f=300,lowpass=f=3400,acompressor=threshold=-18dB:ratio=
 PRESETS = {"phone": PHONE_FILTER, "pa_reverb": PA_FILTER, "indoor_warm": ROOM_FILTER}
 
 
+# Before the room: less rumble, mud and harsh "s", a little more clarity, a steadier level.
+POLISH_FILTER = ("highpass=f=70,deesser=i=0.3,equalizer=f=250:t=q:w=1:g=-2,equalizer=f=3500:t=q:w=1:g=2,"
+                 "acompressor=threshold=-20dB:ratio=2:attack=10:release=150")
+
+
 def line_filter(role: str | None, speaker: str = "", effect: str | None = None) -> str:
     if effect in PRESETS:  # chosen for the line or the character
         return PRESETS[effect]
@@ -29,7 +34,8 @@ def place_in_room(clips: list[tuple[float, Path]], segments: list[dict], profile
         speaker = speakers.get(clip.name, "")
         target = folder / clip.name
         effect = chosen.get(clip.name) or (effects or {}).get(speaker)
-        media.ffmpeg("-i", str(clip), "-af", line_filter(profiles.get(speaker, {}).get("role"), speaker, effect),
+        room = line_filter(profiles.get(speaker, {}).get("role"), speaker, effect)
+        media.ffmpeg("-i", str(clip), "-af", f"{POLISH_FILTER},{room}",
                      "-ac", "1", "-ar", str(media.MIX_RATE), "-c:a", "pcm_s16le", str(target))
         placed.append((start, target))
     return placed

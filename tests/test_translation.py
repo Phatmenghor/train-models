@@ -197,3 +197,8 @@ def test_times_from_silence_free_audio_return_to_the_original():
     segments = [{"start": 0.5, "end": 1.5, "words": []}, {"start": 2.0, "end": 3.5, "words": []}]
     asr.restore_times(segments, speech)
     assert [(s["start"], s["end"]) for s in segments] == [(1.5, 2.5), (10.0, 11.5)]
+
+
+def test_an_echoed_speaker_code_or_time_limit_is_never_part_of_the_line():
+    reply = f"1|F1|{KHMER}\n2|M12|2.5|{KHMER}|sad\n3|F:妈妈|{KHMER}\n4|F2 {KHMER}"
+    assert gemini.merge_compact_translation(reply, [1, 2, 3, 4])["matched"] == {i: KHMER for i in range(1, 5)}

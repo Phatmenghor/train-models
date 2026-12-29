@@ -313,6 +313,10 @@ def compact(lines: list[dict], *, glossary: dict | None = None, characters: str 
     return "\n".join(head + [row(line) for line in lines])
 
 
+_KHMER = re.compile(r"[\u1780-\u17ff]")
+_ECHOED_CODE = re.compile(r"^(?:SPEAKER_?|[MFS])\d+\s*[:\-]?\s+(?=.*[\u1780-\u17ff])")
+
+
 def merge_compact_translation(reply: str, expected) -> dict:
     """Match the `id|khmer` lines of a reply to the ids that were asked for.
 
@@ -326,8 +330,11 @@ def merge_compact_translation(reply: str, expected) -> dict:
         if not separator or not head.isdigit():
             continue
         identifier, text = int(head), text.strip().strip("|`").strip()
-        # An echoed time limit or a stray `|angry` must never reach the voice as words.
-        text = re.sub(r"^\d+(\.\d+)?\s*\|", "", text)
+        # Gemini sometimes echoes the input (`id|F1|2.5|khmer`) or adds `|angry`: none of that may be spoken.
+        fields = [field.strip() for field in text.split("|")]
+        while len(fields) > 1 and not _KHMER.search(fields[0]):
+            fields.pop(0)
+        text = _ECHOED_CODE.sub("", "|".join(fields))
         rest, separator, last = text.rpartition("|")
         emotion = last.strip().lower() if separator and last.strip().lower() in EMOTIONS else None
         text = " ".join((rest if emotion else text).replace("|", " ").split())

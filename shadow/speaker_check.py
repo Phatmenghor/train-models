@@ -16,6 +16,7 @@ ROLES = {"boy": ("male", "child"), "girl": ("female", "child"), "young_woman": (
 EMOTIONS = ("neutral", "angry", "excited", "warm")
 _NAME = re.compile(r"S\d+(_?[A-Z])?|ANNOUNCER(_\d)?|CHILD(_\d)?")
 JOIN_GAP, JOIN_SECONDS = 0.4, 10.0
+SHORT_LINE, SHORT_GAP, SHORT_JOIN = 1.3, 0.3, 6.0  # a fragment spoken on its own sounds chopped
 INSTRUCTION = (
     "You check the speaker labels of a Chinese film scene that an audio model assigned. Each line is "
     "`id|speaker|start-end seconds|chinese|khmer`, in order. Read it as a conversation. Keep the given label "
@@ -74,16 +75,25 @@ def apply(segments: list[dict], answers: dict[int, dict]) -> tuple[dict[str, str
 
 
 def join_sentences(segments: list[dict]) -> tuple[list[dict], int]:
-    """One clip for a sentence that speech recognition cut in two: same speaker, hardly any gap."""
+    """One clip for a sentence that speech recognition cut in two, or for a very short line beside another:
+    same speaker, hardly any gap."""
     joined: list[dict] = []
     for segment in segments:
         last = joined[-1] if joined else None
-        if (last and last.get("speaker") == segment.get("speaker") and segment["start"] - last["end"] < JOIN_GAP
-                and segment["end"] - last["start"] <= JOIN_SECONDS and last.get("km") and segment.get("km")
-                and not (last.get("km_manual") or segment.get("km_manual"))
-                and (last.get("sentence_continues") or not re.search(r"[。！？!?.…]$", last["zh"]))):
-            zh = last["zh"].rstrip("。") + ("，" if not last["zh"].endswith(("，", "、")) else "") + segment["zh"]
-            last.update(end=segment["end"], zh=zh, km=f"{last['km'].rstrip('។')} {segment['km']}",
+        same = (last and last.get("speaker") == segment.get("speaker") and last.get("km") and segment.get("km")
+                and not (last.get("km_manual") or segment.get("km_manual")))
+        gap = segment["start"] - last["end"] if same else 0.0
+        length = segment["end"] - last["start"] if same else 0.0
+        unfinished = same and gap < JOIN_GAP and length <= JOIN_SECONDS and (
+            last.get("sentence_continues") or not re.search(r"[。！？!?.…]$", last["zh"]))
+        short = same and gap < SHORT_GAP and length <= SHORT_JOIN \
+            and min(last["end"] - last["start"], segment["end"] - segment["start"]) < SHORT_LINE
+        if unfinished or short:
+            mark = "" if last["zh"].endswith(("，", "、", "？", "！", "?", "!")) else "，"
+            zh = last["zh"].rstrip("。") + mark + segment["zh"]
+            # a finished sentence keeps its ending, so the voice still pauses there
+            first = last["km"].rstrip("។") if unfinished else last["km"]
+            last.update(end=segment["end"], zh=zh, km=f"{first} {segment['km']}",
                         sentence_continues=segment.get("sentence_continues", False))
             last.pop("audio", None)
             last.pop("words", None)

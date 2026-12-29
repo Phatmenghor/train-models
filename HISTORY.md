@@ -46,3 +46,4 @@ Not needed to resume. Read only to find out why something was done. Details are 
 - 2026-12-29: Frame sheets for age/sex, voice bank and voice memory, voice swap panel, per-line sound, phone/hall/room presets; 3 min run with frames (job 10d99d14fe85). Tests 333 passed.
 - 2026-12-29: Re-translated the 3 min clip with gemini-4-helium: overruns 11 -> 2, late 7 -> 0; announcer and child have own voices; translation timeout 90 -> 180 s.
 - 2026-12-29: Downloaded MLX Whisper large-v3-turbo (now default) and re-dubbed the 3 min clip (job 9cada93e37dc); short passes now reach a high-quota model. Tests 334 passed.
+- 2026-12-29: Short lines joined with their neighbour and less slowing; 3 min clip long 5 -> 2, late 3 -> 2. Tests 335 passed.

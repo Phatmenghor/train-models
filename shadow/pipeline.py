@@ -43,7 +43,7 @@ MODE_STAGES = {
 }
 MAX_SPEEDUP = 1.12
 # A line that finishes long before the actor stops talking is spoken a little slower, never below this.
-MIN_SLOWDOWN = 0.92
+MIN_SLOWDOWN = 0.97  # slowing further is heard as a drawl
 SHORT_LINE_SHARE = 0.75
 MAX_BOUNDARY_SPEEDUP = 1.12
 SAFE_EARLY_SHIFT = 0.24

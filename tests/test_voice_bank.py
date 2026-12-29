@@ -83,3 +83,14 @@ def test_a_single_line_can_be_given_a_sound_and_an_emotion(tmp_path, monkeypatch
     (tmp_path / "segments.json").write_text(json.dumps([{"id": 1, "zh": "a", "km": "b", "audio": {}}]))
     line = pipeline_api.edit_segment.__wrapped__("job", 1, pipeline_api.SegmentEdit(fx="phone", emotion="angry"))
     assert (line["fx"], line["emotion"], "audio" in line) == ("phone", "angry", False)
+
+
+def test_a_very_short_line_is_spoken_with_its_neighbour():
+    from shadow import speaker_check
+
+    def line(i, start, end, speaker="S1"):
+        return {"id": i, "start": start, "end": end, "speaker": speaker, "zh": "好。", "km": "ល្អ។"}
+
+    joined, fewer = speaker_check.join_sentences([line(1, 0, 0.7), line(2, 0.7, 1.5), line(3, 1.5, 2.2, "S2"),
+                                                  line(4, 3.0, 5.0, "S2")])
+    assert fewer == 1 and [s["id"] for s in joined] == [1, 3, 4] and joined[0]["km"] == "ល្អ។ ល្អ។"

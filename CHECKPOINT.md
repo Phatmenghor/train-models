@@ -2,7 +2,7 @@
 
 **Saved:** 2026-12-29 20:30. On `main`, pushed.
 
-## Done (host 334 passed. Docker images not rebuilt. Nothing below is human-listened)
+## Done (host 335 passed. Docker images not rebuilt. Nothing below is human-listened)
 - One Gemini request (speaker, age/sex, emotion, joining, Khmer) with numbered frame sheets; Web Bridge is text only.
 - Voice bank, voice memory, drawer swap/re-voice, per-line emotion/effect in Review.
 - MLX Whisper large-v3-turbo downloaded (1.6 GB, `models/asr-whisper-large-v3-turbo-mlx`), now the default: clearly
@@ -11,6 +11,9 @@
 - 3 min best Chinese and Khmer: job `9cada93e37dc`, `movie_khmer.mp4` (gemini-helium text, 3 duplicate
   speaker labels merged and ages set by hand): 69 lines, 5 long (max 0.73 s), 3 late (max 0.73 s).
   Older 3 min versions are in the Trash (`shadow-older-3min-2026-12-29`).
+
+- Smoother voices: very short neighbouring lines are joined, slowing limited to 0.97. Same job, `movie_khmer (2).mp4`
+  (compare with `movie_khmer.mp4`): 57 lines, 2 long, 2 late (max 0.51 s).
 
 ## Next
 1. User listens to the new clip and the bank voices.

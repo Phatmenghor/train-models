@@ -33,6 +33,8 @@ _KEY = re.compile(r"[A-Za-z0-9_.\-]{20,200}")
 class GeminiError(RuntimeError):
     """A failure that is safe to show: it never carries a key or a request."""
 
+    status: int | None = None
+
 
 class Unavailable(GeminiError):
     """No account can take the request now; `retry_after` is when one can. `status` is the HTTP code and
@@ -226,7 +228,9 @@ def call(path: str, body: dict | None = None, *, account_id: str | None = None) 
                 continue
             _record(account["id"], failed=True)
             if error.code < 500:
-                raise GeminiError(f"Gemini refused the request (HTTP {error.code})") from None
+                refused = GeminiError(f"Gemini refused the request (HTTP {error.code})")
+                refused.status = error.code
+                raise refused from None
             problem = describe(error.code)
         except (urllib.error.URLError, TimeoutError, OSError):
             _record(account["id"], failed=True)
@@ -244,10 +248,37 @@ def models(account_id: str | None = None) -> list[str]:
                   if "generateContent" in m.get("supportedGenerationMethods", []))
 
 
+# Newest and strongest free-tier models first, then the larger daily allowances (the owner's AI Studio limits,
+# 2026-12-29). Paid-only models are deliberately absent. A model that answers 429 is skipped for the run.
+PREFERRED_MODELS = ("gemini-helium", "gemini-4-hydrogen", "gemini-3.8-flash", "gemini-3.6-flash",
+                    "gemini-3-flash-preview", "gemini-3.5-flash-lite", "gemini-3.1-flash-lite",
+                    "gemini-2.5-flash-lite")
+# small token allowance: only for short rewrites, after every model above
+SHORT_PASS_MODELS = ("gemma-4-31b-it", "gemma-4-26b-a4b-it")
+# models that said 429 or 402 during this run, with why; cleared when a new run starts
+exhausted: dict[str, str] = {}
+
+
+def new_run() -> None:
+    exhausted.clear()
+
+
+def spent(model: str, error: Exception) -> bool:
+    """A quota (429) or billing (402) refusal: this model is left alone for the rest of the run."""
+    status = getattr(error, "status", None)
+    if status not in (402, 429):
+        return False
+    exhausted[model] = f"HTTP {status}" + (f" {quota}" if (quota := getattr(error, "quota", "")) else "")
+    return True
+
+
 def ranked_models(available: list[str]) -> list[str]:
-    """The models to try, best first: newest Flash, then newest Flash-Lite. A busy model hands over to the next."""
+    """The models to try, best first. A model named in SHADOW_GEMINI_MODEL leads; accounts offering none of the
+    preferred ones fall back to the newest Flash, then Flash-Lite."""
     wanted = os.environ.get("SHADOW_GEMINI_MODEL")
     ranked = [wanted] if wanted else []
+    if preferred := [name for name in PREFERRED_MODELS if name in available and name != wanted]:
+        return ranked + preferred
     for pattern in MODEL_PATTERNS:
         matches = [(float(found[1]), name) for name in available if (found := re.fullmatch(pattern, name))]
         ranked += [name for _, name in sorted(matches, reverse=True) if name != wanted]
@@ -263,15 +294,20 @@ def choose_model(available: list[str]) -> str:
 def generate(model: str, instruction: str, prompt: str) -> str:
     began = time.monotonic()
     try:
-        reply = call(f"models/{model}:generateContent", {
-            "systemInstruction": {"parts": [{"text": instruction}]},
-            "contents": [{"role": "user", "parts": [{"text": prompt}]}],
-            "generationConfig": {"temperature": 0.3}})
+        body = {"contents": [{"role": "user", "parts": [{"text": prompt}]}], "generationConfig": {"temperature": 0.3}}
+        if model.startswith("gemma"):  # not every Gemma takes a system instruction
+            body["contents"][0]["parts"].insert(0, {"text": instruction})
+        else:
+            body["systemInstruction"] = {"parts": [{"text": instruction}]}
+        reply = call(f"models/{model}:generateContent", body)
     except GeminiError as error:
+        spent(model, error)
         if current := getattr(_waiting, "pass_", None):
             current[1](f"Gemini {current[0]} ({model}): {outcome(error)} after {time.monotonic() - began:.0f} s",
                        "warning")
         raise
+    if current := getattr(_waiting, "pass_", None):
+        current[1](f"Gemini {current[0]} ({model}): HTTP 200 after {time.monotonic() - began:.0f} s", "info")
     try:
         parts = reply["candidates"][0]["content"]["parts"]
         return "".join(p.get("text", "") for p in parts if not p.get("thought"))
@@ -283,14 +319,14 @@ LANGUAGES = {"km": "natural spoken Cambodian Khmer", "en": "natural spoken Engli
 STYLES = {"cinematic": "professional movie dubbing", "modern": "modern everyday conversation",
           "historical": "historical Chinese drama", "romance": "romantic drama", "family": "family drama",
           "comedy": "comedy", "action": "action film", "formal": "respectful, formal speech"}
-EMOTIONS = ("neutral", "calm", "happy", "sad", "angry", "excited", "surprised", "serious", "whisper")
+EMOTIONS = ("neutral", "calm", "happy", "sad", "angry", "excited", "surprised", "serious", "whisper", "warm")
 def instruction(target: str, style: str) -> str:
     text = (f"You are a screenplay translator and dubbing director. Translate Mandarin film dialogue into "
             f"{LANGUAGES[target]} for {STYLES.get(style, STYLES['cinematic'])}, as a voice actor would perform it. "
             "Translate meaning and intention, not word order. The Mandarin comes from speech recognition and can "
             "contain a wrong word or pronoun: go by what the scene shows was meant. Keep names, numbers, negations and questions. "
-            "Use the same name for a character and the same terms everywhere. Each line has a time budget in "
-            "seconds: when a natural line would not fit, say it shorter without losing essential meaning. "
+            "Use the same name for a character and the same terms everywhere. Each line has a time budget: "
+            "when a natural line would not fit, say it shorter without losing essential meaning. "
             "Work out from the whole scene who is speaking to whom and how they are related. For each line also give "
             "the emotion the actor should perform. Before answering, check every line against its Mandarin and its "
             "seconds, and correct wrong, missing, repeated or too long wording. Add nothing. Return one item per "
@@ -302,10 +338,17 @@ def instruction(target: str, style: str) -> str:
     return text + "\n\n" + FORMAT
 
 
-FORMAT = ("Lines arrive as `id|speaker|seconds|chinese`. seconds is the time the line has: the Khmer must be "
-          "speakable within it, so say it shorter when needed. A speaker starting with M is a man, F a woman; the number tells "
-          "characters apart. Lines starting with # are earlier context: use them for names and pronouns, never "
-          "return them.\nReply with nothing but one line per id, `id|khmer`, and no other text.")
+FORMAT = ("Lines arrive as `id|speaker|start_ms|end_ms|chinese` in scene order; `# speakers:` gives each label's "
+          "sex, and other lines starting with # are notes or earlier context that you never return. Read the whole "
+          "conversation first, then reply with nothing but one line per id: `id|final_speaker|emotion|cont|khmer`.\n"
+          "final_speaker: the given label, unless it is clearly impossible (one label asking and answering itself, "
+          "two people arguing under one label, a loudspeaker announcement or a child under an adult's label). Then "
+          "name a second person in S2 as S2A (then S2B), an announcement ANNOUNCER, a child CHILD, and keep one "
+          "label for one person throughout.\n"
+          "emotion: neutral, angry, excited or warm.\n"
+          "cont: 1 if the next line is the same speaker finishing this same sentence, else 0.\n"
+          "khmer: natural spoken dialogue that can be said within end_ms minus start_ms, edited as a whole scene so "
+          "replies follow each other, with no speaker codes and no Latin letters.")
 
 
 def _field(text: str) -> str:
@@ -317,16 +360,37 @@ def outcome(error: Exception) -> str:
     return f"HTTP {status}" if status else "no HTTP status (timed out or no connection)"
 
 
-def ask_any(instruction: str, prompt: str, model: str | None = None, tries: int = 2) -> str:
+def ask_any(instruction: str, prompt: str, model: str | None = None, tries: int = 2,
+            last_resort: tuple[str, ...] = ()) -> str:
     """`generate`, with one more try on the next model while Google is busy or silent."""
-    names = [model] if model else ranked_models(models())[:tries]
-    for number, name in enumerate(names, 1):
+    if model:
+        names = [model]
+    else:
+        offered = models()
+        names = ranked_models(offered) + [name for name in last_resort if name in offered]
+    current = getattr(_waiting, "pass_", None)
+    failed, last = 0, None
+    for name in names:
+        if name in exhausted:
+            if current:
+                current[1](f"Gemini {current[0]}: {name} skipped, {exhausted[name]} earlier in this run", "info")
+            continue
         try:
             return generate(name, instruction, prompt)
-        except Unavailable:
-            if number == len(names):
+        except GeminiError as error:
+            last = error
+            if name in exhausted:  # quota or billing: the next model costs no waiting
+                continue
+            if not isinstance(error, Unavailable):
                 raise
-    raise Unavailable("No Gemini model is available")
+            failed += 1
+            if failed >= tries:
+                raise
+    raise last or Unavailable("Every Gemini model has used up its quota", status=429)
+
+
+def speaker_label(line: dict) -> str:
+    return _field(line.get("speaker") or "S1")
 
 
 def speaker_code(line: dict) -> str:
@@ -344,11 +408,15 @@ def compact(lines: list[dict], *, glossary: dict | None = None, characters: str 
     head = [f"# characters: {_field(characters)}"] if characters else []
     head += [f"# term: {_field(k)} = {_field(v)}" for k, v in (glossary or {}).items()
              if any(k in line["zh"] for line in lines)]
-    head += [f"# {speaker_code(c)}|{_field(c['zh'])}" + (f"|{_field(c['km'])}" if c.get("km") else "")
+    head += [f"# {speaker_label(c)}|{_field(c['zh'])}" + (f"|{_field(c['km'])}" if c.get("km") else "")
              for c in context or []]
+    sexes = {speaker_label(line): line.get("gender") for line in lines}
+    if known := ", ".join(f"{label} {sex}" for label, sex in sexes.items() if sex in ("male", "female")):
+        head.append(f"# speakers: {known}")
+
     def row(line: dict) -> str:
-        limit = f"{line['seconds']:g}|" if line.get("seconds") else ""
-        return f"{line['id']}|{speaker_code(line)}|{limit}{_field(line['zh'])}"
+        return (f"{line['id']}|{speaker_label(line)}|{line.get('start_ms', 0)}|{line.get('end_ms', 0)}|"
+                f"{_field(line['zh'])}")
 
     return "\n".join(head + [row(line) for line in lines])
 
@@ -364,6 +432,7 @@ def merge_compact_translation(reply: str, expected) -> dict:
     texts and what did not match: missing, duplicate (the first one wins) and unknown ids."""
     wanted = list(expected)
     matched, emotions, duplicate, unknown = {}, {}, [], []
+    speakers, continues = {}, {}
     for line in reply.splitlines():
         head, separator, text = line.strip().strip("`").partition("|")
         head = head.strip(" \t>*-|")
@@ -372,6 +441,10 @@ def merge_compact_translation(reply: str, expected) -> dict:
         identifier, text = int(head), text.strip().strip("|`").strip()
         # Gemini sometimes echoes the input (`id|F1|2.5|khmer`) or adds `|angry`: none of that may be spoken.
         fields = [field.strip() for field in text.split("|")]
+        label = None
+        if len(fields) >= 4 and fields[1].lower() in EMOTIONS and fields[2] in ("0", "1"):
+            label, mood, carries = fields[0], fields[1].lower(), fields[2] == "1"
+            fields = fields[3:]
         while len(fields) > 1 and not _KHMER.search(fields[0]):
             fields.pop(0)
         text = _ECHOED_CODE.sub("", "|".join(fields))
@@ -383,10 +456,12 @@ def merge_compact_translation(reply: str, expected) -> dict:
         elif identifier in matched:
             duplicate.append(identifier)
         elif text:
+            if label is not None:
+                speakers[identifier], emotion, continues[identifier] = label, mood, carries
             matched[identifier] = text
             if emotion:
                 emotions[identifier] = emotion
-    return {"matched": matched, "emotions": emotions, "expected": len(wanted),
+    return {"matched": matched, "emotions": emotions, "speakers": speakers, "continues": continues, "expected": len(wanted),
             "missing": [i for i in wanted if i not in matched], "duplicate": duplicate, "unknown": unknown}
 
 
@@ -396,10 +471,10 @@ def describe_characters(samples: dict[str, dict], model: str | None = None) -> d
     `samples` is {speaker: {"pitch": Hz or None, "lines": [Mandarin]}}."""
     prompt = "\n".join(f"{name}|{info.get('pitch') or '?'} Hz|{' / '.join(map(_field, info['lines']))}"
                        for name, info in samples.items())
-    reply = generate(model or choose_model(models()),
+    reply = ask_any(
                      "Each line is `speaker|median pitch|some of what that film character says` in Mandarin. Judge "
                      "who speaks from how they are addressed, kinship words and what they talk about, with the pitch "
-                     "as a hint. Reply only `speaker|male or female|child, young, adult or older`, one per line.", prompt)
+                     "as a hint. Reply only `speaker|male or female|child, young, adult or older`, one per line.", prompt, model)
     found = {}
     for line in reply.splitlines():
         parts = [part.strip(" `*").lower() for part in line.split("|")]
@@ -440,7 +515,7 @@ def fit(lines: list[dict], *, model: str | None = None) -> dict[int, str]:
     """{id: shorter Khmer} for lines too long to be spoken in their time."""
     prompt = "\n".join(f"{line['id']}|{speaker_code(line)}|{line['seconds']:g}|{line['spoken']:g}|"
                        f"{_field(line['zh'])}|{_field(line['km'])}" for line in lines)
-    reply = ask_any(FIT, prompt, model)
+    reply = ask_any(FIT, prompt, model, last_resort=SHORT_PASS_MODELS)
     matched = merge_compact_translation(reply, [line["id"] for line in lines])["matched"]
     return {i: t for i, t in matched.items() if _KHMER.search(t) and not re.search(r"[A-Za-z\u4e00-\u9fff]", t)}
 
@@ -466,13 +541,17 @@ def translate(lines: list[dict], *, target: str = "km", style: str = "cinematic"
         else:
             ids = [line["id"] for line in wanted]
             merged = merge_compact_translation(generate(model, instruction(target, style), prompt), ids)
-            answer = [{"id": i, "text": text, "emotion": merged["emotions"].get(i)}
+            answer = [{"id": i, "text": text, "emotion": merged["emotions"].get(i),
+                       "speaker": merged["speakers"].get(i), "cont": merged["continues"].get(i)}
                       for i, text in merged["matched"].items()]
             if not merged["missing"]:
                 cache.mkdir(parents=True, exist_ok=True)
                 stored.write_text(json.dumps(answer, ensure_ascii=False), encoding="utf-8")
         if emotions is not None:
             emotions.update({item["id"]: item["emotion"] for item in answer if item.get("emotion") in EMOTIONS})
+            # who speaks and whether the sentence carries on travel in the same mapping, under pair keys
+            emotions.update({("speaker", item["id"]): (item["speaker"], item.get("cont"))
+                             for item in answer if item.get("speaker")})
         return {item["id"]: item["text"] for item in answer}
 
     done = ask(lines, "Translate every line.")

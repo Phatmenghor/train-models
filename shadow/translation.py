@@ -23,7 +23,7 @@ BATCH_LINES, MIN_BATCH, MAX_BATCH = 200, 20, 800  # a reply for this many arrive
 WORKERS, MAX_WORKERS = 2, 4
 CONTEXT_LINES = 3
 STAGGER_SECONDS = 0.5
-BACKOFF_SECONDS = (5.0, 12.0, 25.0)  # per model, then the next model in the chain
+BACKOFF_SECONDS = (5.0,)  # per model, then the next model in the chain
 MAX_QUOTA_WAIT = 180.0
 CACHE_DIR = "translation_cache"
 
@@ -109,9 +109,12 @@ def with_retry(request, models: list[str], *, stop: threading.Event, report, sta
     """`request(model)` with exponential backoff and jitter, then the next model. Returns (answer, position).
 
     A rejected key or a refused request is raised at once: trying again cannot help."""
-    last, silent = None, 0
+    last = None
     for position in range(min(start, len(models) - 1), len(models)):
         model = models[position]
+        if model in gemini.exhausted:
+            report(f"{model} skipped: {gemini.exhausted[model]} earlier in this run")
+            continue
         for attempt in range(len(BACKOFF_SECONDS) + 1):
             if stop.is_set():
                 raise Stopped
@@ -123,25 +126,25 @@ def with_retry(request, models: list[str], *, stop: threading.Event, report, sta
                 status = getattr(error, "status", None)
                 if status == 404 or "HTTP 404" in str(error):
                     break
+                note = f"(translation pass, {gemini.outcome(error)} after {time.monotonic() - began:.0f} s)"
+                if gemini.spent(model, error):
+                    report(f"{model}: {error}; not used again in this run {note}")
+                    break
                 if status in (401, 403) or re.search(r"HTTP 4(?!29)\d\d", str(error)):
                     raise
-                note = f"(translation pass, {gemini.outcome(error)} after {time.monotonic() - began:.0f} s)"
                 if status is None and "HTTP" not in str(error):
-                    # No answer: the next model at once, and after two of those, Gemini Web.
-                    silent += 1
-                    if silent == 2:
-                        report(f"{model}: no answer. Giving up; Gemini Web can finish these lines {note}")
-                        raise
+                    # No answer within the limit: the next model at once.
                     break
-                asked = (getattr(error, "retry_after", None) or 0) if status == 429 else 0
-                if getattr(error, "quota", "") == "RPD" or asked > MAX_QUOTA_WAIT or attempt == len(BACKOFF_SECONDS):
+                if attempt == len(BACKOFF_SECONDS):
                     break
                 delay = BACKOFF_SECONDS[attempt]
-                delay = max(delay + random.uniform(0, delay / 2), asked + 0.5 if asked else 0)
+                delay += random.uniform(0, delay / 2)
                 report(f"{model}: {error}. Retry {attempt + 1}/{len(BACKOFF_SECONDS)} in {delay:.0f} s {note}")
                 pause(stop, delay)
         if position + 1 < len(models):
             report(f"{model}: {last}. Trying {models[position + 1]} {note}")
+    if last is None:
+        raise gemini.Unavailable("Every Gemini model has used up its quota", status=429)
     raise last
 
 
@@ -156,10 +159,12 @@ def run(segments: list[dict], todo: list[tuple[int, list[dict], list[dict]]], *,
     lock = threading.Lock()
 
     def ask(lines, before, emotions) -> tuple[dict, str]:
+        began = time.monotonic()
         translated, position = with_retry(
             lambda model: gemini.translate(lines, model=model, context=before, emotions=emotions, **options),
             shared["models"], stop=stop, report=messages.put, start=shared["model"])
         shared["model"] = position  # later requests start with the model that answered
+        messages.put(f"Gemini translation ({shared['models'][position]}): HTTP 200 after {time.monotonic() - began:.0f} s")
         return translated, shared["models"][position]
 
     def work(lines, before):
@@ -171,7 +176,8 @@ def run(segments: list[dict], todo: list[tuple[int, list[dict], list[dict]]], *,
         try:
             translated, model = ask(lines, before, emotions)
         except gemini.GeminiError as caught:
-            if len(lines) < 2 * MIN_BATCH or getattr(caught, "status", None) in (401, 403):
+            silent = getattr(caught, "status", None) is None and "HTTP" not in str(caught)
+            if len(lines) < 2 * MIN_BATCH or silent or getattr(caught, "status", None) in (401, 402, 403, 429):
                 raise
             error = caught
         rest = [line for line in lines if line["id"] not in translated]

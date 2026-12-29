@@ -224,7 +224,7 @@ def _extract_version(run: Run) -> list[str]:
 
 def fingerprint_of_translation(params: dict) -> str:
     """`fingerprint(run, "translate")` from a job's parameters alone, for edits made outside a running job."""
-    settings = ["gemini-v2", *series.notes(params)]
+    settings = ["gemini-v3", *series.notes(params)]
     return hashlib.sha256(json.dumps(settings, sort_keys=True, default=str).encode()).hexdigest()[:16]
 
 
@@ -505,7 +505,8 @@ def _merge_speakers(run: Run, voices: Path, segments: list[dict]) -> dict[str, s
 
 def _judge_characters(run: Run, segments: list[dict], genders: dict) -> dict:
     """Age and gender from the dialogue, when Gemini is available; pitch alone cannot tell a parent from a child."""
-    if not gemini.configured() or run.params.get("translate_mode") == "web":
+    if not run.params.get("judge_characters") or not gemini.configured() \
+            or run.params.get("translate_mode") == "web":
         return {}
     samples = {}
     for segment in segments:
@@ -600,7 +601,7 @@ def _dialogue_slot(segments: list[dict], index: int) -> float:
 
 def _polish_translation(run: Run, segments: list[dict], size: int = 40) -> None:
     """Let Gemini edit its own drafts with the whole scene in view. A busy service only costs the polish."""
-    if not run.params.get("translate_polish", True) or run.params.get("translate_mode") == "web" \
+    if not run.params.get("translate_polish", False) or run.params.get("translate_mode") == "web" \
             or not gemini.configured():
         return
     profiles = read_json(run.path("speakers.json"), {})
@@ -638,7 +639,7 @@ def _polish_translation(run: Run, segments: list[dict], size: int = 40) -> None:
 
 def _check_speakers(run: Run, segments: list[dict]) -> list[dict]:
     """Let the dialogue correct who speaks, how they feel and which lines are one sentence."""
-    if not run.params.get("speaker_check", True) or run.params.get("translate_mode") == "web" \
+    if not run.params.get("speaker_check", False) or run.params.get("translate_mode") == "web" \
             or run.mode == "subtitle" or not gemini.configured() or any(s.get("speaker_checked") for s in segments):
         return segments
     try:
@@ -650,13 +651,28 @@ def _check_speakers(run: Run, segments: list[dict]) -> list[dict]:
         run.context.log(f"Speaker check skipped: {error}", "warning")
         return segments
     roles, changed = speaker_check.apply(segments, answers)
+    run.context.log(f"Speaker check: {changed} lines given to another character")
+    return _settle_characters(run, segments, roles)
+
+
+def _settle_characters(run: Run, segments: list[dict], roles: dict[str, str]) -> list[dict]:
+    """After the speakers are decided: join cut sentences and give every character a profile."""
     segments, joined = speaker_check.join_sentences(segments)
     for segment in segments:
-        segment["speaker_checked"] = True
+        segment["speaker_checked"] = segment["settled"] = True
     profiles = read_json(run.path("speakers.json"), {})
     kept = {}
     for name in sorted({s.get("speaker", "S1") for s in segments}):
-        profile = profiles.get(name) or {"name": name, "voice": "neutral"}
+        profile = profiles.get(name)
+        if not profile:  # a character the dialogue revealed: the sex diarization heard is the best hint
+            heard = next((s.get("speaker_heard") for s in segments if s.get("speaker") == name), None)
+            profile = {"name": name, "voice": "neutral"}
+            if gender := profiles.get(heard, {}).get("gender"):
+                profile["gender"] = gender
+            if name.startswith("ANNOUNCER"):
+                profile.update(role="announcer", gender="female", age="adult")
+            elif name.startswith("CHILD"):
+                profile["age"] = "child"
         if (role := roles.get(name)) and not profile.get("gender_manual"):
             gender, age = speaker_check.ROLES[role]
             measured = profile.get("pitch_hz")
@@ -667,8 +683,7 @@ def _check_speakers(run: Run, segments: list[dict]) -> list[dict]:
         kept[name] = profile
     write_json(run.path("speakers.json"), kept)
     run.save_segments(segments)
-    run.context.log(f"Speaker check: {changed} lines given to another character, {joined} cut sentences joined, "
-                    f"{len(kept)} characters")
+    run.context.log(f"{len(kept)} characters, {joined} cut sentences joined")
     return segments
 
 
@@ -683,7 +698,9 @@ def _translate_with_gemini(run: Run, segments: list[dict], positions: dict, want
     for number, group in enumerate(groups, 1):
         lines = [{"id": segments[i]["id"], "zh": segments[i]["zh"], "speaker": name(segments[i]),
                   "gender": profiles.get(segments[i].get("speaker", "S1"), {}).get("gender") or "unknown",
-                  "seconds": round(_dialogue_slot(segments, i), 1)} for i in group if open_line(segments[i])]
+                  "seconds": round(_dialogue_slot(segments, i), 1), "start_ms": round(segments[i]["start"] * 1000),
+                  "end_ms": round((segments[i]["start"] + _dialogue_slot(segments, i)) * 1000)}
+                 for i in group if open_line(segments[i])]
         if lines:
             todo.append((number, lines, translation.context(segments, group[0], name)))
     if not todo:
@@ -720,6 +737,8 @@ def _translate_with_gemini(run: Run, segments: list[dict], positions: dict, want
                 translation.apply(segments[index], {"km": translated[identifier], "emotion": emotions.get(identifier),
                                                     "translated_by": model, "provider": "gemini"},
                                   _dialogue_slot(segments, index))
+                if heard := emotions.get(("speaker", identifier)):
+                    speaker_check.take(segments[index], *heard)
                 wanted.discard(identifier)
                 lines.append(segments[index])
             elif open_line(segments[index]):
@@ -733,13 +752,16 @@ def _translate_with_gemini(run: Run, segments: list[dict], positions: dict, want
         status()
 
     status()
+    run.context.log(f"Gemini models in order: {', '.join(gemini.PREFERRED_MODELS)}; others are not used "
+                    "unless SHADOW_GEMINI_MODEL names one")
     glossary, characters = series.notes(run.params)
     options = {"style": run.params.get("style") or "cinematic", "glossary": glossary, "characters": characters}
     failure = translation.run(segments, todo, workers=workers, options=options, check=run.context.check,
                               report=report, done=done)
     if failure:
         raise jobs.JobBlocked(f"{failure}. {finished}/{len(groups)} batches are saved; resume the job, or finish the "
-                           f"{untranslated()} remaining lines with Gemini Web.") from None
+                           f"{untranslated()} remaining lines with Gemini Web: in the Gemini Translate drawer use "
+                           "Copy Compact Prompt, then Paste Reply & Merge.") from None
     if left:
         raise jobs.JobBlocked(f"Gemini left {len(left)} lines untranslated; resume the job to continue.")
 
@@ -768,6 +790,8 @@ def translate(run: Run) -> dict:
     _translate_with_gemini(run, segments, positions, wanted)
     _polish_translation(run, segments)
     segments = _check_speakers(run, segments)
+    if any(s.get("one_shot") and not s.get("settled") for s in segments):
+        segments = _settle_characters(run, segments, {})
     for index in checks.duplicate_neighbours([(s["zh"], s.get("km", "")) for s in segments]):
         segments[index]["translation_flags"] = sorted({*segments[index].get("translation_flags", []), "duplicate"})
     run.save_segments(segments)
@@ -969,8 +993,8 @@ def _shorten_long_lines(run: Run, segments: list[dict]) -> int:
     shorter: dict[int, str] = {}
     try:
         with gemini.optional("fit-to-time", run.context.log):
-            for first in range(0, len(lines), 40):
-                shorter.update(gemini.fit(lines[first:first + 40]))
+            for first in range(0, len(lines), 100):  # one request for any clip
+                shorter.update(gemini.fit(lines[first:first + 100]))
     except gemini.GeminiError as error:
         run.context.log(f"Fit-to-time skipped: {error}", "warning")
     if not shorter:
@@ -1314,6 +1338,7 @@ def _tick(run: Run, stage: str, fraction: float) -> None:
 
 @jobs.handler("movie")
 def movie(context: jobs.JobContext, params: dict) -> dict:
+    gemini.new_run()
     run = Run(context, params)
     order = MODE_STAGES[run.mode]
     required_models = _required_models(run, order)

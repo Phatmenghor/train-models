@@ -14,7 +14,7 @@ ROLES = {"boy": ("male", "child"), "girl": ("female", "child"), "young_woman": (
          "young_man": ("male", "young"), "woman": ("female", "adult"), "man": ("male", "adult"),
          "parent_female": ("female", "older"), "parent_male": ("male", "older"), "announcer": ("female", "adult")}
 EMOTIONS = ("neutral", "angry", "excited", "warm")
-_NAME = re.compile(r"S\d+(_[B-Z])?|ANNOUNCER_\d|CHILD_\d")
+_NAME = re.compile(r"S\d+(_?[A-Z])?|ANNOUNCER(_\d)?|CHILD(_\d)?")
 JOIN_GAP, JOIN_SECONDS = 0.4, 10.0
 INSTRUCTION = (
     "You check the speaker labels of a Chinese film scene that an audio model assigned. Each line is "
@@ -90,3 +90,13 @@ def join_sentences(segments: list[dict]) -> tuple[list[dict], int]:
             continue
         joined.append(dict(segment))
     return joined, len(segments) - len(joined)
+
+
+def take(segment: dict, label: str, continues: bool | None) -> None:
+    """Put the one-request answer about a line on it: who says it and whether the sentence carries on."""
+    if not segment.get("speaker_manual") and label != segment.get("speaker") and _NAME.fullmatch(label):
+        segment.setdefault("speaker_heard", segment.get("speaker", "S1"))  # what diarization said
+        segment["speaker"] = label
+        segment.pop("audio", None)
+    segment["sentence_continues"] = bool(continues)
+    segment["one_shot"] = True

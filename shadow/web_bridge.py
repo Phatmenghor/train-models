@@ -9,7 +9,7 @@ import json
 import re
 from pathlib import Path
 
-from shadow import gemini, translation
+from shadow import gemini, speaker_check, translation
 from shadow.pipeline import _dialogue_slot, fingerprint_of_translation, invalidate, read_json, write_json
 
 URL = "https://gemini.google.com"
@@ -34,7 +34,8 @@ def export(folder: Path, params: dict) -> list[str]:
     prompts = []
     for number, group in enumerate(groups, 1):
         lines = [{"id": segments[i]["id"], "speaker": name(segments[i]), "zh": segments[i]["zh"],
-                  "seconds": round(_dialogue_slot(segments, i), 1),
+                  "seconds": round(_dialogue_slot(segments, i), 1), "start_ms": round(segments[i]["start"] * 1000),
+                  "end_ms": round((segments[i]["start"] + _dialogue_slot(segments, i)) * 1000),
                   "gender": profiles.get(segments[i].get("speaker", "S1"), {}).get("gender") or "unknown"}
                  for i in group if not segments[i].get("km")]
         if not lines:
@@ -87,6 +88,8 @@ def import_reply(folder: Path, params: dict, reply: str) -> dict:
         translation.apply(segment, {"km": text, "emotion": merged["emotions"].get(identifier),
                                     "translated_by": "gemini.google.com", "provider": "gemini-web"},
                           _dialogue_slot(segments, index))
+        if identifier in merged["speakers"]:
+            speaker_check.take(segment, merged["speakers"][identifier], merged["continues"].get(identifier))
         accepted.setdefault(number, []).append(segment)
     for number, lines in accepted.items():
         translation.save_batch(folder, number, fingerprint, lines)

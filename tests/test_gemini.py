@@ -115,9 +115,9 @@ def test_translation_asks_again_for_missing_lines_reviews_and_caches(monkeypatch
 
 def test_newest_plain_model_is_chosen(monkeypatch):
     monkeypatch.delenv("SHADOW_GEMINI_MODEL", raising=False)
-    offered = ["gemini-3.5-flash-lite", "gemini-2.5-flash", "gemini-3.8-flash", "gemini-4.0-flash-preview-tts"]
+    offered = ["gemini-2.0-flash-lite", "gemini-2.5-flash", "gemini-3.8-flash", "gemini-4.0-flash-preview-tts"]
     assert gemini.choose_model(offered) == "gemini-3.8-flash"
-    assert gemini.choose_model(offered[:1]) == "gemini-3.5-flash-lite"
+    assert gemini.choose_model(offered[:1]) == "gemini-2.0-flash-lite"
     with pytest.raises(gemini.GeminiError):
         gemini.choose_model(["embedding-001"])
 
@@ -178,16 +178,16 @@ def test_a_busy_model_hands_over_to_the_next_and_the_line_records_it(data, monke
                               log=lambda message, *a: logged.append(message))
     run = p.Run(context, {"input": "inputs/film.mp4"})
     run.save_segments([{"id": 1, "start": 0, "end": 2, "zh": "你好"}])
-    monkeypatch.setattr(gemini, "models", lambda: ["gemini-3.8-flash", "gemini-3.5-flash", "gemini-3.5-flash-lite"])
+    monkeypatch.setattr(gemini, "models", lambda: ["gemini-helium", "gemini-4-hydrogen", "gemini-3.1-flash-lite"])
 
     def translate(lines, model, **options):
-        if model == "gemini-3.8-flash":
+        if model == "gemini-helium":
             raise gemini.Unavailable("Gemini is unavailable: Gemini error HTTP 503", 0.0)
         return {1: "សួស្តី"}
 
     monkeypatch.setattr(gemini, "translate", translate)
     p.translate(run)
-    assert run.segments()[0]["translated_by"] == "gemini-3.5-flash" and "Trying gemini-3.5-flash" in logged[0]
+    assert run.segments()[0]["translated_by"] == "gemini-4-hydrogen" and any("Trying gemini-4-hydrogen" in line for line in logged)
 
 
 def test_a_used_up_model_does_not_block_the_account_for_other_models(data, monkeypatch):

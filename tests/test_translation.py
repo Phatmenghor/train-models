@@ -40,15 +40,15 @@ def test_517_lines_split_into_40_with_three_read_only_context_lines():
 def test_request_is_one_compact_line_per_subtitle():
     lines = [{"id": 1, "zh": "你到底|想干什么？", "speaker": "S2", "gender": "male"},
              {"id": 2, "zh": "别吵了。", "speaker": "妈妈", "gender": "female", "seconds": 1.5}]
-    assert gemini.compact(lines) == "1|M2|你到底 想干什么？\n2|F:妈妈|1.5|别吵了。"
+    assert gemini.compact(lines) == ("# speakers: S2 male, 妈妈 female\n1|S2|0|0|你到底 想干什么？\n2|妈妈|0|0|别吵了。")
     assert gemini.merge_compact_translation(f"2|1.5|{KHMER}", [2])["matched"] == {2: KHMER}
     reply = f"Sure:\n```\n1|{KHMER}|angry\n2|{KHMER}\n```"
     merged = gemini.merge_compact_translation(reply, [1, 2])
     assert merged["matched"] == {1: KHMER, 2: KHMER} and merged["emotions"] == {1: "angry"}
 
 
-@pytest.mark.parametrize("status", [503, 429])
-def test_busy_server_is_retried_with_growing_jittered_waits_then_the_next_model(status):
+@pytest.mark.parametrize("status", [503, 500])
+def test_busy_server_is_retried_once_with_a_jittered_wait_then_the_next_model(status):
     stop, asked, said = Recorder(), [], []
 
     def request(model):
@@ -58,9 +58,9 @@ def test_busy_server_is_retried_with_growing_jittered_waits_then_the_next_model(
         return "ok"
 
     assert translation.with_retry(request, ["first", "second"], stop=stop, report=said.append) == ("ok", 1)
-    assert asked == ["first"] * 4 + ["second"]
-    assert all(base <= wait <= base * 1.5 for base, wait in zip((5, 12, 25), stop.waits))
-    assert any("Retry 1/3" in line for line in said)
+    assert asked == ["first"] * 2 + ["second"]
+    assert len(stop.waits) == 1 and 5 <= stop.waits[0] <= 7.5
+    assert any("Retry 1/1" in line for line in said)
 
 
 def test_rejected_key_and_daily_quota_are_not_retried():
@@ -150,7 +150,7 @@ def test_web_bridge_finishes_what_the_api_could_not(tmp_path, fake_gemini):
         pipeline.translate(run)
     assert not asked
     prompts = web_bridge.export(tmp_path, run.params)
-    assert len(prompts) == 3 and "\n1|S1|1.9|台词1\n" in prompts[0] and "\n1|S1|1.9|台词1\n" not in prompts[1]
+    assert len(prompts) == 3 and "\n1|S1|2000|3950|台词1\n" in prompts[0] and "\n1|S1|2000|3950|台词1\n" not in prompts[1]
 
     reply = "```\n" + "\n".join(f"{i}|{KHMER}|happy" for i in range(1, 20)) + "\n20|还是中文|calm\n99|x|calm\n```"
     report = web_bridge.import_reply(tmp_path, run.params, reply)
@@ -208,6 +208,7 @@ def test_the_polishing_pass_edits_drafts_and_never_blocks_the_job(tmp_path, fake
     better = "ជម្រាបសួរ"
     monkeypatch.setattr(gemini, "polish", lambda lines, **_: {lines[0]["id"]: better})
     run = job(tmp_path, translate_batch=600)
+    run.params["translate_polish"] = True
     pipeline.translate(run)
     first, second = run.segments()[:2]
     assert (first["km"], first["km_draft"], second["km"]) == (better, KHMER, KHMER)
@@ -235,7 +236,7 @@ def test_speaker_check_splits_one_label_joins_cut_sentences_and_ignores_bad_labe
     assert joined[0]["end"] == lines[1]["end"] and joined[0]["emotion"] == "angry"
 
 
-def test_a_silent_model_is_left_at_once_and_two_of_them_end_the_wait():
+def test_a_silent_model_is_left_at_once():
     import threading
 
     from shadow import translation
@@ -248,7 +249,7 @@ def test_a_silent_model_is_left_at_once_and_two_of_them_end_the_wait():
 
     with pytest.raises(gemini.Unavailable):
         translation.with_retry(silent, ["a", "b", "c"], stop=threading.Event(), report=notes.append)
-    assert asked == ["a", "b"] and "timed out" in notes[-1]
+    assert asked == ["a", "b", "c"] and "timed out" in notes[0]
 
 
 def test_an_optional_pass_waits_less_tries_twice_and_logs_the_status(monkeypatch):
@@ -263,3 +264,82 @@ def test_an_optional_pass_waits_less_tries_twice_and_logs_the_status(monkeypatch
     with gemini.optional("polish", lambda message, level: logged.append(message)), pytest.raises(gemini.Unavailable):
         gemini.ask_any("rules", "text")
     assert len(logged) == 2 and "polish (a): HTTP 503 after" in logged[0]
+
+
+@pytest.mark.parametrize("status", [429, 402])
+def test_a_quota_or_billing_refusal_moves_on_without_waiting_and_is_remembered(monkeypatch, status):
+    import threading
+
+    from shadow import translation
+
+    asked, notes = [], []
+    monkeypatch.setattr(translation, "pause", lambda *_: pytest.fail("a spent model must not be waited for"))
+
+    def request(model):
+        asked.append(model)
+        if model == "a":
+            raise gemini.Unavailable("refused", 3600.0, status)
+        return "ok"
+
+    for _ in range(2):
+        assert translation.with_retry(request, ["a", "b"], stop=threading.Event(), report=notes.append)[0] == "ok"
+    assert asked == ["a", "b", "b"] and gemini.exhausted["a"].startswith(f"HTTP {status}")
+    assert any("a skipped" in note for note in notes)
+
+
+def test_the_preferred_models_are_used_and_the_spent_ones_left_out():
+    offered = ["gemini-4-carbon", "gemini-3.1-pro-preview", *reversed(gemini.PREFERRED_MODELS)]
+    assert gemini.ranked_models(offered) == list(gemini.PREFERRED_MODELS)
+
+
+def test_an_optional_pass_gets_fifty_seconds(monkeypatch):
+    seen = []
+
+    def urlopen(request, timeout):
+        seen.append(timeout)
+        raise TimeoutError
+
+    monkeypatch.setattr(gemini.urllib.request, "urlopen", urlopen)
+    with gemini.optional("polish", lambda *_: None), pytest.raises(TimeoutError):
+        gemini._http("k", "models")
+    with pytest.raises(TimeoutError):
+        gemini._http("k", "models")
+    assert seen == [50, 90]
+
+
+def test_one_reply_carries_speaker_emotion_continuation_and_khmer():
+    reply = f"1|S2A|angry|1|{KHMER}\n2|ANNOUNCER|neutral|0|F1 {KHMER}\n3|{KHMER}"
+    merged = gemini.merge_compact_translation(reply, [1, 2, 3])
+    assert merged["matched"] == {1: KHMER, 2: KHMER, 3: KHMER}
+    assert merged["speakers"] == {1: "S2A", 2: "ANNOUNCER"} and merged["emotions"] == {1: "angry", 2: "neutral"}
+    assert merged["continues"] == {1: True, 2: False}
+
+
+def test_a_pasted_web_reply_in_the_same_format_sets_speaker_and_emotion(tmp_path):
+    from shadow import web_bridge
+
+    pipeline.write_json(tmp_path / "segments.json",
+                        [{"id": 1, "start": 0.0, "end": 2.0, "zh": "好。", "speaker": "S2"}])
+    assert "1|S2|0|2000|好。" in web_bridge.export(tmp_path, {})[0]
+    web_bridge.import_reply(tmp_path, {}, f"1|S2A|warm|0|{KHMER}")
+    line = pipeline.read_json(tmp_path / "segments.json")[0]
+    assert (line["speaker"], line["speaker_heard"], line["emotion"], line["km"]) == ("S2A", "S2", "warm", KHMER)
+
+
+def test_the_fallback_order_is_newest_first_and_gemma_only_rescues_short_passes(monkeypatch):
+    assert gemini.PREFERRED_MODELS == (
+        "gemini-helium", "gemini-4-hydrogen", "gemini-3.8-flash", "gemini-3.6-flash", "gemini-3-flash-preview",
+        "gemini-3.5-flash-lite", "gemini-3.1-flash-lite", "gemini-2.5-flash-lite")
+    asked = []
+
+    def generate(model, instruction, prompt):
+        asked.append(model)
+        if model.startswith("gemini"):
+            gemini.exhausted[model] = "HTTP 429"
+            raise gemini.Unavailable("quota", 60.0, 429)
+        return f"1|{KHMER}"
+
+    monkeypatch.setattr(gemini, "generate", generate)
+    monkeypatch.setattr(gemini, "models", lambda: [*gemini.PREFERRED_MODELS, *gemini.SHORT_PASS_MODELS])
+    assert gemini.fit([{"id": 1, "zh": "好", "km": KHMER, "seconds": 1, "spoken": 2}]) == {1: KHMER}
+    assert asked == [*gemini.PREFERRED_MODELS, "gemma-4-31b-it"]

@@ -27,7 +27,7 @@ BASE_URL = "https://generativelanguage.googleapis.com/v1beta"
 # The newest stable Flash model the key offers, else Flash-Lite; SHADOW_GEMINI_MODEL overrides.
 # gemini-4-helium was preferred over gemini-3.6-flash on 27 of 42 film lines (2 the other way, AI judge).
 MODEL_PATTERNS = (r"gemini-(4)-helium", r"gemini-(\d+(?:\.\d+)?)-flash", r"gemini-(\d+(?:\.\d+)?)-flash-lite")
-TIMEOUT_SECONDS = 90  # then the next model, and after that Gemini Web
+TIMEOUT_SECONDS = 180  # a good model took 135 s for 89 lines; then the next model, then Gemini Web
 OPTIONAL_TIMEOUT = 50  # a pass the film can do without: one retry, then skip
 _LOCK = threading.Lock()
 _KEY = re.compile(r"[A-Za-z0-9_.\-]{20,200}")

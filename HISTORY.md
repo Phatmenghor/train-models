@@ -44,3 +44,4 @@ Not needed to resume. Read only to find out why something was done. Details are 
 - 2026-12-29: One-request translation, model discovery big to small, quota estimate on the Gemini card, hub polish; 3 min clip automatic on a free key (job f64dc88b79f4). Tests 316 passed.
 - 2026-12-29: Short rewrites ask the model that answered last (4 tries); app default 200 lines per request; 3 min clip long lines rewritten (overrun 7 -> 0, late 2 -> 0). Tests 318 passed.
 - 2026-12-29: Frame sheets for age/sex, voice bank and voice memory, voice swap panel, per-line sound, phone/hall/room presets; 3 min run with frames (job 10d99d14fe85). Tests 333 passed.
+- 2026-12-29: Re-translated the 3 min clip with gemini-4-helium: overruns 11 -> 2, late 7 -> 0; announcer and child have own voices; translation timeout 90 -> 180 s.

@@ -47,6 +47,8 @@ from desktop.pages import (
     TranslationPage,
     VOICES,
 )
+from desktop import theme
+from desktop.hub.router_hub import RouterHub
 from desktop.theme import ACCENTS, COLORS, STATE_COLORS, STYLESHEET, app_font
 from desktop.widgets import ChoiceBox, Field, Form
 
@@ -204,7 +206,11 @@ class MainWindow(QMainWindow):
         self._tool_dialogs: dict[str, ToolDialog] = {}
         self.dashboard: SinglePageDashboard | None = None
 
-        self.setStyleSheet(STYLESHEET)
+        self.local = bool(getattr(self.api, "local", False))
+        self.theme = str(self.settings.value("hub/theme", "dark")) if self.local else "classic"
+        self.runner = None
+        self.hub = None
+        self.setStyleSheet(theme.stylesheet(self.theme))
         self.setMinimumSize(960, 620)
         self.resize(1310, 820)
         saved_geo = self.settings.value("geometry")
@@ -250,7 +256,7 @@ class MainWindow(QMainWindow):
         # Left: Brand + compact status pills
         brand = QLabel(tr("app"))
         brand.setObjectName("brand")
-        brand.setStyleSheet("font-size: 18px; font-weight: 650; color: #ddd3ff; background: transparent;")
+        brand.setStyleSheet(f"font-size: 18px; font-weight: 650; color: {COLORS['brand']}; background: transparent;")
         layout.addWidget(brand)
 
         self.header_status = QLabel(tr("loading"))
@@ -326,13 +332,24 @@ class MainWindow(QMainWindow):
         if self.dashboard is not None:
             self.dashboard.shutdown()
 
-        self.header_bar = self._build_header()
-        self.dashboard = SinglePageDashboard(self)
-
         central = QWidget()
         root = QVBoxLayout(central)
         root.setContentsMargins(0, 0, 0, 0)
         root.setSpacing(0)
+        if self.local:  # all-in-one: the hub is the whole window, with its own single slim bar
+            if self.hub is not None:
+                self.hub.timer.stop()
+            self.header_bar = self._build_header()
+            self.header_bar.setParent(central)  # never shown; keeps shared header updates harmless
+            self.header_bar.hide()
+            self.hub = RouterHub(self)
+            root.addWidget(self.hub, 1)
+            self.setCentralWidget(central)
+            self.statusBar().hide()
+            return
+
+        self.header_bar = self._build_header()
+        self.dashboard = SinglePageDashboard(self)
         root.addWidget(self.header_bar)
         root.addWidget(self.dashboard, 1)
         self.setCentralWidget(central)
@@ -555,7 +572,10 @@ class MainWindow(QMainWindow):
                 pass
 
     def notify(self, message: str) -> None:
-        self.statusBar().showMessage(message, 15000)
+        if self.hub is not None:
+            self.hub.say(message)
+        else:
+            self.statusBar().showMessage(message, 15000)
 
     def notify_error(self, message: str) -> None:
         self.notify(f"{tr('error')}: {message}")
@@ -579,7 +599,10 @@ class MainWindow(QMainWindow):
     def apply_settings(self, language: str, url: str, token: str, folder: str) -> None:
         self.api.url, self.api.token = url or self.api.url, token
         self.download_folder = folder or self.download_folder
-        for key, value in (("url", self.api.url), ("language", language), ("folder", self.download_folder)):
+        saved = [("language", language), ("folder", self.download_folder)]
+        if not self.local:
+            saved.insert(0, ("url", self.api.url))
+        for key, value in saved:
             self.settings.setValue(key, value)  # the token is deliberately not written to disk
         lang_changed = language != self.language
         self.language = language
@@ -628,8 +651,17 @@ class MainWindow(QMainWindow):
                 except Exception:
                     pass
 
+    def apply_theme(self, mode: str) -> None:
+        self.theme = mode
+        sheet = theme.stylesheet(mode)
+        QApplication.instance().setStyleSheet(sheet)
+        self.setStyleSheet(sheet)
+        QTimer.singleShot(0, self.build)  # inline styles are applied when widgets are built
+
     def closeEvent(self, event) -> None:
-        should_prompt = (
+        if self.runner is not None:  # unfinished films stay queued and resume at the next start
+            self.runner.shutdown()
+        should_prompt = not self.local and (
             os.environ.get("SHADOW_NO_CLOSE_PROMPT") != "1"
             and os.environ.get("QT_QPA_PLATFORM") != "offscreen"
             and self.isVisible()

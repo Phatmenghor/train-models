@@ -10,7 +10,7 @@ from tempfile import TemporaryDirectory
 import numpy as np
 import soundfile as sf
 
-from shadow import registry
+from shadow import config, registry
 from shadow.components.base import Component
 from shadow.text import khmer
 
@@ -181,13 +181,18 @@ class VoxCPMVoice(Component):
     """Keep the model in its own venv, with one child per loaded adapter."""
 
     gpu_capable = False  # Device selection happens inside VoxCPM.
+    worker = "voxcpm_worker.py"
+    settings: dict = {}  # cfg_value and inference_timesteps, set per job
+
+    def _python(self) -> str:
+        if python := os.environ.get("SHADOW_VOXCPM_PYTHON"):
+            return python
+        raise RuntimeError("VoxCPM needs SHADOW_VOXCPM_PYTHON set to the interpreter with voxcpm 2.0.3")
 
     def _load(self):
-        python = os.environ.get("SHADOW_VOXCPM_PYTHON")
-        if not python:
-            raise RuntimeError("VoxCPM needs SHADOW_VOXCPM_PYTHON set to the interpreter with voxcpm 2.0.3")
+        python = self._python()
         path = registry.path_of(self.model_id).resolve()
-        worker = Path(__file__).with_name("voxcpm_worker.py")
+        worker = Path(__file__).with_name(self.worker)
         env = {**os.environ, "HF_HUB_OFFLINE": "1", "TRANSFORMERS_OFFLINE": "1",
                "TORCH_FORCE_WEIGHTS_ONLY_LOAD": "1"}
         env.pop("TORCH_FORCE_NO_WEIGHTS_ONLY_LOAD", None)
@@ -249,7 +254,8 @@ class VoxCPMVoice(Component):
 
     def _generate(self, text: str, target: Path, seed: int, **prompt) -> None:
         child = self.model
-        request = {"text": text, "target": str(target.resolve()), "seed": seed, "prompt": prompt}
+        request = {"text": text, "target": str(target.resolve()), "seed": seed, "prompt": prompt,
+                   **self.settings}
         try:
             child.stdin.write(json.dumps(request) + "\n")
             child.stdin.flush()
@@ -259,10 +265,19 @@ class VoxCPMVoice(Component):
 
     def synthesize(self, text: str, target: Path, pronunciations: dict | None = None, seed: int = 555,
                    *, description: str = "An adult speaker with a clear, steady voice",
-                   reference: Path | None = None, style: str = "") -> Path:
+                   reference: Path | None = None, style: str = "", clip: Path | None = None,
+                   clip_text: str = "") -> Path:
         text = khmer.verbalize(text, pronunciations)
         if not text.strip():
             raise ValueError("The text contains nothing this voice can pronounce")
+        if clip is not None:  # an authorized recording chosen by the user
+            if not clip.is_file():
+                raise ValueError(f"The voice reference clip is missing: {clip.name}")
+            prompt = {"ref_wav_path": str(clip.resolve())}
+            if clip_text.strip():  # with its exact transcript the model also continues from the recording
+                prompt.update(prompt_wav_path=str(clip.resolve()), prompt_text=clip_text.strip())
+            self._generate(f"({style}){text}" if style and not clip_text.strip() else text, target, seed, **prompt)
+            return target
         if reference is None:
             design = f"{description}, {style}" if style else description
             self._generate(f"({design}){text}", target, seed)
@@ -278,3 +293,19 @@ class VoxCPMVoice(Component):
         self._generate(f"({style}){text}" if style else text, target, seed,
                        prompt_wav_path=str(reference.resolve()), prompt_text=VOXCPM_REFERENCE_TEXT)
         return target
+
+
+class VoxCPM2Voice(VoxCPMVoice):
+    """VoxCPM2 4-bit on Apple Silicon (MLX), 48 kHz."""
+
+    worker = "voxcpm_mlx_worker.py"
+
+    def _python(self) -> str:
+        python = os.environ.get("SHADOW_MLX_PYTHON") or str(mlx_python())
+        if Path(python).is_file():
+            return python
+        raise RuntimeError("VoxCPM2 is not installed: see 'Install VoxCPM2' in docs/ALL_IN_ONE.md")
+
+
+def mlx_python() -> Path:
+    return config.ROOT / "data" / "experiments" / "voices" / "venv-mlx" / "bin" / "python"

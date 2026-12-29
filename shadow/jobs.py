@@ -10,7 +10,9 @@ import json
 import logging
 import os
 import signal
+import sys
 import sqlite3
+import threading
 import time
 import traceback
 import uuid
@@ -373,6 +375,31 @@ def work(poll_seconds: float = 1.0, once: bool = False) -> None:
                 (config.DB_PATH.parent / "worker.heartbeat").unlink(missing_ok=True)
 
 
+def run_one(job_id: str) -> None:
+    """One job in its own process, so every model's memory is released when the process exits."""
+    config.ensure_dirs()
+    with worker_slot() as acquired:
+        if not acquired:
+            raise SystemExit("Another worker already owns this job queue.")
+        import multiprocessing
+        parent = os.getppid()
+
+        def follow_parent() -> None:  # the app was closed or crashed: do not keep working unseen
+            while os.getppid() == parent:
+                time.sleep(2)
+            os._exit(1)
+
+        threading.Thread(target=follow_parent, daemon=True).start()
+        monitor = multiprocessing.get_context("spawn").Process(target=_monitor_worker, daemon=True)
+        monitor.start()
+        try:
+            load_handlers()
+            run_job(job_id)
+        finally:
+            monitor.terminate()
+            monitor.join()
+
+
 def _consume(poll_seconds: float, once: bool) -> None:
     # Long native diarization calls retain the GIL, starving any heartbeat thread.
     # One child monitors this worker's process lifetime independently of inference.
@@ -409,4 +436,7 @@ if __name__ == "__main__":
         raise SystemExit(0)
 
     signal.signal(signal.SIGTERM, stop)
-    jobs.work()
+    if sys.argv[1:2] == ["--job"]:
+        jobs.run_one(sys.argv[2])
+    else:
+        jobs.work()

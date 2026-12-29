@@ -731,6 +731,18 @@ def _raise_main_window(window) -> None:
     window.activateWindow()
 
 
+def _prepare_local_mode() -> None:
+    """Point this process (and its job processes) at the data folder, and retire old background services."""
+    from desktop import docker_ctrl, native_ctrl
+
+    os.environ["SHADOW_DATA"] = str(docker_ctrl.local_data_root())
+    os.environ.setdefault("SHADOW_PROFILE", docker_ctrl.project_setting("SHADOW_PROFILE", "lite") or "lite")
+    try:
+        native_ctrl.stop_processes()  # only the API and worker this app started earlier
+    except Exception:
+        logging.getLogger("shadow.desktop").exception("Could not stop the earlier background services")
+
+
 def main(skip_startup: bool = False, argv: list[str] | None = None) -> int:
     """Entry point for one-click Shadow AI Studio launch."""
     args = list(sys.argv if argv is None else argv)
@@ -751,17 +763,11 @@ def main(skip_startup: bool = False, argv: list[str] | None = None) -> int:
     if not guard.try_acquire():
         return 0
 
-    if not skip_startup and sys.platform == "darwin":
-        from desktop import native_ctrl
-
-        try:
-            if native_ctrl.preferred():
-                skip_startup, detail = native_ctrl.start()
-                logging.getLogger("shadow.desktop").info(detail)
-        except Exception:  # Docker startup below still works
-            logging.getLogger("shadow.desktop").exception("Native startup failed")
-
-    if not skip_startup:
+    # SHADOW_MODE=server keeps the earlier separate API, worker and Docker arrangement.
+    all_in_one = os.environ.get("SHADOW_MODE", "local") != "server"
+    if all_in_one:
+        _prepare_local_mode()
+    elif not skip_startup:
         startup = StartupWindow(auto_start=True)
         if not icon.isNull():
             startup.setWindowIcon(icon)
@@ -774,12 +780,22 @@ def main(skip_startup: bool = False, argv: list[str] | None = None) -> int:
 
     configure(application)
     api = None
-    if sys.platform == "darwin":
+    if all_in_one:
+        from desktop.service import LocalApi
+
+        api = LocalApi()
+    elif sys.platform == "darwin":
         from desktop.client import Api
         from desktop.docker_ctrl import configured_api_url, project_setting
 
         api = Api(configured_api_url(), project_setting("SHADOW_API_TOKEN"))
     window = MainWindow(api=api, refresh_ms=5000)
+    if all_in_one:
+        from desktop.runner import JobRunner
+
+        window.runner = JobRunner(window)
+        window.runner.start()
+        application.aboutToQuit.connect(window.runner.shutdown)
     if not icon.isNull():
         window.setWindowIcon(icon)
     window.select_page("dashboard")

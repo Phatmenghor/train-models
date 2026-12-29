@@ -33,3 +33,7 @@ Not needed to resume. Read only to find out why something was done. Details are 
 - 2026-12-27: Female characters now get the female voice; distinct pitches per character; UVR KARA 2 separation replaces Spleeter when installed (blind AI listening 7/10 vs 3/10). Docker rebuilt; host 271 passed.
 - 2026-12-27: VoxCPM2 did not fit 16 GB; separation uses all cores; disk check at job start; worker-kill recovery and bad-input tests passed; 5 min film started from the app.
 - 2026-12-27: Gemini made the default translator with pause on failure; native Apple Silicon worker; steady background level; VoxCPM2 removed.
+
+## 2026-12-29: all-in-one app and Router Connect Hub
+- Removed the need for the API server, port 8600, worker daemon and Docker in the default mode.
+- New hub page (glass theme, neon pipes, inspector, terminal bar), per-job processes, batch folder, VoxCPM2 4-bit MLX adapter. Host tests 290 passed.

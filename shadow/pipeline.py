@@ -113,11 +113,16 @@ def _voxcpm_models(model_ids: Iterable[str]) -> set[str]:
     found = set()
     for model_id in model_ids:
         try:
-            if adapter_name(model_id) == "voxcpm":
+            if adapter_name(model_id) in ("voxcpm", "voxcpm2-mlx"):
                 found.add(model_id)
         except registry.ModelNotInstalled:
             pass
     return found
+
+
+def _voice_tuning(run: "Run") -> dict:
+    return {"cfg_value": max(1.0, min(float(run.params.get("cfg_value") or 2.0), 5.0)),
+            "inference_timesteps": max(4, min(int(run.params.get("inference_timesteps") or 10), 50))}
 
 
 def _voxcpm_edits(run: "Run") -> list:
@@ -288,7 +293,10 @@ def fingerprint(run: "Run", stage: str) -> str:
         "translate": lambda: [_translator(params), _may_use_local(params), "gemini-v2", run.models["translate"], _model_revision(run.models["translate"]), profile.beam_size,
                               profile.context_lines, params.get("glossary"), params.get("characters"), "terse-retry-v1"],
         "synthesize": lambda: [{m: _model_revision(m) for m in _voice_models(run)},
-                               params.get("dual_voice"), params.get("speaker_models"), params.get("pronunciations")],
+                               params.get("dual_voice"), params.get("speaker_models"), params.get("pronunciations"),
+                               *[params[k] for k in ("voice_description", "voice_style", "voice_clip",
+                                                     "voice_clip_text", "cfg_value", "inference_timesteps")
+                                 if params.get(k) is not None]],
         "mix": lambda: ["steady-gain-v1", "dialogue-fit-v3", "speech-only-bed-v2"],
         "validate": lambda: ["drift-v2"],
         "render": lambda: [params.get("container", "mp4"), _caption(params), "captions-v1"],
@@ -793,15 +801,25 @@ def synthesize(run: Run) -> dict:
                 identity = [speaker, model_id, revisions[model_id], description, seed, VOXCPM_REFERENCE_TEXT]
                 key = hashlib.sha256(json.dumps(identity).encode()).hexdigest()[:24]
                 reference = run.path("voice_references") / f"{key}.wav"
-                style = voxcpm_style(segment.get("emotion"))
+                custom = run.params.get("voice_description")
+                description = custom or description
+                if custom:
+                    identity[3] = custom
+                    key = hashlib.sha256(json.dumps(identity).encode()).hexdigest()[:24]
+                    reference = run.path("voice_references") / f"{key}.wav"
+                style = voxcpm_style(segment.get("emotion")) or run.params.get("voice_style") or ""
                 options = {"description": description, "seed": seed, "reference": reference, "style": style}
-                inputs.extend([identity, style])
+                if clip := run.params.get("voice_clip"):
+                    options.update(clip=config.safe_path(clip, roots=(config.INPUTS,)),
+                                   clip_text=run.params.get("voice_clip_text") or "")
+                inputs.extend([identity, style, _voice_tuning(run), run.params.get("voice_clip"),
+                               run.params.get("voice_clip_text")])
             if "ៗ" in (segment.get("km") or ""):
                 inputs.append("spoken-repetition-v1")  # re-voice clips made before the sign was expanded
             inputs.append("slow-short-lines-v1")
             signature = hashlib.sha256(json.dumps(inputs, sort_keys=True).encode()).hexdigest()[:16]
             if (target.exists() and segment.get("audio", {}).get("signature") == signature
-                    and segment["id"] not in wanted and (not options or reference.is_file())):
+                    and segment["id"] not in wanted and (not options or "clip" in options or reference.is_file())):
                 continue
             segment.pop("audio", None)
             if not segment.get("km"):
@@ -811,6 +829,8 @@ def synthesize(run: Run) -> dict:
                 stack.close()
                 voice = stack.enter_context(create(model_id, threads=run.profile.threads,
                                                    compute_type=run.profile.compute_type))
+                if model_id in voxcpm:
+                    voice.settings = _voice_tuning(run)
                 active_model = model_id
             raw = folder / f"{segment['id']:05d}.raw.wav"
             try:

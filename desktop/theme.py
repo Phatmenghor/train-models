@@ -590,3 +590,88 @@ QMessageBox {
     background-color: #1a1d23;
 }
 """
+
+
+# The all-in-one hub has its own cyber-terminal palettes; "classic" is the earlier look, unchanged.
+CYBER = {
+    "app_bg": "#0d0f25", "surface": "#141a31", "elevated": "#19213d", "table_alt": "#161d36",
+    "table_header": "#1d2645", "combo_popup": "#161d36", "combo_border": "#5cf2ff", "combo_hover": "#263260",
+    "combo_selected": "#33306b", "tooltip_bg": "#19213d", "tooltip_border": "#3a5488",
+    "accent_surface": "#1a1b42", "accent_border": "#4a3d8f", "primary": "#5b4fc4", "primary_border": "#5cf2ff",
+    "primary_hover": "#6c60d6", "primary_disabled": "#232b4a", "primary_disabled_border": "#2f3a60",
+    "danger_bg": "#33162b", "danger_border": "#ff5e8e", "danger_text": "#ff9ab8", "danger_hover": "#461d39",
+    "focus": "#5cf2ff", "active_tab": "#9d7bff", "selection": "#33306b", "border": "#26335c",
+    "control_border": "#33467a", "tab_border": "#26335c", "header_sep": "#40548c", "gridline": "#222d52",
+    "text": "#eaf2ff", "brand": "#8ef4ff", "heading": "#eaf2ff", "subheading": "#d6e4ff",
+    "text_secondary": "#c8d6f2", "text_muted": "#8ea3c8", "text_disabled": "#56688c",
+    "scroll_track": "#10142b", "scroll_handle": "#33467a",
+}
+LIGHT = {
+    "app_bg": "#f3f6f9", "surface": "#ffffff", "elevated": "#e9eef4", "table_alt": "#f7f9fc",
+    "table_header": "#e3e9f0", "combo_popup": "#ffffff", "combo_border": "#00808c", "combo_hover": "#dff4f6",
+    "combo_selected": "#c5ebef", "tooltip_bg": "#ffffff", "tooltip_border": "#c3ceda",
+    "accent_surface": "#e6f6f8", "accent_border": "#a9dce2", "primary": "#00707c", "primary_border": "#00909e",
+    "primary_hover": "#00828f", "primary_disabled": "#cfd8e2", "primary_disabled_border": "#c3ceda",
+    "danger_bg": "#fdecee", "danger_border": "#d32f4a", "danger_text": "#a51d2d", "danger_hover": "#fbdade",
+    "focus": "#00808c", "active_tab": "#00707c", "selection": "#c5ebef", "border": "#d5dde7",
+    "control_border": "#c3ceda", "tab_border": "#d0d9e4", "header_sep": "#aab7c6", "gridline": "#dde4ec",
+    "text": "#101822", "brand": "#00606b", "heading": "#101822", "subheading": "#27384c",
+    "text_secondary": "#2c3a4b", "text_muted": "#526276", "text_disabled": "#95a2b2",
+    "scroll_track": "#e9eef4", "scroll_handle": "#bcc8d6",
+}
+# Node and wire colours, chosen for contrast on each background.
+SIGNAL = {
+    "dark": {"cyan": "#38e8ff", "violet": "#9d7bff", "mint": "#38f2b2", "coral": "#ff5e8e", "idle": "#6e85a8",
+             "hover": "#5cf2ff", "bg_top": "#080b1a", "bg_middle": "#0f1029", "bg_bottom": "#0a0d1c"},
+    "light": {"cyan": "#007f9e", "violet": "#6a4bd1", "mint": "#00875f", "coral": "#cc2f5e", "idle": "#6c7f9c",
+              "hover": "#007f9e", "bg_top": "#eef3fb", "bg_middle": "#f1effb", "bg_bottom": "#edf2f9"},
+}
+DARK = dict(COLORS)
+MONO_FAMILIES = ["JetBrains Mono", "SF Mono", "Menlo", "Consolas", "Noto Sans Khmer"]
+
+
+def is_light() -> bool:
+    return COLORS["app_bg"] == LIGHT["app_bg"]
+
+
+def signal(name: str) -> str:
+    return SIGNAL["light" if is_light() else "dark"][name]
+
+
+def mono_font(point_size: int = 10) -> QFont:
+    font = QFont()
+    font.setFamilies(MONO_FAMILIES)
+    font.setPointSize(point_size)
+    return font
+
+
+def stylesheet(mode: str = "classic") -> str:
+    """Update COLORS in place (inline styles read it when widgets are built) and return the sheet."""
+    palette = {"dark": CYBER, "light": LIGHT}.get(mode, DARK)
+    COLORS.update(palette)
+    if palette is DARK:
+        return STYLESHEET
+    swap = {DARK[name].lower(): value for name, value in palette.items()}
+    sheet = re.sub(r"#[0-9a-fA-F]{6}\b", lambda m: swap.get(m.group(0).lower(), m.group(0)), STYLESHEET)
+    return sheet + _glass_rules()
+
+
+def _glass_rules() -> str:
+    """Rounded, translucent-looking controls and midnight gradients for every window and dialog."""
+    c = COLORS
+    return f"""
+QMainWindow, QDialog {{ background: qlineargradient(x1:0, y1:0, x2:1, y2:1, stop:0 {signal('bg_top')},
+    stop:0.55 {signal('bg_middle')}, stop:1 {signal('bg_bottom')}); }}
+QPushButton, QToolButton, QComboBox, QLineEdit, QSpinBox, QDoubleSpinBox, QPlainTextEdit {{ border-radius: 8px; }}
+QToolButton {{ background: {c['elevated']}; border: 1px solid {c['control_border']}; color: {c['text']};
+    padding: 3px 10px; }}
+QPushButton:hover, QToolButton:hover, QComboBox:hover {{ border-color: {signal('hover')}; }}
+QToolTip {{ background: {c['tooltip_bg']}; color: {c['text']}; border: 1px solid {c['tooltip_border']}; }}
+QMenu {{ background: {c['combo_popup']}; color: {c['text']}; border: 1px solid {c['control_border']};
+    padding: 4px; }}
+QMenu::item {{ padding: 5px 18px; border-radius: 6px; }}
+QMenu::item:selected {{ background: {c['combo_selected']}; }}
+QScrollBar:vertical {{ background: transparent; width: 9px; }}
+QScrollBar::handle:vertical {{ background: {c['scroll_handle']}; border-radius: 4px; min-height: 24px; }}
+QScrollBar::add-line, QScrollBar::sub-line {{ width: 0; height: 0; }}
+"""

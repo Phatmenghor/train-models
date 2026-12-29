@@ -223,6 +223,21 @@ models:
     format: PyTorch
     license_note: On-demand teacher (about 5.5 GB). Non-commercial; students inherit the restriction.
 
+  tts-voxcpm2:
+    roles: [pretrained]
+    component: voice
+    adapter: voxcpm2-mlx
+    source: huggingface
+    repo: mlx-community/VoxCPM2-4bit
+    revision: dc9e5c187858da5f4a13dc4c247e297339216381
+    files: ["README.md", "config.json", "special_tokens_map.json", "tokenizer.json", "tokenizer_config.json",
+            "model.safetensors"]
+    license: Apache-2.0
+    commercial_use: true
+    languages: [km, en, zh]
+    parameters: 2000000000
+    format: MLX
+    notes: VoxCPM2 quantised to 4-bit for Apple Silicon. 48 kHz. Needs the separate MLX runtime.
   tts-khm-voxpocket:
     roles: [pretrained]
     component: voice

@@ -1,0 +1,745 @@
+"""Router Connect Hub: master controls, the pipeline map, service health and the live log."""
+from __future__ import annotations
+
+import json
+import subprocess
+import time
+from pathlib import Path
+
+from PySide6.QtCore import QEasingCurve, Qt, QTimer, QUrl, QVariantAnimation
+from PySide6.QtGui import QDesktopServices
+from PySide6.QtWidgets import (
+    QApplication, QButtonGroup, QComboBox, QDoubleSpinBox, QFileDialog, QFormLayout, QFrame, QHBoxLayout, QLabel,
+    QLineEdit, QMenu, QPlainTextEdit, QProgressBar, QPushButton, QScrollArea, QSpinBox, QToolButton, QVBoxLayout,
+    QWidget,
+)
+
+from desktop import theme
+from desktop.hub.config import HubConfig
+from desktop.hub.connection_map import NODES, ORDER, ConnectionMap
+
+VIDEO_SUFFIXES = {".mp4", ".mkv", ".mov", ".avi", ".webm", ".m4v"}
+# pipeline stage -> node
+STAGE_NODE = {"probe": "input", "extract": "ffmpeg", "scenes": "ffmpeg", "separate": "separator",
+              "transcribe": "asr", "speakers": "speaker", "translate": "translator", "synthesize": "voice",
+              "mix": "mux", "subtitles": "mux", "render": "mux", "validate": "output"}
+NODE_MODEL = {"separator": "sep-uvr-kara2", "asr": "asr-whisper-small", "speaker": "spk-diarization"}
+FAST_VOICES = ("tts-khm-female-vits", "tts-khm-male-vits", "tts-mms-khm")
+ACTIVE = ("preparing", "running", "pausing", "cancelling")
+STYLES = ("", "calm", "serious", "happy", "sad", "excited", "gentle voice", "whisper")
+DRAWER_WIDTH, TERMINAL_HEIGHT, SLIDE_MS = 280, 180, 200
+TITLES = {key: title for key, title, *_ in NODES}
+FILTERS = ("All", "Pipeline", "Gemini", "VoxCPM2", "Err")
+TEXT = {
+    "en": {"start": "▶ START", "batch": "BATCH", "stop": "■ STOP", "health": "Health Check", "tools": "Tools ▾",
+           "output": "Output", "choose": "Choose folder…", "open": "Open folder", "forget": "Keep in app data only",
+           "theme": "Theme", "settings": "Settings", "terminal": "TERMINAL", "copy": "Copy", "clear": "Clear",
+           "folder": "Open Folder", "idle": "IDLE", "active": "ACTIVE"},
+    "km": {"start": "▶ ចាប់ផ្តើម", "batch": "ជាបាច់", "stop": "■ បញ្ឈប់", "health": "ពិនិត្យសុខភាព",
+           "tools": "ឧបករណ៍ ▾", "output": "លទ្ធផល", "choose": "ជ្រើសរើសថត…", "open": "បើកថត",
+           "forget": "រក្សាទុកក្នុងកម្មវិធី", "theme": "រូបរាង", "settings": "ការកំណត់", "terminal": "កំណត់ហេតុ",
+           "copy": "ចម្លង", "clear": "សម្អាត", "folder": "បើកថត", "idle": "ទំនេរ", "active": "កំពុងដំណើរការ"},
+}
+TOOLS = (("movie", "Subtitle Editor"), ("jobs", "Jobs"), ("models", "Models"), ("gemini", "Gemini Keys"),
+         ("reports", "Reports"))
+
+
+def ffmpeg_version() -> str:
+    try:
+        out = subprocess.run(["ffmpeg", "-version"], capture_output=True, text=True, timeout=10).stdout
+        return out.split()[2]
+    except (OSError, subprocess.SubprocessError, IndexError):
+        return ""
+
+
+def device_name(hardware: dict) -> str:
+    kind = str(hardware.get("accelerator") or hardware.get("device") or "").lower()
+    if "cuda" in kind or hardware.get("cuda"):
+        return "CUDA"
+    if "mps" in kind or "apple" in kind or hardware.get("mps"):
+        return "MPS"
+    return "CPU"
+
+
+class RouterHub(QWidget):
+    def __init__(self, app, config: HubConfig | None = None):
+        super().__init__()
+        self.app = app
+        self.text = TEXT.get(app.language, TEXT["en"])
+        self.config = config or HubConfig.load(app.settings)
+        self.models: dict[str, dict] = {}
+        self.accounts: list[dict] = []
+        self.hardware: dict = {}
+        self.job: dict | None = None
+        self.queued = self.movies = 0
+        self.log_rows: list[dict] = []
+        self.ffmpeg = ""
+        self.selected = ""
+        self.exported: set[str] = set()
+        self.watching: set[str] = set()
+        self._cleared_at = 0.0
+
+        self.message = ""
+        self.setObjectName("router_hub")
+        outer = QVBoxLayout(self)
+        outer.setContentsMargins(0, 0, 0, 0)
+        outer.setSpacing(0)
+        outer.addWidget(self._top_bar())
+        middle = QHBoxLayout()
+        middle.setSpacing(0)
+        self.map = ConnectionMap(self._action_strip())
+        self.map.setObjectName("connection_map")
+        self.map.selected.connect(self.inspect)
+        middle.addWidget(self.map, 1)
+        middle.addWidget(self._inspector())
+        outer.addLayout(middle, 1)
+        outer.addWidget(self._footer())
+        self.setStyleSheet(self._style())
+
+        self.timer = QTimer(self)
+        self.timer.timeout.connect(self.refresh)
+        self.timer.start(1500)
+        self.health_check()
+        self.render_state()
+
+    # --- building ---------------------------------------------------------------------------------
+    def _style(self) -> str:
+        c = theme.COLORS
+        glass = "rgba(255, 255, 255, 0.85)" if theme.is_light() else "rgba(22, 30, 54, 0.72)"
+        return f"""
+        QFrame#hub_bar, QFrame#hub_footer {{ background: {c['surface']}; border: none;
+            border-bottom: 1px solid {c['border']}; }}
+        QFrame#hub_strip {{ background: {glass}; border: 1px solid rgba(110, 180, 255, 0.35); border-radius: 14px; }}
+        QLabel#hub_studio_caption {{ color: {c['text_muted']}; letter-spacing: 2px; }}
+        QFrame#hub_footer {{ border-top: 1px solid {c['border']}; border-bottom: none; }}
+        QFrame#hub_inspector {{ background: {c['surface']}; border: none; border-left: 1px solid {c['border']}; }}
+        QFrame#hub_bar QLabel, QFrame#hub_strip QLabel, QFrame#hub_footer QLabel,
+        QFrame#hub_inspector QLabel {{ background: transparent; }}
+        QLabel#hub_brand {{ color: {c['brand']}; font-weight: 700; letter-spacing: 1px; }}
+        QLabel#hub_device, QLabel#hub_status {{ border: 1px solid {c['control_border']}; border-radius: 9px;
+            padding: 1px 9px; }}
+        QPushButton, QToolButton, QComboBox {{ min-height: 20px; padding: 2px 10px; }}
+        QPushButton#hub_start {{ background: {c['primary']}; border: 1px solid {c['primary_border']};
+            color: #ffffff; font-weight: 700; }}
+        QPushButton#hub_start:hover {{ background: {c['primary_hover']}; }}
+        QToolButton {{ background: {c['elevated']}; border: 1px solid {c['control_border']}; border-radius: 6px;
+            color: {c['text']}; }}
+        QToolButton::menu-indicator {{ image: none; }}
+        QPushButton[pill="true"] {{ background: transparent; border: 1px solid {c['control_border']};
+            border-radius: 9px; padding: 0 9px; min-height: 17px; color: {c['text_muted']}; }}
+        QPushButton[pill="true"]:checked {{ border-color: {c['focus']}; color: {c['focus']}; }}
+        QProgressBar#hub_progress {{ background: {c['border']}; border: none; border-radius: 0;
+            min-height: 3px; max-height: 3px; }}
+        QProgressBar#hub_progress::chunk {{ background: qlineargradient(x1:0, y1:0, x2:1, y2:0,
+            stop:0 {theme.signal('cyan')}, stop:1 {theme.signal('violet')}); }}
+        QPlainTextEdit#hub_log {{ background: {c['app_bg']}; border: none; border-top: 1px solid {c['border']}; }}
+        """
+
+    def _button(self, name: str, label: str, slot, primary: bool = False) -> QPushButton:
+        button = QPushButton(label)
+        button.setObjectName(name)
+        button.setCursor(Qt.PointingHandCursor)
+        button.clicked.connect(lambda _=False: slot())
+        return button
+
+    def _menu_button(self, name: str, label: str, entries) -> QToolButton:
+        button = QToolButton()
+        button.setObjectName(name)
+        button.setText(label)
+        button.setPopupMode(QToolButton.InstantPopup)
+        button.setCursor(Qt.PointingHandCursor)
+        menu = QMenu(button)
+        for key, text, slot in entries:
+            action = menu.addAction(text)
+            action.setObjectName(f"action_{key}")
+            action.triggered.connect(lambda _=False, run=slot: run())
+        button.setMenu(menu)
+        return button
+
+    def _top_bar(self) -> QFrame:
+        bar = QFrame()
+        bar.setObjectName("hub_bar")
+        bar.setFixedHeight(44)
+        layout = QHBoxLayout(bar)
+        layout.setContentsMargins(14, 0, 10, 0)
+        layout.setSpacing(10)
+        brand = QLabel("◆ SHADOW AI // ALL-IN-ONE")
+        brand.setObjectName("hub_brand")
+        brand.setFont(theme.mono_font(13))
+        self.device = QLabel("")
+        self.device.setObjectName("hub_device")
+        self.device.setFont(theme.mono_font(11))
+        self.status = QLabel("")
+        self.status.setObjectName("hub_status")
+        self.status.setFont(theme.mono_font(11))
+        for widget in (self.device, self.status):
+            widget.setFixedHeight(22)
+        for widget in (brand, self.device, self.status):
+            layout.addWidget(widget)
+        layout.addStretch(1)
+        layout.addWidget(self._button("hub_language", "EN / ខ្មែរ", self.app.toggle_language))
+        layout.addWidget(self._button("hub_theme", self.text["theme"], self.toggle_theme))
+        layout.addWidget(self._button("hub_settings", self.text["settings"], lambda: self.app.open_tool("settings")))
+        return bar
+
+    def _action_strip(self) -> QFrame:
+        strip = QFrame()
+        strip.setObjectName("hub_strip")
+        strip.setFixedHeight(46)
+        layout = QHBoxLayout(strip)
+        layout.setContentsMargins(14, 0, 10, 0)
+        layout.setSpacing(8)
+        caption = QLabel("STUDIO")
+        caption.setObjectName("hub_studio_caption")
+        caption.setFont(theme.mono_font(11))
+        layout.addWidget(caption)
+        layout.addSpacing(6)
+        layout.addWidget(self._button("hub_start", self.text["start"], self.choose_files))
+        layout.addWidget(self._button("hub_batch", self.text["batch"], self.choose_folder))
+        layout.addWidget(self._button("hub_stop", self.text["stop"], self.stop_job))
+        layout.addSpacing(10)
+        layout.addWidget(self._button("hub_health", self.text["health"], self.health_check))
+        layout.addWidget(self._menu_button("hub_tools", self.text["tools"], [
+            (key, label, lambda k=key: self.app.open_tool(k)) for key, label in TOOLS]))
+        self.mode = QComboBox()
+        self.mode.setObjectName("hub_output_mode")
+        for value, label in (("full", "Dub + video"), ("dub", "Voice-over only"), ("subtitle", "Subtitles only")):
+            self.mode.addItem(label, value)
+        self._fit(self.mode, 15)
+        self.mode.setCurrentIndex(max(0, self.mode.findData(self.config.mode)))
+        self.mode.currentIndexChanged.connect(lambda _: self.set_config(mode=self.mode.currentData()))
+        layout.addWidget(self.mode)
+        layout.addStretch(1)
+        self.output_button = self._menu_button("hub_output", "", [
+            ("choose", self.text["choose"], self.choose_output), ("open", self.text["open"], self.open_output),
+            ("forget", self.text["forget"], lambda: self.set_config(output_folder=""))])
+        layout.addWidget(self.output_button)
+        return strip
+
+    @staticmethod
+    def _fit(combo: QComboBox, characters: int) -> None:
+        combo.setMinimumContentsLength(characters)
+        combo.setSizeAdjustPolicy(QComboBox.AdjustToContents)
+
+    def _footer(self) -> QFrame:
+        footer = QFrame()
+        footer.setObjectName("hub_footer")
+        layout = QVBoxLayout(footer)
+        layout.setContentsMargins(0, 0, 0, 0)
+        layout.setSpacing(0)
+        self.progress = QProgressBar()
+        self.progress.setObjectName("hub_progress")
+        self.progress.setTextVisible(False)
+        self.progress.setFixedHeight(3)
+        layout.addWidget(self.progress)
+        line = QWidget()
+        line.setFixedHeight(29)
+        row = QHBoxLayout(line)
+        row.setContentsMargins(14, 0, 10, 0)
+        self.summary = QLabel("")
+        self.summary.setObjectName("hub_summary")
+        self.summary.setFont(theme.mono_font(11))
+        self.summary.setMinimumWidth(0)
+        self.summary.setSizePolicy(self.summary.sizePolicy().horizontalPolicy().Ignored,
+                                   self.summary.sizePolicy().verticalPolicy())
+        row.addWidget(self.summary, 1)
+        self.log_toggle = self._button("hub_log_toggle", "", self.toggle_terminal)
+        self.log_toggle.setFont(theme.mono_font(11))
+        self.log_toggle.setProperty("pill", True)
+        row.addWidget(self.log_toggle)
+        layout.addWidget(line)
+
+        self.terminal = QWidget()
+        self.terminal.setObjectName("hub_terminal")
+        body = QVBoxLayout(self.terminal)
+        body.setContentsMargins(0, 0, 0, 0)
+        body.setSpacing(4)
+        bar = QHBoxLayout()
+        bar.setContentsMargins(14, 0, 10, 0)
+        self.filters = QButtonGroup(self)
+        for index, name in enumerate(FILTERS):
+            pill = self._button(f"filter_{name.lower()}", name, self.render_logs)
+            pill.setCheckable(True)
+            pill.setChecked(index == 0)
+            pill.setProperty("pill", True)
+            self.filters.addButton(pill, index)
+            bar.addWidget(pill)
+        bar.addStretch(1)
+        for name, label, slot in (
+                ("hub_copy_logs", self.text["copy"],
+                 lambda: QApplication.clipboard().setText(self.log_view.toPlainText())),
+                ("hub_clear_logs", self.text["clear"], self.clear_logs),
+                ("hub_open_output", self.text["folder"], self.open_output)):
+            button = self._button(name, label, slot)
+            button.setProperty("pill", True)
+            bar.addWidget(button)
+        body.addLayout(bar)
+        self.log_view = QPlainTextEdit()
+        self.log_view.setObjectName("hub_log")
+        self.log_view.setReadOnly(True)
+        self.log_view.setFont(theme.mono_font(10))
+        body.addWidget(self.log_view, 1)
+        self.terminal_open = False
+        self.terminal.setFixedHeight(0)
+        self.terminal.hide()
+        layout.addWidget(self.terminal)
+        self.terminal_slide = self._slide(self.terminal, b"slide_height", footer)
+        return footer
+
+    def _slide(self, target: QWidget, name: bytes, parent) -> QPropertyAnimation:
+        """Animate a fixed width or height; a closed panel is hidden so it costs nothing."""
+        set_size = target.setFixedWidth if name == b"slide_width" else target.setFixedHeight
+        animation = QVariantAnimation(parent)
+        animation.setDuration(SLIDE_MS)
+        animation.setEasingCurve(QEasingCurve.OutCubic)
+        animation.valueChanged.connect(lambda value: set_size(int(value)))
+        animation.finished.connect(lambda: target.setVisible(animation.endValue() > 0))
+        return animation
+
+    def _run_slide(self, animation, target: QWidget, start: int, end: int) -> None:
+        animation.stop()
+        animation.setStartValue(start)
+        animation.setEndValue(end)
+        if end > 0:
+            target.show()
+        animation.start()
+
+    def toggle_terminal(self) -> None:
+        self.terminal_open = not self.terminal_open
+        height = self.terminal.height() if self.terminal.isVisible() else 0
+        self._run_slide(self.terminal_slide, self.terminal, height, TERMINAL_HEIGHT if self.terminal_open else 0)
+        self.render_footer()
+
+    def close_drawer(self) -> None:
+        self.drawer_open = False
+        self.map.cards[self.selected].selected = False
+        self.map.cards[self.selected].update()
+        self._run_slide(self.drawer_slide, self.inspector, self.inspector.width(), 0)
+
+    def _inspector(self) -> QFrame:
+        panel = QFrame()
+        panel.setObjectName("hub_inspector")
+        frame = QVBoxLayout(panel)
+        frame.setContentsMargins(0, 0, 0, 0)
+        scroll = QScrollArea()
+        scroll.setWidgetResizable(True)
+        scroll.setFrameShape(QFrame.NoFrame)
+        scroll.setHorizontalScrollBarPolicy(Qt.ScrollBarAlwaysOff)
+        content = QWidget()
+        layout = QVBoxLayout(content)
+        head = QHBoxLayout()
+        self.inspector_title = QLabel("")
+        self.inspector_title.setObjectName("inspector_title")
+        self.inspector_title.setFont(theme.mono_font(13))
+        head.addWidget(self.inspector_title, 1)
+        head.addWidget(self._button("inspector_close", "×", self.close_drawer))
+        layout.addLayout(head)
+        self.inspector_info = QLabel("")
+        self.inspector_info.setObjectName("inspector_info")
+        self.inspector_info.setFont(theme.mono_font(10))
+        self.inspector_info.setWordWrap(True)
+        self.inspector_info.setTextInteractionFlags(Qt.TextSelectableByMouse)
+        layout.addWidget(self.inspector_info)
+
+        self.translator_box = QWidget()
+        form = QFormLayout(self.translator_box)
+        form.setContentsMargins(0, 0, 0, 0)
+        form.setRowWrapPolicy(QFormLayout.WrapAllRows)
+        self.translator = self._combo("inspector_translator", (("gemini", "Gemini API (text only)"),
+                                      ("local", "Local Fallback (offline)")), "translator")
+        form.addRow("Translator", self.translator)
+        form.addRow(self._button("hub_latency", "Check Gemini latency", self.check_latency))
+        layout.addWidget(self.translator_box)
+
+        self.voice_box = QWidget()
+        form = QFormLayout(self.voice_box)
+        form.setContentsMargins(0, 0, 0, 0)
+        form.setRowWrapPolicy(QFormLayout.WrapAllRows)
+        self.voice_engine = self._combo("inspector_voice_engine", (("voxcpm2", "VoxCPM2 (Studio 48kHz)"),
+                                        ("fast", "Fast Fallback (VITS/MMS)")), "voice_engine")
+        self.voice_mode = self._combo("inspector_voice_mode", (("design", "Voice Design"),
+                                      ("clone", "Clone from Speaker Clip")), "voice_mode")
+        self.style = QComboBox()
+        self.style.setObjectName("inspector_style")
+        self.style.setEditable(True)
+        self.style.addItems(list(STYLES))
+        self.style.setCurrentText(self.config.style)
+        self.style.currentTextChanged.connect(lambda value: self.set_config(style=value.strip()))
+        self.description = self._line("inspector_description", "description", "young woman, gentle voice")
+        self.clip = self._line("inspector_clip", "clip", "a recording you may clone")
+        self.clip_text = self._line("inspector_clip_text", "clip_text", "exact words in the clip (optional)")
+        clip_row = QHBoxLayout()
+        clip_row.addWidget(self.clip, 1)
+        clip_row.addWidget(self._button("inspector_clip_choose", "…", self.choose_clip))
+        self.cfg = QDoubleSpinBox()
+        self.cfg.setObjectName("inspector_cfg")
+        self.cfg.setRange(1.0, 5.0)
+        self.cfg.setSingleStep(0.1)
+        self.cfg.setValue(self.config.cfg_value)
+        self.cfg.valueChanged.connect(lambda value: self.set_config(cfg_value=round(value, 2)))
+        self.steps = QSpinBox()
+        self.steps.setObjectName("inspector_steps")
+        self.steps.setRange(4, 50)
+        self.steps.setValue(self.config.inference_timesteps)
+        self.steps.valueChanged.connect(lambda value: self.set_config(inference_timesteps=value))
+        for label, widget in (("Engine", self.voice_engine), ("Voice Mode", self.voice_mode),
+                              ("Voice design", self.description), ("Style / emotion", self.style),
+                              ("Speaker clip", clip_row), ("Clip transcript", self.clip_text),
+                              ("cfg_value", self.cfg), ("inference_timesteps", self.steps)):
+            form.addRow(label, widget)
+        layout.addWidget(self.voice_box)
+        self.node_actions: dict[str, QPushButton] = {}
+        for key, label, slot in (("input", "Choose films…", self.choose_files),
+                                 ("queue", "Add a folder of films…", self.choose_folder),
+                                 ("folder", "Choose output folder…", self.choose_output),
+                                 ("memory", "Open Subtitle Editor", lambda: self.app.open_tool("movie")),
+                                 ("monitor", "Show terminal", self.show_terminal),
+                                 ("output", "Open output folder", self.open_output),
+                                 ("ready", "Open output folder", self.open_output)):
+            button = self._button(f"inspector_action_{key}", label, slot)
+            self.node_actions[key] = button
+            layout.addWidget(button)
+        layout.addStretch(1)
+        scroll.setWidget(content)
+        content.setFixedWidth(DRAWER_WIDTH - 2)
+        frame.addWidget(scroll)
+        self.inspector = panel
+        self.drawer_open = False
+        panel.setFixedWidth(0)
+        panel.hide()
+        self.drawer_slide = self._slide(panel, b"slide_width", self)
+        return panel
+
+    def _combo(self, name: str, options, key: str) -> QComboBox:
+        combo = QComboBox()
+        combo.setObjectName(name)
+        for value, label in options:
+            combo.addItem(label, value)
+        self._fit(combo, 22)
+        combo.setCurrentIndex(max(0, combo.findData(getattr(self.config, key))))
+        combo.currentIndexChanged.connect(lambda _: self.set_config(**{key: combo.currentData()}))
+        return combo
+
+    def _line(self, name: str, key: str, hint: str) -> QLineEdit:
+        line = QLineEdit(getattr(self.config, key))
+        line.setObjectName(name)
+        line.setPlaceholderText(hint)
+        line.textChanged.connect(lambda value: self.set_config(**{key: value.strip()}))
+        return line
+
+    # --- actions ----------------------------------------------------------------------------------
+    def set_config(self, **changes) -> None:
+        for key, value in changes.items():
+            setattr(self.config, key, value)
+        self.config.save(self.app.settings)
+        self.render_state()
+
+    def inspect(self, key: str) -> None:
+        if self.selected:
+            self.map.cards[self.selected].selected = False
+            self.map.cards[self.selected].update()
+        self.selected = key
+        self.map.cards[key].selected = True
+        self.translator_box.setVisible(key == "translator")
+        self.voice_box.setVisible(key == "voice")
+        for name, button in self.node_actions.items():
+            button.setVisible(name == key)
+        if not self.drawer_open:
+            self.drawer_open = True
+            width = self.inspector.width() if self.inspector.isVisible() else 0
+            self._run_slide(self.drawer_slide, self.inspector, width, DRAWER_WIDTH)
+        self.render_inspector()
+
+    def show_terminal(self) -> None:
+        if not self.terminal_open:
+            self.toggle_terminal()
+
+    def say(self, message: str) -> None:
+        """The window's notices appear on the terminal bar."""
+        self.message = message
+        self.render_footer()
+
+    def toggle_theme(self) -> None:
+        self.set_config(theme="light" if self.config.theme == "dark" else "dark")
+        self.app.apply_theme(self.config.theme)
+
+    def choose_files(self) -> None:
+        paths, _ = QFileDialog.getOpenFileNames(self, "Choose films", str(Path.home()),
+                                                "Video (*.mp4 *.mkv *.mov *.avi *.webm *.m4v)")
+        self.queue([Path(path) for path in paths])
+
+    def choose_folder(self) -> None:
+        if folder := QFileDialog.getExistingDirectory(self, "Folder of films", str(Path.home())):
+            self.queue(sorted(p for p in Path(folder).iterdir()
+                              if p.is_file() and p.suffix.lower() in VIDEO_SUFFIXES and not p.name.startswith(".")))
+
+    def choose_output(self) -> None:
+        if folder := QFileDialog.getExistingDirectory(self, self.text["output"], str(Path.home())):
+            self.set_config(output_folder=folder)
+
+    def choose_clip(self) -> None:
+        path, _ = QFileDialog.getOpenFileName(self, "Speaker clip", str(Path.home()), "Audio (*.wav *.mp3 *.m4a *.flac)")
+        if path:
+            self.clip.setText(path)
+
+    def queue(self, sources: list[Path]) -> None:
+        if not sources:
+            return
+        config = HubConfig(**vars(self.config))  # later changes must not alter queued films
+
+        def work():
+            clip = ""
+            if config.voice_engine == "voxcpm2" and config.voice_mode == "clone":
+                if not config.clip or not Path(config.clip).is_file():
+                    raise ValueError("Choose a speaker clip in the Voice Router first")
+                clip = self.app.api.upload_now(Path(config.clip))
+            created = []
+            for source in sources:
+                path = self.app.api.upload_now(source)
+                body = {"type": "movie", "params": config.job_params(path, clip)}
+                created.append(self.app.api.request("POST", "/jobs", body=body)["id"])
+            return created
+
+        def queued(ids):
+            self.watching.update(ids)
+            self.app.notify(f"Queued {len(ids)} film(s)")
+            self.refresh()
+
+        self.app.api.run(work, queued, self.app.notify_error, self)
+
+    def stop_job(self) -> None:
+        if self.job and self.job["status"] in (*ACTIVE, "queued"):
+            self.app.api.send("POST", f"/jobs/{self.job['id']}/cancel", ok=lambda _: self.refresh(),
+                              fail=self.app.notify_error, owner=self)
+
+    def check_latency(self) -> None:
+        account = next((a for a in self.accounts if a.get("enabled", True)), None)
+        if account is None:
+            self.app.notify_error("Add a Gemini key first (Gemini Keys)")
+            return
+        started = time.monotonic()
+        self.app.api.send("POST", f"/gemini/accounts/{account['id']}/test", owner=self, fail=self.app.notify_error,
+                          ok=lambda _: self.app.notify(f"Gemini answered in {time.monotonic() - started:.1f} s"))
+
+    def open_output(self) -> None:
+        from shadow import config as paths
+
+        folder = self.config.output_folder or str(paths.OUTPUTS)
+        QDesktopServices.openUrl(QUrl.fromLocalFile(folder))
+
+    def clear_logs(self) -> None:
+        self._cleared_at = max((row.get("ts", 0) for row in self.log_rows), default=self._cleared_at)
+        self.render_logs()
+
+    # --- data -------------------------------------------------------------------------------------
+    def health_check(self) -> None:
+        self.ffmpeg = ffmpeg_version()
+        api = self.app.api
+        api.get("/models", self.apply_models, self.app.notify_error, self)
+        api.get("/gemini/accounts", self.apply_accounts, self.app.notify_error, self)
+        api.get("/hardware", self.apply_hardware, self.app.notify_error, self)
+        self.refresh()
+
+    def refresh(self) -> None:
+        self.app.api.get("/jobs", self.apply_jobs, lambda _: None, self, limit=50)
+
+    def apply_models(self, models) -> None:
+        self.models = {model["id"]: model for model in models or []}
+        self.render_state()
+
+    def apply_accounts(self, data) -> None:
+        self.accounts = data.get("accounts", []) if isinstance(data, dict) else list(data or [])
+        self.render_state()
+
+    def apply_hardware(self, data) -> None:
+        self.hardware = (data or {}).get("hardware", {})
+        self.render_state()
+
+    def apply_jobs(self, rows) -> None:
+        movies = [job for job in rows or [] if job.get("type") == "movie"]
+        for job in movies:
+            if job["id"] in self.watching and job["status"] == "completed":
+                self.watching.discard(job["id"])
+                self.export(job)
+        active = [job for job in movies if job["status"] in ACTIVE]
+        queued = sorted((job for job in movies if job["status"] == "queued"), key=lambda j: j["created_at"])
+        self.job = (active or queued or movies or [None])[0]
+        self.queued, self.movies = len(queued), len(movies)
+        self.render_state()
+        if self.job:
+            job_id = self.job["id"]
+            self.app.api.get(f"/jobs/{job_id}/logs", self.apply_logs, lambda _: None, self, limit=300)
+
+    def export(self, job: dict) -> None:
+        """Copy a finished film's deliverables into the chosen output folder."""
+        folder = self.config.output_folder
+        if not folder or job["id"] in self.exported:
+            return
+        self.exported.add(job["id"])
+        outputs = (job.get("result") or {}).get("outputs", [])
+        target = Path(folder) / f"{Path(job['params']['input']).stem}-{job['id']}"
+        self.app.api.run(lambda: [self.app.api.download_now(path, target) for path in outputs],
+                         lambda done: self.app.notify(f"Saved {len(done)} files to {target}"),
+                         self.app.notify_error)
+
+    def apply_logs(self, rows) -> None:
+        self.log_rows = list(rows or [])
+        self.render_logs()
+
+    # --- rendering --------------------------------------------------------------------------------
+    def installed(self, model_id: str) -> bool:
+        return bool(self.models.get(model_id, {}).get("installed"))
+
+    def gemini_ready(self) -> bool:
+        return any(account.get("enabled", True) for account in self.accounts)
+
+    def node_states(self) -> dict[str, tuple[str, str]]:
+        """(state, one short status line) for every node, from what is installed and what the job is doing."""
+        version = f"READY {self.ffmpeg}" if self.ffmpeg else "MISSING"
+        states = {"input": ("idle", "NO FILE"), "output": ("idle", "WAITING")}
+        for key in ("ffmpeg", "mux"):
+            states[key] = ("ready" if self.ffmpeg else "missing", version)
+        for key, model_id in NODE_MODEL.items():
+            states[key] = ("ready", "READY CPU") if self.installed(model_id) else ("missing", "MISSING")
+        if self.config.translator == "gemini":
+            states["translator"] = (("ready", "GEMINI TEXT") if self.gemini_ready() else ("missing", "NO KEY"))
+        else:
+            states["translator"] = ("ready", "LOCAL OFFLINE")
+        if self.config.voice_engine == "voxcpm2":
+            states["voice"] = (("ready", f"VOXCPM2 {device_name(self.hardware)}")
+                               if self.installed("tts-voxcpm2") else ("missing", "NO VOXCPM2"))
+        else:
+            found = any(self.installed(m) for m in FAST_VOICES)
+            states["voice"] = ("ready", "VITS/MMS") if found else ("missing", "MISSING")
+        folder = Path(self.config.output_folder).name if self.config.output_folder else "APP DATA"
+        states["folder"] = ("ready", folder)
+        states["queue"] = ("ready" if self.queued else "idle", f"{self.queued} QUEUED")
+        states["memory"] = ("ready" if self.movies else "idle", f"{self.movies} FILM JOB(S)")
+        states["monitor"] = ("idle", "IDLE")
+        states["ready"] = ("idle", "WAITING")
+        job = self.job
+        if not job:
+            return states
+        if job["status"] in ACTIVE:
+            timing = self.timing()
+            states["monitor"] = ("ready", next((t for t in timing if t.startswith("RTF")), "WATCHING"))
+        current = STAGE_NODE.get(job.get("stage") or "", "input")
+        status = job["status"]
+        if status in (*ACTIVE, "failed", "paused", "completed"):
+            reached = len(ORDER) if status == "completed" else ORDER.index(current)
+            for key in ORDER[:reached]:
+                states[key] = ("done", states[key][1])
+            if status in ACTIVE:
+                states[current] = ("running", (job.get("stage") or "starting").upper())
+            elif status in ("failed", "paused"):
+                states[current] = ("error", status.upper())
+        name = Path(job["params"]["input"]).name
+        states["input"] = ("idle" if status == "queued" else states["input"][0], name)
+        if status == "completed":
+            states["output"] = ("done", "COMPLETE")
+            states["ready"] = ("done", "FINAL READY")
+        return states
+
+    def render_state(self) -> None:
+        if not hasattr(self, "map"):
+            return
+        for key, (state, detail) in self.node_states().items():
+            self.map.set_state(key, state, detail)
+        self.device.setText(device_name(self.hardware))
+        busy = bool(self.job and self.job["status"] in ACTIVE)
+        word = self.text["active" if busy else "idle"]
+        self.status.setText(f"● {word}")
+        self.status.setStyleSheet(f"color: {theme.signal('cyan' if busy else 'mint')};")
+        self.output_button.setText(f"{self.text['output']}: "
+                                   f"{Path(self.config.output_folder).name or 'app data'} ▾")
+        self.output_button.setToolTip(self.config.output_folder)
+        self.render_footer()
+        self.render_inspector()
+
+    def media_duration(self) -> float:
+        if not self.job:
+            return 0.0
+        from shadow import config as paths
+
+        try:
+            state = json.loads((paths.JOBS / self.job["id"] / "state.json").read_text(encoding="utf-8"))
+            return float(state["done"]["probe"]["result"]["duration"])
+        except (OSError, ValueError, KeyError, TypeError):
+            return 0.0
+
+    def timing(self) -> list[str]:
+        job = self.job
+        if not job or job["status"] not in ACTIVE or not job.get("started_at"):
+            return []
+        fraction = self.fraction()
+        elapsed = time.time() - job["started_at"]
+        parts = [f"{job.get('stage') or job['status']}", f"{elapsed:.0f}s"]
+        if duration := self.media_duration():
+            parts.append(f"RTF {elapsed / duration:.2f}")
+        if fraction > 0.02:
+            parts.append(f"ETA ~{elapsed * (1 - fraction) / fraction / 60:.0f}m")
+        return parts
+
+    def fraction(self) -> float:
+        progress = float(self.job.get("progress") or 0) if self.job else 0.0
+        return min(1.0, progress / 100 if progress > 1 else progress)
+
+    def render_footer(self) -> None:
+        if not hasattr(self, "summary"):
+            return
+        busy = bool(self.job and self.job["status"] in ACTIVE)
+        percent = int(self.fraction() * 100) if busy or (self.job and self.job["status"] == "completed") else 0
+        self.progress.setValue(percent)
+        last = self.message or (self.log_rows[-1]["message"] if self.log_rows else "No activity yet")
+        word = self.text["active" if busy else "idle"]
+        parts = [f"[● {word}]  {percent}%", *self.timing(), last.replace("\n", " ")[:160]]
+        self.summary.setText("  |  ".join(parts))
+        self.log_toggle.setText(f"{'▼' if self.terminal_open else '▲'} {self.text['terminal']}")
+
+    def filtered_logs(self) -> list[dict]:
+        choice = FILTERS[max(0, self.filters.checkedId())]
+        rows = [row for row in self.log_rows if not self._cleared_at or row.get("ts", 0) > self._cleared_at]
+        if choice == "Err":
+            return [r for r in rows if r.get("level") in ("error", "warning")]
+        if choice == "Gemini":
+            return [r for r in rows if "gemini" in r["message"].lower()]
+        if choice == "VoxCPM2":
+            return [r for r in rows if "voxcpm" in r["message"].lower() or "synthesi" in r["message"].lower()]
+        if choice == "Pipeline":
+            return [r for r in rows if "gemini" not in r["message"].lower()]
+        return rows
+
+    def render_logs(self) -> None:
+        text = "\n".join(f"{time.strftime('%H:%M:%S', time.localtime(r.get('ts', 0)))} "
+                         f"{r.get('level', 'info')[:4].upper()} {r['message']}" for r in self.filtered_logs())
+        if text != self.log_view.toPlainText():
+            self.log_view.setPlainText(text)
+            bar = self.log_view.verticalScrollBar()
+            bar.setValue(bar.maximum())
+        self.render_footer()
+
+    def render_inspector(self) -> None:
+        if not self.selected:
+            return
+        card = self.map.cards[self.selected]
+        self.inspector_title.setText(TITLES[self.selected])
+        model_id = NODE_MODEL.get(self.selected)
+        if self.selected == "voice":
+            model_id = "tts-voxcpm2" if self.config.voice_engine == "voxcpm2" else FAST_VOICES[0]
+        device = device_name(self.hardware)
+        lines = [f"Status: {card.state.title()}", card.status]
+        if model_id:
+            model = self.models.get(model_id, {})
+            lines += [f"Device: {device if self.selected == 'voice' else 'CPU'}", f"Model: {model_id}",
+                      f"Version: {(model.get('revision_installed') or '—')[:12]}"]
+            if model.get("installed"):
+                from shadow import config as paths
+
+                lines.append(f"Path: {paths.MODELS / model_id}")
+        if self.job and self.job.get("error") and card.state == "error":
+            lines.append(self.job["error"][:300])
+        if self.selected == "translator":
+            lines.append("Only text is sent to Gemini; audio and video stay on this computer.")
+        if self.selected == "voice" and self.config.voice_mode == "clone":
+            lines.append("Only clone a voice you have permission to use.")
+        self.inspector_info.setText("\n".join(line for line in lines if line))

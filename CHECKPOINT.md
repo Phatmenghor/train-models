@@ -1,24 +1,20 @@
 # Checkpoint (read first; keep under 40 lines, overwrite, do not append)
 
-**Saved:** 2026-12-27 21:45
+**Saved:** 2026-12-29 14:15
 
-## Done (in git; host 279 passed, Docker 265 passed + 8 skipped before the last two small commits)
-- Gemini is the only translator unless the job asks for local. No account or a Gemini failure pauses the job
-  with the reason; Resume continues. Provider/model recorded per line. Emotion and shortening via Gemini.
-  NOT verified with real Gemini: no account added yet.
-- Native Apple Silicon API+worker is the default on this Mac (`desktop/native_ctrl.py`); the job database is
-  copied between Docker and native, never shared. `SHADOW_EXECUTION=docker` keeps Docker.
-  Separation of 5 min: 154 s native.
-- Background level: one gain per film (pause swing 9.6 dB -> 1.0 dB on the 2 min job).
-- VoxCPM2 removed. Research: no lighter local Khmer model with proven emotion; candidates Gemini TTS
-  (hosted, small free limit), OmniVoice (non-commercial), Seed-VC (voice conversion). None tested.
+## Done (in git; host 290 passed. Docker images not rebuilt)
+- Gemini translation verified on real films (5 min: gemini-4-helium 42/42; 2 min: 145 s end to end).
+- All-in-one is the default: no server, port, daemon or Docker (`desktop/service.py`, `desktop/runner.py`,
+  one process per job). `SHADOW_MODE=server` keeps the old arrangement. Guide: `docs/ALL_IN_ONE.md`.
+- Router Connect Hub (`desktop/hub/`): frosted-glass blueprint, fits 1280x720, inspector drawer, terminal bar,
+  batch folder, output folder, dark/light.
+- VoxCPM2 4-bit MLX engine added (`tts-voxcpm2`). The full PyTorch VoxCPM2 does not fit 16 GB.
 
 ## Running
-- Native API :8600 + worker, desktop app. Job 75bdc618fec7 (5 min) waits at translation.
+- Weights downloading to data/experiments/voices/voxcpm2-4bit (then register + try it). No app running.
 
 ## Next
-1. User adds a Gemini key in Tools -> Gemini (the key pasted in chat should be replaced). Test connection,
-   resume 75bdc618fec7, check providers in the log, listen.
-2. Then 2 min and 15 min runs, compare with earlier scores.
-3. UI pass of every screen in native mode; row selection by background control is unreliable.
-4. Needs the user too: authorized modern Mandarin film; native Khmer listener.
+1. Register `tts-voxcpm2`, synthesize Khmer lines, record time and peak memory, listen.
+2. Real app: one film end to end through the hub.
+3. 15 min film (cancelled by the user), Antigravity listening result for the 5 min film not yet read.
+4. Needs the user: replace the Gemini key pasted in chat; authorized modern Mandarin film; native Khmer listener.

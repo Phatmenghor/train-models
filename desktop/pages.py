@@ -1964,7 +1964,7 @@ class MoviePage(Page):
         super().__init__(app, "movie")
         self.form = Form(app, [
             Field("input", "input", "file", required=True),
-            Field("mode", "mode", "choice", default="full", options=("subtitle", "dub", "full"), required=True),
+            Field("mode", "mode", "choice", default="full", options=("subtitle", "dub", "full"), required=True, translated=True),
             Field("profile", "profile", "choice", options=PROFILES),
             Field("subtitles", "subtitles", "file"),
             Field("caption", "caption", "choice", default="soft",

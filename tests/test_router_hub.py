@@ -209,3 +209,19 @@ def test_watch_mode_cannot_start_or_stop_work_and_shows_the_log(window):
     hub.watch_only()
     assert not any(hub.findChild(QAbstractButton, name).isEnabled() for name in ("hub_start", "hub_batch", "hub_stop"))
     assert hub.terminal_open
+
+
+def test_hub_own_strings_are_khmer_in_khmer_mode():
+    from desktop import i18n
+    from desktop.khmer import say
+
+    previous = i18n.language()
+    try:
+        i18n.set_language("km")
+        for english in ("Dub + video", "Voice Mode", "movie", "synthesize", "Completed", "4 FILMS", "Inspecting the video"):
+            assert say(english) != english, english
+        assert say("sep-uvr-kara2") == "sep-uvr-kara2"
+        i18n.set_language("en")
+        assert say("Dub + video") == "Dub + video"
+    finally:
+        i18n.set_language(previous)

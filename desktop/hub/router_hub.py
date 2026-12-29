@@ -19,6 +19,7 @@ from PySide6.QtWidgets import (
 
 from desktop import theme
 from desktop.apple_hardware import gpu_sample
+from desktop.khmer import localize, say
 from desktop.hub import icons
 from desktop.hub.node_card import TEXT_SPACE, status_font
 from desktop.hub.preview import Preview
@@ -128,6 +129,7 @@ class RouterHub(QWidget):
         self.timer = QTimer(self)
         self.timer.timeout.connect(self.refresh)
         self.timer.start(1500)
+        localize(self)
         self.health_check()
         self.render_state()
 
@@ -571,7 +573,7 @@ class RouterHub(QWidget):
     def copy_batch(self) -> None:
         def copy(prompts):
             if not prompts:
-                self.web_result.setText("Every line is translated.")
+                self.web_result.setText(say("Every line is translated."))
                 return
             QApplication.clipboard().setText(prompts[0])
             self.web_result.setText(f"Copied. {len(prompts)} batch(es) left. Paste it into Gemini, then paste "
@@ -582,7 +584,7 @@ class RouterHub(QWidget):
     def export_batches(self) -> None:
         def save(prompts):
             if not prompts:
-                self.web_result.setText("Every line is translated.")
+                self.web_result.setText(say("Every line is translated."))
                 return
             path, _ = QFileDialog.getSaveFileName(self, "Export prompts",
                                                   str(Path.home() / "gemini_batches.txt"), "Text (*.txt)")
@@ -619,7 +621,7 @@ class RouterHub(QWidget):
         done, total, left = self.batch_counts()
         note = (self.job or {}).get("message") or ""
         retry = note.split(" · ", 2)[2] if note.startswith("batch ") and note.count(" · ") > 1 else ""
-        text = f"{done}/{total} batches cached · {left} lines left" if total else "No transcript yet"
+        text = say(f"{done}/{total} batches cached · {left} lines left" if total else "No transcript yet")
         self.batch_status.setText(text + (f"\n{retry}" if retry else ""))
         web = self.config.translator_mode == "web"
         self.web_box.setVisible(web)
@@ -648,7 +650,7 @@ class RouterHub(QWidget):
         alike = [next(n for n in pair["speakers"] if n != speaker) for pair in cast["similar"]
                  if speaker in pair["speakers"]]
         self.cast_note.setText(f"Sounds like {', '.join(alike[:4])}: merge them in Review, or give them "
-                               "different presets." if alike else "" if names else "No characters yet")
+                               "different presets." if alike else "" if names else say("No characters yet"))
 
     def set_preset(self) -> None:
         if self.job and (speaker := self.cast_speaker.currentData()):
@@ -899,7 +901,7 @@ class RouterHub(QWidget):
         fraction = self.stage_fraction()
         for key, (state, detail) in self.node_states().items():
             self.map.cards[key].fraction = fraction if state == "running" else None
-            self.map.set_state(key, state, detail)
+            self.map.set_state(key, state, say(detail))
         busy = bool(self.job and self.job["status"] in ACTIVE)
         device = device_name(self.hardware)
         if busy:  # one pill: the device, with memory in use while a film is processed
@@ -912,7 +914,7 @@ class RouterHub(QWidget):
         self.status.setText(f"● {word}")
         self.status.setStyleSheet(f"color: {theme.signal('cyan' if busy else 'mint')};")
         self.output_button.setText(f"{self.text['output']}: "
-                                   f"{Path(self.config.output_folder).name or 'app data'} ▾")
+                                   f"{Path(self.config.output_folder).name or say('app data')} ▾")
         self.output_button.setToolTip(self.config.output_folder)
         self.findChild(QPushButton, "hub_start").setText("▶ RESUME" if self.ready_to_dub() else self.text["start"])
         self.render_footer()
@@ -954,11 +956,11 @@ class RouterHub(QWidget):
         self.progress.setValue(percent)
         word = self.text["active" if busy else "idle"]
         if busy:
-            doing = DOING.get(self.job.get("stage"), ("", "Starting"))[1]
+            doing = say(DOING.get(self.job.get("stage"), ("", "Starting"))[1])
             parts = [f"[● {word}]", f"{doing}… [{percent}%]", *self.timing()]
         else:
             readable = [row["message"] for row in self.log_rows if "{" not in row["message"]]  # not raw data
-            last = self.message or (readable[-1] if readable else "Ready: choose a film")
+            last = say(self.message or (readable[-1] if readable else "Ready: choose a film"))
             parts = [f"[● {word}]  {percent}%", last.replace("\n", " ")[:160]]
         self.summary.setText("  |  ".join(parts))
         self.log_toggle.setText(f"{'▼' if self.terminal_open else '▲'} {self.text['terminal']}")
@@ -994,21 +996,22 @@ class RouterHub(QWidget):
         if self.selected == "voice":
             model_id = "tts-voxcpm2"
         device = device_name(self.hardware)
-        lines = [f"Status: {card.state.title()}", card.status]
+        lines = [f"{say('Status')}: {say(card.state.title())}", card.status]
         if model_id:
             model = self.models.get(model_id, {})
-            lines += [f"Device: {device if self.selected == 'voice' else 'CPU'}", f"Model: {model_id}",
-                      f"Version: {(model.get('revision_installed') or '—')[:12]}"]
+            lines += [f"{say('Device')}: {device if self.selected == 'voice' else 'CPU'}",
+                      f"{say('Model')}: {model_id}",
+                      f"{say('Version')}: {(model.get('revision_installed') or '—')[:12]}"]
             if model.get("installed"):
                 from shadow import config as paths
 
-                lines.append(f"Path: {paths.MODELS / model_id}")
+                lines.append(f"{say('Path')}: {paths.MODELS / model_id}")
         if self.job and self.job.get("error") and card.state == "error":
             lines.append(self.job["error"][:300])
         if self.selected == "translator":
-            lines.append("Only text is sent to Gemini; audio and video stay on this computer.")
+            lines.append(say("Only text is sent to Gemini; audio and video stay on this computer."))
         if self.selected == "voice" and self.config.voice_mode == "clone":
-            lines.append("Only clone a voice you have permission to use.")
+            lines.append(say("Only clone a voice you have permission to use."))
         self.inspector_info.setText("\n".join(line for line in lines if line))
         if self.selected == "translator":
             self.render_translator()

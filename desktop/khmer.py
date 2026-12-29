@@ -1,0 +1,88 @@
+"""Khmer for the hub's and job table's own English strings. Anything not listed stays as it is."""
+from __future__ import annotations
+
+import re
+
+from desktop import i18n
+
+KM = {
+    # controls and drawer labels
+    "Dub + video": "បញ្ចូលសំឡេង និងវីដេអូ", "Voice-over only": "តែសំឡេង", "Subtitles only": "តែអក្សររត់",
+    "Subtitle Editor": "កែអក្សររត់", "Jobs": "ការងារ", "Models": "ម៉ូដែល", "Gemini Keys": "កូនសោ Gemini",
+    "Reports": "របាយការណ៍", "app data": "ក្នុងកម្មវិធី", "Mode": "របៀប", "Lines per request": "បន្ទាត់ក្នុងមួយសំណើ",
+    "Batches at once": "សំណើក្នុងពេលតែមួយ", "Progress": "វឌ្ឍនភាព", "Voice Mode": "របៀបសំឡេង",
+    "Voice Design": "រចនាសំឡេង", "Clone from Speaker Clip": "ចម្លងពីសំឡេងគំរូ", "Voice design": "ការពិពណ៌នាសំឡេង",
+    "Style / emotion": "រចនាបថ / អារម្មណ៍", "Speaker clip": "សំឡេងគំរូ", "Clip transcript": "អត្ថបទសំឡេងគំរូ",
+    "Character": "តួអង្គ", "Voice preset": "ប្រភេទសំឡេង", "Automatic": "ស្វ័យប្រវត្តិ", "Boy": "ក្មេងប្រុស",
+    "Girl": "ក្មេងស្រី", "Man Lead": "តួឯកប្រុស", "Woman Lead": "តួឯកស្រី", "Father/Mother": "ឪពុក/ម្តាយ",
+    "Antagonist": "តួកាច", "Narrator": "អ្នកនិទាន", "Play actor's clip": "ស្តាប់សំឡេងតួសម្តែង",
+    "I may clone these actors": "ខ្ញុំមានសិទ្ធិចម្លងសំឡេងពួកគេ", "Check Gemini latency": "ពិនិត្យល្បឿន Gemini",
+    "Copy Compact Prompt": "ចម្លងសំណើ", "Export All (.txt)": "នាំចេញទាំងអស់ (.txt)",
+    "Open gemini.google.com": "បើក gemini.google.com", "Paste Reply && Merge": "បិទភ្ជាប់ចម្លើយ",
+    "Resume dubbing": "បន្តបញ្ចូលសំឡេង", "Choose films…": "ជ្រើសរើសភាពយន្ត…",
+    "Add a folder of films…": "បន្ថែមថតភាពយន្ត…", "Choose output folder…": "ជ្រើសរើសថតលទ្ធផល…",
+    "Open Subtitle Editor": "បើកកម្មវិធីកែអក្សររត់", "Show terminal": "បង្ហាញកំណត់ហេតុ",
+    "Open output folder": "បើកថតលទ្ធផល", "Gemini Web reply: id|khmer lines": "ចម្លើយពី Gemini Web",
+    # status messages
+    "Inspecting the video": "កំពុងពិនិត្យវីដេអូ", "Extracting audio tracks": "កំពុងទាញសំឡេង",
+    "Finding scene changes": "កំពុងរកការប្តូរឈុត", "Separating voices from music": "កំពុងបំបែកសំឡេងពីតន្ត្រី",
+    "Transcribing Chinese speech": "កំពុងសរសេរសំដីចិន", "Identifying speakers": "កំពុងសម្គាល់អ្នកនិយាយ",
+    "Translating into Khmer": "កំពុងបកប្រែជាខ្មែរ", "Voicing Khmer lines": "កំពុងបញ្ចេញសំឡេងខ្មែរ",
+    "Mixing the sound track": "កំពុងលាយសំឡេង", "Writing subtitles": "កំពុងសរសេរអក្សររត់",
+    "Rendering the video": "កំពុងបង្កើតវីដេអូ", "Checking the result": "កំពុងពិនិត្យលទ្ធផល",
+    "Starting": "កំពុងចាប់ផ្តើម", "Ready: choose a film": "រួចរាល់៖ ជ្រើសរើសភាពយន្ត", "Completed": "បានបញ្ចប់",
+    "Cancelled": "បានបោះបង់", "Paused": "បានផ្អាក", "Queued for retry": "រង់ចាំសាកម្តងទៀត",
+    "Only text is sent to Gemini; audio and video stay on this computer.":
+        "ផ្ញើតែអត្ថបទទៅ Gemini ប៉ុណ្ណោះ សំឡេង និងវីដេអូនៅលើកុំព្យូទ័រនេះ។",
+    "Only clone a voice you have permission to use.": "ចម្លងតែសំឡេងដែលអ្នកមានសិទ្ធិប្រើ។",
+    "No transcript yet": "មិនទាន់មានអត្ថបទ", "No characters yet": "មិនទាន់មានតួអង្គ",
+    "Every line is translated.": "បានបកប្រែគ្រប់បន្ទាត់ហើយ។",
+    # drawer facts and node states
+    "Status": "ស្ថានភាព", "Device": "ឧបករណ៍", "Model": "ម៉ូដែល", "Version": "កំណែ", "Path": "ទីតាំង",
+    "Ready": "រួចរាល់", "Running": "កំពុងដំណើរការ", "Missing": "ខ្វះ", "Error": "មានបញ្ហា", "Done": "រួច",
+    "Waiting": "រង់ចាំ", "Idle": "ទំនេរ",
+    # job types and stages
+    "movie": "ភាពយន្ត", "train": "បណ្តុះបណ្តាល", "model_download": "ទាញយកម៉ូដែល", "export_package": "នាំចេញ",
+    "translate_text": "បកប្រែអត្ថបទ", "voice_preview": "ស្តាប់សំឡេង", "dataset_import": "នាំចូលទិន្នន័យ",
+    "dataset_validate": "ពិនិត្យទិន្នន័យ", "probe": "ពិនិត្យ", "extract": "ទាញសំឡេង", "scenes": "ឈុត",
+    "separate": "បំបែកសំឡេង", "transcribe": "សរសេរសំដី", "speakers": "អ្នកនិយាយ", "translate": "បកប្រែ",
+    "synthesize": "បញ្ចេញសំឡេង", "mix": "លាយសំឡេង", "subtitles": "អក្សររត់", "render": "បង្កើតវីដេអូ",
+    "validate": "ផ្ទៀងផ្ទាត់",
+    # short words on the node cards
+    "READY": "រួចរាល់", "MISSING": "ខ្វះ", "WAITING": "រង់ចាំ", "NO FILE": "គ្មានឯកសារ", "NO KEY": "គ្មានកូនសោ",
+    "NOT INSTALLED": "មិនទាន់ដំឡើង", "IDLE": "ទំនេរ", "WATCHING": "កំពុងតាមដាន", "APP DATA": "ក្នុងកម្មវិធី",
+    "DONE": "រួច", "FAILED": "បរាជ័យ", "PAUSED": "បានផ្អាក", "STARTING": "ចាប់ផ្តើម",
+}
+_PATTERNS = ((r"(\d+) QUEUED", r"\1 រង់ចាំ"), (r"(\d+) FILMS?", r"\1 ការងារ"), (r"(\w+) SELECTED", r"បានជ្រើស \1"),
+             (r"(\d+/\d+) batches cached · (\d+) lines left", r"រួច \1 សំណើ · នៅសល់ \2 បន្ទាត់"))
+
+
+def say(text: str) -> str:
+    """`text` in the interface language; unknown strings are returned unchanged."""
+    if i18n.language() != "km" or not text:
+        return text
+    if text in KM:
+        return KM[text]
+    for pattern, replacement in _PATTERNS:
+        if re.fullmatch(pattern, text):
+            return re.sub(pattern, replacement, text)
+    head, separator, tail = text.partition(" · ")
+    return KM.get(head, head) + separator + tail if separator else text
+
+
+def localize(root) -> None:
+    """Translate the fixed texts of every label, button, choice and menu under `root`."""
+    from PySide6.QtWidgets import QCheckBox, QComboBox, QLabel, QLineEdit, QPlainTextEdit, QPushButton, QToolButton
+
+    for kind in (QLabel, QPushButton, QToolButton, QCheckBox):
+        for widget in root.findChildren(kind):
+            widget.setText(say(widget.text()))
+    for combo in root.findChildren(QComboBox):
+        for index in range(combo.count()):
+            combo.setItemText(index, say(combo.itemText(index)))
+    for kind in (QLineEdit, QPlainTextEdit):
+        for field in root.findChildren(kind):
+            field.setPlaceholderText(say(field.placeholderText()))
+    for button in root.findChildren(QToolButton):
+        for action in button.menu().actions() if button.menu() else ():
+            action.setText(say(action.text()))

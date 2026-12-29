@@ -6,6 +6,8 @@ _current = "en"
 
 # key: (English, Khmer)
 TEXT: dict[str, tuple[str, str]] = {
+    "subtitle": ("Subtitles only", "តែអក្សររត់"), "dub": ("Voice-over only", "តែសំឡេង"),
+    "full": ("Dub + video", "បញ្ចូលសំឡេង និងវីដេអូ"),
     # pages
     "app": ("Shadow AI Studio", "Shadow AI Studio"),
     "dashboard": ("Dashboard", "ផ្ទាំងគ្រប់គ្រង"), "models": ("Models", "ម៉ូដែល"),

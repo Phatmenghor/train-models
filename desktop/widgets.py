@@ -16,6 +16,7 @@ from PySide6.QtWidgets import (QAbstractItemView, QCheckBox, QComboBox, QDialog,
                                QPlainTextEdit, QProgressBar, QPushButton, QTableWidget, QTableWidgetItem,
                                QTreeWidget, QTreeWidgetItem, QVBoxLayout, QWidget)
 
+from desktop.khmer import say
 from desktop.i18n import tr
 from desktop.theme import ACCENTS, COLORS, breakable, redact_secrets, state_color
 
@@ -842,8 +843,8 @@ class JobTable(QWidget):
         super().__init__()
         self.app, self.types, self.offset = app, types, 0
         self.follow_id = None  # job to select as soon as it is listed
-        self.table = DataTable([("id", "id"), ("type", "type"), ("status", "status", tr), ("progress", "progress"),
-                                ("stage", "stage"), ("message", "message"), ("created_at", "created_at", when)],
+        self.table = DataTable([("id", "id"), ("type", "type", say), ("status", "status", tr), ("progress", "progress"),
+                                ("stage", "stage", say), ("message", "message", say), ("created_at", "created_at", when)],
                                name=f"{name}_table")
         self.table.table.setSelectionMode(QAbstractItemView.SingleSelection)
         self.query = QLineEdit()

@@ -9,7 +9,7 @@ import time
 
 from PySide6.QtCore import QObject, QTimer, Signal
 
-from shadow import config, hardware, jobs
+from shadow import config, hardware, jobs, queue_state
 
 log = logging.getLogger("shadow.runner")
 
@@ -53,7 +53,7 @@ class JobRunner(QObject):
                 self._recover()
                 self.finished.emit(done)
             self._heartbeat()
-            if job_id := jobs.claim_next():
+            if not queue_state.load()["held"] and (job_id := jobs.claim_next()):
                 self._launch(job_id)
         except Exception:  # a locked database or full disk must not stop the timer
             log.exception("Job runner")

@@ -97,6 +97,12 @@ def create_job(request: JobRequest):
     return jobs.create(request.type, request.params, request.priority)
 
 
+@app.post("/queue/order")
+def order_queue(body: dict):
+    jobs.set_order([str(i) for i in body.get("ids", [])])
+    return {"ok": True}
+
+
 @app.get("/jobs")
 def get_jobs(status: str | None = None, type: str | None = None, search: str | None = None,
              limit: int = 50, offset: int = 0):

@@ -4,7 +4,7 @@ from __future__ import annotations
 import re
 import sys
 
-from PySide6.QtGui import QFont
+from PySide6.QtGui import QFont, QFontDatabase
 
 FONT_FAMILIES = [
     "Segoe UI",
@@ -128,7 +128,12 @@ def state_color(status: str | None) -> str | None:
 
 def app_font(point_size: int = 10) -> QFont:
     font = QFont()
-    families = ["Helvetica Neue", "Khmer Sangam MN", "PingFang SC"] if sys.platform == "darwin" else FONT_FAMILIES
+    families = FONT_FAMILIES
+    if sys.platform == "darwin":  # only installed names: asking for a missing one makes Qt search every font
+        wanted = ["Inter", "SF Pro Text", "Helvetica Neue", "Noto Sans Khmer", "Koh Santepheap", "Khmer Sangam MN",
+                  "PingFang SC"]
+        installed = set(QFontDatabase.families())
+        families = [name for name in wanted if name in installed] or ["Helvetica Neue", "Khmer Sangam MN"]
     font.setFamilies(families)
     font.setPointSize(point_size)
     font.setWeight(QFont.Normal)
@@ -594,26 +599,26 @@ QMessageBox {
 
 # The all-in-one hub has its own cyber-terminal palettes; "classic" is the earlier look, unchanged.
 CYBER = {
-    "app_bg": "#0d0f25", "surface": "#141a31", "elevated": "#19213d", "table_alt": "#161d36",
-    "table_header": "#1d2645", "combo_popup": "#161d36", "combo_border": "#5cf2ff", "combo_hover": "#263260",
-    "combo_selected": "#33306b", "tooltip_bg": "#19213d", "tooltip_border": "#3a5488",
-    "accent_surface": "#1a1b42", "accent_border": "#4a3d8f", "primary": "#5b4fc4", "primary_border": "#5cf2ff",
-    "primary_hover": "#6c60d6", "primary_disabled": "#232b4a", "primary_disabled_border": "#2f3a60",
-    "danger_bg": "#33162b", "danger_border": "#ff5e8e", "danger_text": "#ff9ab8", "danger_hover": "#461d39",
-    "focus": "#5cf2ff", "active_tab": "#9d7bff", "selection": "#33306b", "border": "#26335c",
-    "control_border": "#33467a", "tab_border": "#26335c", "header_sep": "#40548c", "gridline": "#222d52",
-    "text": "#eaf2ff", "brand": "#8ef4ff", "heading": "#eaf2ff", "subheading": "#d6e4ff",
-    "text_secondary": "#c8d6f2", "text_muted": "#8ea3c8", "text_disabled": "#56688c",
-    "scroll_track": "#10142b", "scroll_handle": "#33467a",
+    "app_bg": "#0e1117", "surface": "#151a23", "elevated": "#1b212c", "table_alt": "#171c26",
+    "table_header": "#1b212c", "combo_popup": "#171c26", "combo_border": "#4cc9f0", "combo_hover": "#222a38",
+    "combo_selected": "#2a3350", "tooltip_bg": "#1b212c", "tooltip_border": "#374151",
+    "accent_surface": "#1a1f30", "accent_border": "#3b3d6b", "primary": "#5855d6", "primary_border": "#4cc9f0",
+    "primary_hover": "#6663e0", "primary_disabled": "#232937", "primary_disabled_border": "#2b3343",
+    "danger_bg": "#2e171d", "danger_border": "#f4647d", "danger_text": "#ff9fb0", "danger_hover": "#3d1d25",
+    "focus": "#4cc9f0", "active_tab": "#8b7cf6", "selection": "#2a3350", "border": "#1f2937",
+    "control_border": "#2d3748", "tab_border": "#1f2937", "header_sep": "#374151", "gridline": "#1f2937",
+    "text": "#e6edf3", "brand": "#e6edf3", "heading": "#e6edf3", "subheading": "#d5dde7",
+    "text_secondary": "#c5cfdb", "text_muted": "#8b98a9", "text_disabled": "#57616f",
+    "scroll_track": "#0e1117", "scroll_handle": "#2d3748",
 }
 LIGHT = {
-    "app_bg": "#f3f6f9", "surface": "#ffffff", "elevated": "#e9eef4", "table_alt": "#f7f9fc",
+    "app_bg": "#f6f8fa", "surface": "#ffffff", "elevated": "#eef2f6", "table_alt": "#f7f9fc",
     "table_header": "#e3e9f0", "combo_popup": "#ffffff", "combo_border": "#00808c", "combo_hover": "#dff4f6",
     "combo_selected": "#c5ebef", "tooltip_bg": "#ffffff", "tooltip_border": "#c3ceda",
     "accent_surface": "#e6f6f8", "accent_border": "#a9dce2", "primary": "#00707c", "primary_border": "#00909e",
     "primary_hover": "#00828f", "primary_disabled": "#cfd8e2", "primary_disabled_border": "#c3ceda",
     "danger_bg": "#fdecee", "danger_border": "#d32f4a", "danger_text": "#a51d2d", "danger_hover": "#fbdade",
-    "focus": "#00808c", "active_tab": "#00707c", "selection": "#c5ebef", "border": "#d5dde7",
+    "focus": "#00808c", "active_tab": "#00707c", "selection": "#c5ebef", "border": "#e2e8f0",
     "control_border": "#c3ceda", "tab_border": "#d0d9e4", "header_sep": "#aab7c6", "gridline": "#dde4ec",
     "text": "#101822", "brand": "#00606b", "heading": "#101822", "subheading": "#27384c",
     "text_secondary": "#2c3a4b", "text_muted": "#526276", "text_disabled": "#95a2b2",
@@ -622,9 +627,9 @@ LIGHT = {
 # Node and wire colours, chosen for contrast on each background.
 SIGNAL = {
     "dark": {"cyan": "#38e8ff", "violet": "#9d7bff", "mint": "#38f2b2", "coral": "#ff5e8e", "amber": "#ffc857", "idle": "#6e85a8",
-             "hover": "#5cf2ff", "bg_top": "#080b1a", "bg_middle": "#0f1029", "bg_bottom": "#0a0d1c"},
+             "hover": "#5cf2ff", "bg_top": "#0e1117", "bg_middle": "#0e1117", "bg_bottom": "#0e1117"},
     "light": {"cyan": "#007f9e", "violet": "#6a4bd1", "mint": "#00875f", "coral": "#cc2f5e", "amber": "#9a6700", "idle": "#6c7f9c",
-              "hover": "#007f9e", "bg_top": "#eef3fb", "bg_middle": "#f1effb", "bg_bottom": "#edf2f9"},
+              "hover": "#007f9e", "bg_top": "#f6f8fa", "bg_middle": "#f6f8fa", "bg_bottom": "#f6f8fa"},
 }
 DARK = dict(COLORS)
 MONO_FAMILIES = ["JetBrains Mono", "SF Mono", "Menlo", "Consolas", "Noto Sans Khmer"]

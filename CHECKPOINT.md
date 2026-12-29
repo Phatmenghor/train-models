@@ -2,6 +2,13 @@
 
 **Saved:** 2026-12-29 20:30. On `main`, pushed.
 
+
+## 2026-12-29 22:40: new interface
+- Three tabs (STUDIO, QUEUE, OUTPUTS), multi-video import and drag-and-drop, `queue_state.json`, charcoal/light
+  design. 344 tests pass. Screens checked from screenshots at 1280x720; drag-and-drop and buttons not tried by hand.
+- Voice: 24 steps + polish. `later_years_test_3m-9cada93e37dc/movie_khmer (2).mp4` is the polished one; the
+  older `movie_khmer.mp4` stays until the owner has listened.
+
 ## Done (host 335 passed. Docker images not rebuilt. Nothing below is human-listened)
 - One Gemini request (speaker, age/sex, emotion, joining, Khmer) with numbered frame sheets; Web Bridge is text only.
 - Voice bank, voice memory, drawer swap/re-voice, per-line emotion/effect in Review.

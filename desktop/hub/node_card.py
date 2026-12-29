@@ -97,7 +97,7 @@ class NodeCard(QWidget):
             for spread, alpha in ((7, 28), (4, 52)):
                 glow.setAlpha(int(alpha * strength))
                 painter.setPen(QPen(glow, spread))
-                painter.drawRoundedRect(box, 13, 13)
+                painter.drawRoundedRect(box, 12, 12)
         painter.setPen(Qt.NoPen)
         painter.setBrush(QColor(0, 0, 0, int((18 if light else 60) * (1 + self.lift))))
         painter.drawRoundedRect(box.translated(0, 2.5 + 1.5 * self.lift), 13, 13)
@@ -113,7 +113,7 @@ class NodeCard(QWidget):
         elif self.state in ("running", "missing", "error") or (self.key == "ready" and self.state == "done"):
             border = colour
         painter.setPen(QPen(border, 1.2))
-        painter.drawRoundedRect(box, 13, 13)
+        painter.drawRoundedRect(box, 12, 12)
 
         tile = QRectF(box.left() + 7, box.center().y() - 16, 32, 32)
         tint = QColor(colour)

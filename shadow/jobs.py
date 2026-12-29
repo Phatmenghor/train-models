@@ -197,6 +197,14 @@ def retry(job_id: str, params: dict | None = None) -> dict:
     return transition(job_id, QUEUED, params=json.dumps(merged), error=None, attempts=0, finished_at=None, progress=0, stage="", message="Queued for retry")
 
 
+def set_order(job_ids: list[str]) -> None:
+    """Start waiting jobs in this order, ahead of anything queued later."""
+    with db.session() as connection:
+        for place, job_id in enumerate(job_ids):
+            connection.execute("UPDATE jobs SET priority=? WHERE id=? AND status IN (?,?)",
+                               (place - len(job_ids), job_id, QUEUED, PAUSED))
+
+
 def add_log(job_id: str, message: str, level: str = "info") -> None:
     with db.session() as connection:
         connection.execute("INSERT INTO job_logs(job_id,ts,level,message) VALUES(?,?,?,?)",

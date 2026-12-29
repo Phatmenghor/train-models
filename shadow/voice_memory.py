@@ -66,14 +66,16 @@ def effects(params: dict) -> list:
     return [picked] if picked else []
 
 
-def revoice(folder: Path, speaker: str) -> int:
+def revoice(folder: Path, speaker: str | None) -> int:
     """Queue only this character's lines for new audio. Translations stay, and Gemini is not asked again."""
     from shadow import pipeline
 
     segments = json.loads((folder / "segments.json").read_text(encoding="utf-8"))
-    lines = [s for s in segments if s.get("speaker", "S1") == speaker]
+    lines = [s for s in segments if speaker is None or s.get("speaker", "S1") == speaker]
     for segment in lines:
         segment["fit_tried"] = True  # no shortening request for a voice change
+        if speaker is None:  # a whole re-dub voices even the lines that did not change
+            segment.pop("audio", None)
     (folder / "segments.json").write_text(json.dumps(segments, ensure_ascii=False, indent=1), encoding="utf-8")
     pipeline.invalidate(folder, "synthesize")
     return len(lines)

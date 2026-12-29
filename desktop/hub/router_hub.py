@@ -5,6 +5,7 @@ import json
 from html import escape
 import re
 import subprocess
+import sys
 import time
 from pathlib import Path
 
@@ -15,14 +16,16 @@ from PySide6.QtGui import QDesktopServices, QFontMetrics
 from PySide6.QtWidgets import (
     QApplication, QButtonGroup, QCheckBox, QComboBox, QDoubleSpinBox, QFileDialog, QFormLayout, QFrame, QHBoxLayout, QInputDialog, QLabel,
     QLineEdit, QMenu, QMessageBox, QPlainTextEdit, QProgressBar, QPushButton, QScrollArea, QSpinBox, QToolButton, QVBoxLayout,
-    QWidget,
+    QStackedWidget, QWidget, QWidgetAction,
 )
 
-from desktop import theme
+from desktop import i18n, theme
 from desktop.apple_hardware import gpu_sample
 from desktop.khmer import localize, say
 from desktop.hub import icons
-from shadow import gemini, voice_bank, voice_memory
+from desktop.hub.outputs_tab import OutputsTab, newest, output_folder
+from desktop.hub.queue_tab import RUNNING, QueueTab, film_name, waiting_order
+from shadow import gemini, queue_state, voice_bank, voice_memory
 from shadow.quota import badge
 from desktop.hub.node_card import TEXT_SPACE, status_font
 from desktop.hub.preview import Preview
@@ -59,11 +62,11 @@ ENGINES = {"input": ("Source film", ()), "ffmpeg": ("ffmpeg {ffmpeg}", ("probe",
            "output": ("Deliverables", ("validate",)), "ready": ("Finished film", ())}
 FILTERS = ("All", "Pipeline", "Gemini", "VoxCPM2", "Err")
 TEXT = {
-    "en": {"start": "▶ START", "batch": "BATCH", "stop": "■ STOP", "health": "Health Check", "tools": "Tools ▾",
+    "en": {"start": "▶ START", "pause": "⏸ PAUSE", "batch": "BATCH", "stop": "■ STOP", "health": "Health Check", "tools": "Tools ▾",
            "output": "Output", "choose": "Choose folder…", "open": "Open folder", "forget": "Keep in app data only",
            "theme": "Theme", "settings": "Settings", "terminal": "TERMINAL", "copy": "Copy", "clear": "Clear",
            "folder": "Open Folder", "idle": "IDLE", "active": "ACTIVE"},
-    "km": {"start": "▶ ចាប់ផ្តើម", "batch": "ជាបាច់", "stop": "■ បញ្ឈប់", "health": "ពិនិត្យសុខភាព",
+    "km": {"pause": "⏸ ផ្អាក", "start": "▶ ចាប់ផ្តើម", "batch": "ជាបាច់", "stop": "■ បញ្ឈប់", "health": "ពិនិត្យសុខភាព",
            "tools": "ឧបករណ៍ ▾", "output": "លទ្ធផល", "choose": "ជ្រើសរើសថត…", "open": "បើកថត",
            "forget": "រក្សាទុកក្នុងកម្មវិធី", "theme": "រូបរាង", "settings": "ការកំណត់", "terminal": "កំណត់ហេតុ",
            "copy": "ចម្លង", "clear": "សម្អាត", "folder": "បើកថត", "idle": "ទំនេរ", "active": "កំពុងដំណើរការ"},
@@ -110,6 +113,7 @@ class RouterHub(QWidget):
         self.hardware: dict = {}
         self.job: dict | None = None
         self.queued = self.movies = 0
+        self.position = (0, 0)
         self.last_done: dict | None = None
         self.latency_ms: int | None = None
         self.log_rows: list[dict] = []
@@ -126,14 +130,23 @@ class RouterHub(QWidget):
         outer.setContentsMargins(0, 0, 0, 0)
         outer.setSpacing(0)
         outer.addWidget(self._top_bar())
-        middle = QHBoxLayout()
+        outer.addWidget(self._nav_bar())
+        studio = QWidget()
+        middle = QHBoxLayout(studio)
+        middle.setContentsMargins(0, 0, 0, 0)
         middle.setSpacing(0)
         self.map = ConnectionMap(self._action_strip())
         self.map.setObjectName("connection_map")
         self.map.selected.connect(self.inspect)
         middle.addWidget(self.map, 1)
         middle.addWidget(self._inspector())
-        outer.addLayout(middle, 1)
+        self.pages = QStackedWidget()
+        self.pages.setObjectName("hub_pages")
+        self.queue_tab = QueueTab(self)
+        self.outputs_tab = OutputsTab(self)
+        for page in (studio, self.queue_tab, self.outputs_tab):
+            self.pages.addWidget(page)
+        outer.addWidget(self.pages, 1)
         outer.addWidget(self._footer())
         self.setStyleSheet(self._style())
         self.preview = Preview(self)
@@ -143,6 +156,9 @@ class RouterHub(QWidget):
         self.timer.timeout.connect(self.refresh)
         self.timer.start(1500)
         localize(self)
+        self._build_overlays()
+        self.setAcceptDrops(True)
+        self.show_tab(getattr(self.app, "hub_tab", 0))
         self.health_check()
         self.render_state()
 
@@ -150,7 +166,27 @@ class RouterHub(QWidget):
     def _style(self) -> str:
         c = theme.COLORS
         glass = "rgba(255, 255, 255, 0.85)" if theme.is_light() else "rgba(22, 30, 54, 0.72)"
-        return f"""
+        khmer = "QWidget { font-size: 14px; }" if i18n.language() == "km" else ""
+        return khmer + f"""
+        QFrame#hub_nav {{ background: {c['surface']}; border: none; border-bottom: 1px solid {c['border']}; }}
+        QPushButton[tab="true"] {{ background: transparent; border: none; border-bottom: 2px solid transparent;
+            border-radius: 0; padding: 6px 12px; min-height: 24px; color: {c['text_muted']}; font-weight: 600; }}
+        QPushButton[tab="true"]:checked {{ color: {c['text']}; border-bottom-color: {c['focus']}; }}
+        QFrame#output_card {{ background: {c['surface']}; border: 1px solid {c['border']}; border-radius: 12px; }}
+        QFrame#output_card QLabel {{ background: transparent; }}
+        QLabel#output_title {{ font-weight: 600; }}
+        QLabel#queue_banner {{ background: {c['surface']}; border: 1px solid {c['border']}; border-radius: 12px;
+            padding: 8px 12px; }}
+        QTableWidget#queue_table {{ background: {c['surface']}; border: 1px solid {c['border']}; border-radius: 12px; }}
+        QTableWidget#queue_table QWidget {{ background: transparent; }}
+        QTableWidget#queue_table QProgressBar {{ background: {c['border']}; border: none; border-radius: 3px;
+            min-height: 6px; max-height: 6px; }}
+        QTableWidget#queue_table QProgressBar::chunk {{ background: {c['primary_border']}; border-radius: 3px; }}
+        QTableWidget#queue_table QToolButton {{ background: {c['elevated']}; padding: 3px 5px; }}
+        QLabel#hub_drop {{ background: rgba(14, 17, 23, 0.86); color: #ffffff; font-size: 20px; font-weight: 600;
+            border: 2px dashed {c['focus']}; border-radius: 16px; }}
+        QLabel#hub_toast {{ background: {c['elevated']}; color: {c['text']}; border: 1px solid {c['focus']};
+            border-radius: 10px; padding: 8px 14px; }}
         QFrame#hub_bar, QFrame#hub_footer {{ background: {c['surface']}; border: none;
             border-bottom: 1px solid {c['border']}; }}
         QFrame#hub_strip {{ background: {glass}; border: 1px solid rgba(110, 180, 255, 0.35); border-radius: 14px; }}
@@ -231,10 +267,103 @@ class RouterHub(QWidget):
         language = self._button("hub_language", "EN / ខ្មែរ", self.app.toggle_language)
         language.ensurePolished()
         language.setMinimumWidth(language.sizeHint().width() + 18)  # Khmer glyphs are wider than their advance
+        self.quota_button = QToolButton()
+        self.quota_button.setObjectName("hub_quota")
+        self.quota_button.setCursor(Qt.PointingHandCursor)
+        self.quota_button.setPopupMode(QToolButton.InstantPopup)
+        menu = QMenu(self.quota_button)
+        holder = QWidgetAction(menu)
+        self.quota_popup = QLabel("")
+        self.quota_popup.setObjectName("hub_quota_popup")
+        self.quota_popup.setMinimumWidth(260)
+        self.quota_popup.setContentsMargins(10, 6, 10, 6)
+        holder.setDefaultWidget(self.quota_popup)
+        menu.addAction(holder)
+        self.quota_button.setMenu(menu)
+        layout.addWidget(self.quota_button)
         layout.addWidget(language)
         layout.addWidget(self._button("hub_theme", self.text["theme"], self.toggle_theme))
         layout.addWidget(self._button("hub_settings", self.text["settings"], lambda: self.app.open_tool("settings")))
         return bar
+
+    def _nav_bar(self) -> QFrame:
+        bar = QFrame()
+        bar.setObjectName("hub_nav")
+        bar.setFixedHeight(42)
+        layout = QHBoxLayout(bar)
+        layout.setContentsMargins(14, 0, 10, 0)
+        layout.setSpacing(6)
+        self.tab_buttons = []
+        for index, name in enumerate(("STUDIO", "QUEUE", "OUTPUTS")):
+            button = self._button(f"hub_tab_{name.lower()}", name, lambda i=index: self.show_tab(i))
+            button.setCheckable(True)
+            button.setProperty("tab", True)
+            self.tab_buttons.append(button)
+            layout.addWidget(button)
+        layout.addStretch(1)
+        layout.addWidget(self._button("hub_start", self.text["start"], self.start))
+        layout.addWidget(self._button("hub_pause", self.text["pause"], self.pause_queue))
+        layout.addWidget(self._button("hub_stop", self.text["stop"], self.stop_job))
+        layout.addSpacing(10)
+        self.output_button = self._menu_button("hub_output", "", [
+            ("choose", self.text["choose"], self.choose_output), ("open", self.text["open"], self.open_output),
+            ("forget", self.text["forget"], lambda: self.set_config(output_folder=""))])
+        layout.addWidget(self.output_button)
+        return bar
+
+    def show_tab(self, index: int) -> None:
+        self.app.hub_tab = index
+        self.pages.setCurrentIndex(index)
+        for number, button in enumerate(self.tab_buttons):
+            button.setChecked(number == index)
+
+    def _build_overlays(self) -> None:
+        self.drop_overlay = QLabel(say("Drop videos or folders to add to queue"), self)
+        self.drop_overlay.setObjectName("hub_drop")
+        self.drop_overlay.setAlignment(Qt.AlignCenter)
+        self.drop_overlay.setAttribute(Qt.WA_TransparentForMouseEvents)
+        self.drop_overlay.hide()
+        self.toast_label = QLabel("", self)
+        self.toast_label.setObjectName("hub_toast")
+        self.toast_label.hide()
+        self.toast_timer = QTimer(self)
+        self.toast_timer.setSingleShot(True)
+        self.toast_timer.timeout.connect(self.toast_label.hide)
+
+    def toast(self, message: str) -> None:
+        self.say(message)
+        self.toast_label.setText(message)
+        self.toast_label.adjustSize()
+        self.toast_label.move((self.width() - self.toast_label.width()) // 2, self.height() - 92)
+        self.toast_label.raise_()
+        self.toast_label.show()
+        self.toast_timer.start(5000)
+
+    def dragEnterEvent(self, event) -> None:
+        if not self.watch and any(url.isLocalFile() for url in event.mimeData().urls()):
+            event.acceptProposedAction()
+            self.drop_overlay.setGeometry(self.rect().adjusted(16, 16, -16, -16))
+            self.drop_overlay.raise_()
+            self.drop_overlay.show()
+
+    def dragLeaveEvent(self, event) -> None:
+        self.drop_overlay.hide()
+
+    def dropEvent(self, event) -> None:
+        self.drop_overlay.hide()
+        paths = [Path(url.toLocalFile()) for url in event.mimeData().urls() if url.isLocalFile()]
+        if paths and not self.watch:
+            event.acceptProposedAction()
+            self.add_paths(paths)
+
+    def render_quota(self) -> None:
+        found = self.quota()
+        total = "∞" if found["total"] is None else f"{found['total']}%"
+        shown = total if found["rows"] else "—"
+        self.quota_button.setText(f"{say('Gemini Total')}: {shown} ▾")
+        tone = badge(found)[1] if found["rows"] else None
+        self.quota_button.setStyleSheet(f"color: {theme.signal(tone)};" if tone in ("mint", "amber", "coral") else "")
+        self.quota_popup.setText(self.quota_table(found))
 
     def _action_strip(self) -> QFrame:
         strip = QFrame()
@@ -248,10 +377,7 @@ class RouterHub(QWidget):
         caption.setFont(theme.mono_font(11))
         layout.addWidget(caption)
         layout.addSpacing(6)
-        layout.addWidget(self._button("hub_start", self.text["start"], self.start))
         layout.addWidget(self._button("hub_batch", self.text["batch"], self.choose_folder))
-        layout.addWidget(self._button("hub_stop", self.text["stop"], self.stop_job))
-        layout.addSpacing(10)
         layout.addWidget(self._button("hub_health", self.text["health"], self.health_check))
         layout.addWidget(self._menu_button("hub_tools", self.text["tools"], [
             (key, label, lambda k=key: self.app.open_tool(k)) for key, label in TOOLS]))
@@ -264,10 +390,6 @@ class RouterHub(QWidget):
         self.mode.currentIndexChanged.connect(lambda _: self.set_config(mode=self.mode.currentData()))
         layout.addWidget(self.mode)
         layout.addStretch(1)
-        self.output_button = self._menu_button("hub_output", "", [
-            ("choose", self.text["choose"], self.choose_output), ("open", self.text["open"], self.open_output),
-            ("forget", self.text["forget"], lambda: self.set_config(output_folder=""))])
-        layout.addWidget(self.output_button)
         return strip
 
     @staticmethod
@@ -361,7 +483,9 @@ class RouterHub(QWidget):
     def watch_only(self) -> None:
         """No controls that start or stop work, and the log open: this window follows another process's job."""
         self.watch = True
-        for name in ("hub_start", "hub_batch", "hub_stop"):
+        for name in ("hub_start", "hub_pause", "hub_batch", "hub_stop", "queue_add", "queue_add_folder",
+                     "queue_import", "queue_start", "queue_retry_failed", "queue_retry_selected", "queue_remove",
+                     "queue_clear", "queue_top", "queue_up", "queue_down"):
             self.findChild(QPushButton, name).setEnabled(False)
         if not self.terminal_open:
             self.toggle_terminal()
@@ -608,6 +732,8 @@ class RouterHub(QWidget):
     def start(self) -> None:
         if self.ready_to_dub():
             self.resume_job()
+        elif queue_state.load()["held"] and any(job["status"] in ("queued", "paused") for job in self.queue_tab.jobs):
+            self.start_queue()
         else:
             self.choose_files()
 
@@ -833,6 +959,7 @@ class RouterHub(QWidget):
         if self.selected:
             self.map.cards[self.selected].selected = False
             self.map.cards[self.selected].update()
+        self.show_tab(0)
         self.selected = key
         self.map.cards[key].selected = True
         self.translator_box.setVisible(key == "translator")
@@ -859,14 +986,46 @@ class RouterHub(QWidget):
         self.app.apply_theme(self.config.theme)
 
     def choose_files(self) -> None:
-        paths, _ = QFileDialog.getOpenFileNames(self, "Choose films", str(Path.home()),
+        paths, _ = QFileDialog.getOpenFileNames(self, say("Choose films"), str(Path.home()),
                                                 "Video (*.mp4 *.mkv *.mov *.avi *.webm *.m4v)")
         self.queue([Path(path) for path in paths])
 
     def choose_folder(self) -> None:
-        if folder := QFileDialog.getExistingDirectory(self, "Folder of films", str(Path.home())):
-            self.queue(sorted(p for p in Path(folder).iterdir()
-                              if p.is_file() and p.suffix.lower() in VIDEO_SUFFIXES and not p.name.startswith(".")))
+        if folder := QFileDialog.getExistingDirectory(self, say("Folder of films"), str(Path.home())):
+            self.add_paths([Path(folder)])
+
+    def choose_list(self) -> None:
+        path, _ = QFileDialog.getOpenFileName(self, say("Import List (.txt)"), str(Path.home()), "Text (*.txt)")
+        if path:
+            self.import_list(Path(path))
+
+    def import_list(self, listing: Path) -> None:
+        """One video or folder path per line."""
+        lines = listing.read_text(encoding="utf-8-sig", errors="replace").splitlines()
+        paths = [Path(line.strip().strip('"')).expanduser() for line in lines if line.strip()]
+        self.add_paths([p if p.is_absolute() else listing.parent / p for p in paths])
+
+    @staticmethod
+    def scan(paths: list[Path]) -> list[tuple[Path, str]]:
+        """Videos among `paths`, folders searched through, each with its subfolder inside what was added."""
+        found: list[tuple[Path, str]] = []
+        for path in paths:
+            if path.is_dir():
+                for child in sorted(path.rglob("*")):
+                    inside = child.relative_to(path)
+                    if (child.is_file() and child.suffix.lower() in VIDEO_SUFFIXES
+                            and not any(part.startswith(".") for part in inside.parts)):
+                        found.append((child, (Path(path.name) / inside.parent).as_posix()))
+            elif path.is_file() and path.suffix.lower() in VIDEO_SUFFIXES:
+                found.append((path, ""))
+        return found
+
+    def add_paths(self, paths: list[Path]) -> None:
+        found = self.scan(paths)
+        if not found:
+            self.toast(say("No videos found"))
+            return
+        self.queue([source for source, _ in found], [subfolder for _, subfolder in found])
 
     def choose_output(self) -> None:
         if folder := QFileDialog.getExistingDirectory(self, self.text["output"], str(Path.home())):
@@ -877,10 +1036,11 @@ class RouterHub(QWidget):
         if path:
             self.clip.setText(path)
 
-    def queue(self, sources: list[Path]) -> None:
-        if not sources:
+    def queue(self, sources: list[Path], subfolders: list[str] | None = None) -> None:
+        if not sources or self.watch:
             return
         config = HubConfig(**vars(self.config))  # later changes must not alter queued films
+        folders = subfolders or [""] * len(sources)
 
         def work():
             clip = ""
@@ -888,24 +1048,86 @@ class RouterHub(QWidget):
                 if not config.clip or not Path(config.clip).is_file():
                     raise ValueError("Choose a speaker clip in the Voice Router first")
                 clip = self.app.api.upload_now(Path(config.clip))
-            created = []
-            for source in sources:
+            state = queue_state.load()
+            jobs = [j for j in self.app.api.request("GET", "/jobs", query={"limit": 500})
+                    if j["type"] == "movie" and j["id"] not in state["hidden"]]
+            taken = {}
+            for job in jobs:
+                if job["status"] in ("failed", "cancelled") or (job["status"] == "completed"
+                                                                and not state["skip_finished"]):
+                    continue
+                params = job["params"]
+                size = state["info"].get(params.get("input"), {}).get("size")
+                taken[params.get("source")] = True
+                taken[(Path(params.get("source_name") or params.get("input", "")).name, size)] = True
+            if not any(j["status"] in ("queued", "paused") for j in jobs):
+                queue_state.save(held=False)
+            created, duplicates, unreadable = [], 0, 0
+            for source, subfolder in zip(sources, folders):
+                source = Path(source).resolve()
+                key = (source.name, source.stat().st_size)
+                if str(source) in taken or key in taken:
+                    duplicates += 1
+                    continue
+                info = queue_state.video_info(source)
+                if info.get("problem"):
+                    unreadable += 1
+                    continue
                 path = self.app.api.upload_now(source)
-                body = {"type": "movie", "params": config.job_params(path, clip)}
+                queue_state.remember(path, info)
+                body = {"type": "movie", "params": {**config.job_params(path, clip), "source": str(source),
+                                                    "source_name": source.name, "subfolder": subfolder}}
                 created.append(self.app.api.request("POST", "/jobs", body=body)["id"])
-            return created
+                taken[str(source)] = taken[key] = True
+            return created, duplicates, unreadable
 
-        def queued(ids):
+        def queued(result):
+            ids, duplicates, unreadable = result
             self.watching.update(ids)
-            self.app.notify(f"Queued {len(ids)} film(s)")
+            note = [f"{say('Added')} {len(ids)} {say('videos')}"]
+            if duplicates:
+                note.append(f"{duplicates} {say('duplicates skipped')}")
+            if unreadable:
+                note.append(f"{unreadable} {say('unreadable')}")
+            self.toast(" · ".join(note))
             self.refresh()
 
         self.app.api.run(work, queued, self.app.notify_error, self)
 
+    def _post(self, job_id: str, action: str) -> None:
+        self.app.api.send("POST", f"/jobs/{job_id}/{action}", {}, ok=lambda _: self.refresh(),
+                          fail=self.app.notify_error, owner=self)
+
+    def start_queue(self) -> None:
+        if self.watch:
+            return
+        stopped = queue_state.load()["paused_by_queue"]
+        queue_state.save(held=False, paused_by_queue=[])
+        for job in self.queue_tab.jobs:  # other paused films are resumed from their own row
+            if job["status"] == "paused" and job["id"] in stopped:
+                if self.job and job["id"] == self.job["id"]:
+                    self.app.api.send("POST", f"/jobs/{job['id']}/resume", self.config.translate_params(),
+                                      ok=lambda _: self.refresh(), fail=self.app.notify_error, owner=self)
+                else:
+                    self._post(job["id"], "resume")
+        self.refresh()
+
+    def pause_queue(self) -> None:
+        """Pause the running film at its next safe point and start no other."""
+        if self.watch:
+            return
+        queue_state.save(held=True)
+        if self.job and self.job["status"] in ("preparing", "running"):
+            queue_state.save(paused_by_queue=[self.job["id"]])
+            self._post(self.job["id"], "pause")
+        self.toast(say("Queue paused"))
+        self.queue_tab.fill()
+
     def stop_job(self) -> None:
+        """Cancel the film on screen and hold the rest until START."""
         if self.job and self.job["status"] in (*ACTIVE, "queued"):
-            self.app.api.send("POST", f"/jobs/{self.job['id']}/cancel", ok=lambda _: self.refresh(),
-                              fail=self.app.notify_error, owner=self)
+            queue_state.save(held=True)
+            self._post(self.job["id"], "cancel")
 
     def check_latency(self) -> None:
         account = next((a for a in self.accounts if a.get("enabled", True)), None)
@@ -930,6 +1152,38 @@ class RouterHub(QWidget):
             folder = str(found or paths.OUTPUTS)
         QDesktopServices.openUrl(QUrl.fromLocalFile(folder))
 
+    # --- finished films ---------------------------------------------------------------------------
+    def open_file(self, path: Path | None) -> None:
+        if path and Path(path).exists():
+            QDesktopServices.openUrl(QUrl.fromLocalFile(str(path)))
+        else:
+            self.app.notify_error("The file is no longer there")
+
+    def play(self, job: dict) -> None:
+        folder = output_folder(job)
+        self.open_file(folder and newest(folder, "movie_khmer", ".mp4"))
+
+    def reveal(self, job: dict) -> None:
+        folder = output_folder(job)
+        video = folder and newest(folder, "movie_khmer", ".mp4")
+        if video and sys.platform == "darwin":
+            subprocess.Popen(["open", "-R", str(video)])
+        else:
+            self.open_file(folder)
+
+    def redub(self, job: dict) -> None:
+        """Voice every line again from the saved translation. Gemini is not asked."""
+        from shadow import config as paths
+
+        folder = paths.JOBS / job["id"]
+        if self.watch or not (folder / "segments.json").is_file():
+            self.app.notify_error("This film's working files are gone, so it cannot be re-voiced")
+            return
+        voice_memory.revoice(folder, None)
+        self.watching.add(job["id"])
+        self._post(job["id"], "retry")
+        self.toast(say("Re-voicing queued"))
+
     def clear_logs(self) -> None:
         self._cleared_at = max((row.get("ts", 0) for row in self.log_rows), default=self._cleared_at)
         self.render_logs()
@@ -944,7 +1198,7 @@ class RouterHub(QWidget):
         self.refresh()
 
     def refresh(self) -> None:
-        self.app.api.get("/jobs", self.apply_jobs, lambda _: None, self, limit=50)
+        self.app.api.get("/jobs", self.apply_jobs, lambda _: None, self, limit=500)
 
     def apply_models(self, models) -> None:
         self.models = {model["id"]: model for model in models or []}
@@ -959,16 +1213,26 @@ class RouterHub(QWidget):
         self.render_state()
 
     def apply_jobs(self, rows) -> None:
-        movies = [job for job in rows or [] if job.get("type") == "movie"]
+        every = [job for job in rows or [] if job.get("type") == "movie"]
+        hidden = set(queue_state.load()["hidden"])
+        movies = [job for job in every if job["id"] not in hidden or job["status"] in ACTIVE]
         for job in movies:
             if job["id"] in self.watching and job["status"] == "completed":
                 self.watching.discard(job["id"])
                 self.export(job)
         active = [job for job in movies if job["status"] in ACTIVE]
-        queued = sorted((job for job in movies if job["status"] == "queued"), key=lambda j: j["created_at"])
+        queued = waiting_order([job for job in movies if job["status"] == "queued"])
         self.job = (active or queued or movies or [None])[0]
         self.queued, self.movies = len(queued), len(movies)
         self.last_done = next((job for job in movies if job["status"] == "completed"), None)
+        done = sum(job["status"] == "completed" for job in movies)
+        self.position = (min(len(movies), done + 1), len(movies))
+        self.queue_tab.apply(movies)
+        self.outputs_tab.apply(movies)
+        self.outputs_tab.measure()
+        self.queue_tab.inspect_missing()
+        self.tab_buttons[1].setText(f"{say('QUEUE')} ({len(self.queue_tab.jobs)})")
+        self.tab_buttons[2].setText(f"{say('OUTPUTS')} ({len(self.outputs_tab.films)})")
         self.render_state()
         if self.job:
             job_id = self.job["id"]
@@ -981,7 +1245,10 @@ class RouterHub(QWidget):
             return
         self.exported.add(job["id"])
         outputs = (job.get("result") or {}).get("outputs", [])
-        target = Path(folder) / f"{Path(job['params']['input']).stem}-{job['id']}"
+        base = Path(folder)
+        if queue_state.load()["keep_subfolders"] and job["params"].get("subfolder"):
+            base = base / job["params"]["subfolder"]
+        target = base / f"{Path(job['params']['input']).stem}-{job['id']}"
         self.app.api.run(lambda: [self.app.api.download_now(path, target) for path in outputs],
                          lambda done: self.app.notify(f"Saved {len(done)} files to {target}"),
                          self.app.notify_error)
@@ -1133,6 +1400,7 @@ class RouterHub(QWidget):
                                    f"{Path(self.config.output_folder).name or say('app data')} ▾")
         self.output_button.setToolTip(self.config.output_folder)
         self.findChild(QPushButton, "hub_start").setText("▶ RESUME" if self.ready_to_dub() else self.text["start"])
+        self.render_quota()
         self.render_footer()
         self.render_inspector()
 
@@ -1173,7 +1441,9 @@ class RouterHub(QWidget):
         word = self.text["active" if busy else "idle"]
         if busy:
             doing = say(DOING.get(self.job.get("stage"), ("", "Starting"))[1])
-            parts = [f"[● {word}]", f"{doing}... [{percent}%]", *self.timing()]
+            where = [f"{say('Video')} {self.position[0]}/{self.position[1]}: {film_name(self.job)[:34]}"] \
+                if self.position[1] > 1 else []
+            parts = [f"[● {word}]", *where, f"{doing}... [{percent}%]", *self.timing()]
         else:
             readable = [row["message"] for row in self.log_rows if "{" not in row["message"]]  # not raw data
             last = say(self.message or (readable[-1] if readable else "Ready: choose a film"))

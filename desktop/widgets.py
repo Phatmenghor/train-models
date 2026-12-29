@@ -313,11 +313,6 @@ class DataTable(QWidget):
         if self._loaded:
             self._render_rows()
 
-    def set_predicate(self, predicate) -> None:
-        self._filter_predicate = predicate
-        if self._loaded:
-            self._render_rows()
-
     def loading(self) -> None:
         if not self._loaded:
             self.state.setText(tr("loading"))

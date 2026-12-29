@@ -1,7 +1,6 @@
 """The pages. Each one is a composition of the widgets in `widgets`; only real server state is shown."""
 from __future__ import annotations
 
-import os
 import subprocess
 import sys
 import time
@@ -2311,26 +2310,3 @@ class SettingsPage(Page):
     def save(self) -> None:
         self.app.apply_settings(self.language.currentData(), self.url.text().strip(), self.token.text(),
                                 self.folder.text().strip())
-
-
-def build_pages(app) -> list[Page]:
-    voice = JobPage(app, "voice", "voice_preview", [
-        Field("text", "text", "multiline", required=True),
-        Field("model_id", "model", "choice", source="models:voice"),
-        Field("voice", "voice_profile", "choice", options=VOICES),
-        Field("speed", "speed", "float"),
-        Field("semitones", "semitones", "float", advanced=True),
-        Field("gain_db", "gain_db", "float", advanced=True)])
-    asr = JobPage(app, "asr", "transcribe_audio", [
-        Field("input", "input", "file", required=True),
-        Field("model_id", "model", "choice", source="models:asr"),
-        Field("profile", "profile", "choice", options=PROFILES, advanced=True),
-        Field("beam_size", "num_beams", "int", advanced=True)])
-    speaker = JobPage(app, "speaker", "diarize_audio", [
-        Field("input", "input", "file", required=True), Field("num_speakers", "num_speakers", "int")])
-    audio = JobPage(app, "audio", "separate_audio", [
-        Field("input", "input", "file", required=True),
-        Field("model_id", "model", "choice", source="models:audio")])
-    return [Dashboard(app), ModelsPage(app), DatasetsPage(app), TrainingPage(app), OptimizationPage(app),
-            TranslationPage(app), voice, asr, speaker, audio, MoviePage(app), EvaluationPage(app),
-            BenchmarkPage(app), ReportsPage(app), JobsPage(app), SettingsPage(app)]

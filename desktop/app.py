@@ -49,7 +49,7 @@ from desktop.pages import (
 )
 from desktop import theme
 from desktop.hub.router_hub import RouterHub
-from desktop.theme import ACCENTS, COLORS, STATE_COLORS, STYLESHEET, app_font
+from desktop.theme import ACCENTS, COLORS, STATE_COLORS, app_font
 from desktop.widgets import ChoiceBox, Field, Form
 
 REFRESH_INTERVALS: tuple[tuple[str, int], ...] = (

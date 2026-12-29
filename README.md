@@ -7,21 +7,38 @@ translated by Google Gemini (text only; add your key in Tools → Gemini) and vo
 ```bash
 SHADOW_DATA_DIR=$PWD/data/macos-preview .venv/bin/python -m desktop.launcher
 ```
-Setup and voice install: [docs/ALL_IN_ONE.md](docs/ALL_IN_ONE.md).
+
+## Setup
+```bash
+python3.12 -m venv .venv && .venv/bin/pip install -c requirements/constraints.txt -r requirements/base.txt -r requirements/api.txt -r requirements/desktop.txt httpx
+```
+### Install VoxCPM2
+On Apple Silicon it runs as a 4-bit MLX model in its own environment (about 2.3 GB of weights):
+```bash
+python3.12 -m venv data/experiments/voices/venv-mlx && data/experiments/voices/venv-mlx/bin/pip install mlx-audio==0.6.13 soundfile
+```
+Then open Tools → Models and download `tts-voxcpm2`. For slow links: `python scripts/fetch_weights.py <model-id>`.
+
+Windows and Linux use Docker: `scripts/shadow.ps1` or `scripts/shadow.sh` (`setup`, `start`, `health`, `ui`,
+`backup`). This has not been tried since the cleanup.
 
 ## Test
 ```bash
 .venv/bin/python -m pytest -q
 ```
 
-## Documentation
-| Topic | File |
+## Folders
+| Folder | What is in it |
 |---|---|
-| Setup, platforms (Windows, Docker), backup | [docs/SETUP.md](docs/SETUP.md) |
-| Desktop app | [docs/DESKTOP.md](docs/DESKTOP.md) |
-| Architecture | [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md) |
-| Models and licenses | [docs/MODELS.md](docs/MODELS.md) |
-| Security | [docs/SECURITY.md](docs/SECURITY.md) |
-| Current state | [CHECKPOINT.md](CHECKPOINT.md) |
+| `desktop/` | The app window |
+| `shadow/` | Pipeline, models, jobs, API |
+| `config/` | Model catalog (with each model's license) and training settings |
+| `tests/` | Tests |
+| `scripts/`, `docker/`, `compose*.yaml` | Launchers, model download, Docker and GPU scripts |
+| `requirements/` | Python packages |
+| `data/` | Your inputs, models, voices and results (never committed) |
 
-Some files in `docs/` still describe removed engines (VITS, MMS, the local film translator).
+## Rules
+- Some models are not licensed for commercial use: check `config/models.yaml` first.
+- Only clone a voice you have permission to use.
+- Never commit media, models, databases or keys.

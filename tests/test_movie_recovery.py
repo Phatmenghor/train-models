@@ -1,7 +1,6 @@
 """Regressions for real film recovery, review and casting."""
 import shutil
 from concurrent.futures import ThreadPoolExecutor
-from contextlib import nullcontext
 from types import SimpleNamespace
 
 import numpy as np

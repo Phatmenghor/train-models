@@ -1,7 +1,6 @@
 """Create a smaller candidate, measure source and candidate, and keep it only if quality holds."""
 from __future__ import annotations
 
-import importlib.util
 import json
 import subprocess
 import sys

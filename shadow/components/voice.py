@@ -7,7 +7,6 @@ import subprocess
 from pathlib import Path
 from tempfile import TemporaryDirectory
 
-import numpy as np
 import soundfile as sf
 
 from shadow import config, registry
@@ -46,15 +45,6 @@ def voxcpm_style(emotion: str | None) -> str:
     if label == "whispering":
         label = "whisper"
     return VOXCPM_STYLES.get(label, label if label in VOXCPM_STYLES.values() else "")
-
-
-def voxcpm_description(gender: str, age: str, variant: int) -> str:
-    person = {"male": "man", "female": "woman"}.get(gender, "person")
-    resonance = ("bright", "warm", "rounded", "light")[variant % 4]
-    texture = ("smooth", "airy", "slightly grainy", "clear")[variant // 4 % 4]
-    delivery = ("even", "lilting", "crisp", "gentle")[variant // 16 % 4]
-    article = "An" if age in ("adult", "older") else "A"
-    return f"{article} {age} {person}, {resonance} resonance, {texture} voice, {delivery} delivery"
 
 
 class VoxCPMVoice(Component):
@@ -207,7 +197,7 @@ class VoxCPM2Voice(VoxCPMVoice):
         python = os.environ.get("SHADOW_MLX_PYTHON") or str(mlx_python())
         if Path(python).is_file():
             return python
-        raise RuntimeError("VoxCPM2 is not installed: see 'Install VoxCPM2' in docs/ALL_IN_ONE.md")
+        raise RuntimeError("VoxCPM2 is not installed: see 'Install VoxCPM2' in README.md")
 
 
 def mlx_python() -> Path:

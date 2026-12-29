@@ -53,6 +53,7 @@ class SegmentEdit(BaseModel):
     km: str | None = Field(None, min_length=1)
     speaker: str | None = Field(None, min_length=1, max_length=100, pattern=r"^[^/\\]+$")
     emotion: str | None = Field(None, max_length=100)
+    fx: Literal["", "phone", "pa_reverb", "indoor_warm"] | None = None  # this line's sound; "" is automatic
     editor: str | None = Field(None, min_length=1, max_length=100)  # who wrote a Khmer edit, if not a person
 
 
@@ -80,6 +81,8 @@ def edit_segment(job_id: str, segment_id: int, edit: SegmentEdit):
             segment["editorial_source"] = f"ai-edit: {edit.editor}"
     if edit.emotion is not None:
         segment["emotion"], segment["emotion_manual"] = edit.emotion, True
+    if edit.fx is not None:
+        segment["fx"] = edit.fx
     if edit.speaker is not None:
         segment["speaker"], segment["speaker_manual"] = edit.speaker, True
         profiles = read_json(folder / "speakers.json", {})

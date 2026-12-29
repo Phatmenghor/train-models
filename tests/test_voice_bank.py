@@ -60,3 +60,26 @@ def test_sound_presets_are_chosen_over_the_automatic_one():
     assert "lowpass=f=3400" in spatial.line_filter(None, "S1", "phone")
     assert spatial.line_filter("announcer", "S1", "indoor_warm") == spatial.ROOM_FILTER
     assert spatial.line_filter(None, "S1", "pa_reverb") == spatial.line_filter("announcer")
+
+
+def test_the_voice_drawer_offers_the_bank(qtbot, tmp_path):
+    from PySide6.QtCore import QSettings
+
+    from desktop.app import MainWindow
+    from desktop.service import LocalApi
+
+    window = MainWindow(LocalApi(), QSettings(str(tmp_path / "s.ini"), QSettings.IniFormat), refresh_ms=0)
+    qtbot.addWidget(window)
+    window.hub.inspect("voice")
+    combo = window.hub.bank_combos["primary_voice_id"]
+    assert combo.count() == len(voice_bank.voices()) + 1 and window.hub.bank_combos["fx"].count() == 4
+    window.api.pool.waitForDone(10000)
+
+
+def test_a_single_line_can_be_given_a_sound_and_an_emotion(tmp_path, monkeypatch):
+    from shadow import pipeline_api
+
+    monkeypatch.setattr(pipeline_api, "_folder", lambda job: tmp_path)
+    (tmp_path / "segments.json").write_text(json.dumps([{"id": 1, "zh": "a", "km": "b", "audio": {}}]))
+    line = pipeline_api.edit_segment.__wrapped__("job", 1, pipeline_api.SegmentEdit(fx="phone", emotion="angry"))
+    assert (line["fx"], line["emotion"], "audio" in line) == ("phone", "angry", False)

@@ -123,6 +123,18 @@ class Review(QDialog):
         self.voice.addItem(label("Keep speaker voice", "រក្សាសំឡេងដដែល"), None)
         self.voice.setEnabled(False)
         side.addWidget(self.voice)
+        self.variant = QComboBox()
+        self.variant.setObjectName("line_variant")
+        self.variant.addItem(label("Line sound: unchanged", "សំឡេងឃ្លា៖ ដដែល"), None)
+        for key, title in (("neutral", label("Calm", "ស្ងប់")), ("angry", label("Angry", "ខឹង")),
+                           ("excited", label("Excited", "រំភើប")), ("warm", label("Warm", "កក់ក្តៅ"))):
+            self.variant.addItem(title, {"emotion": key})
+        for key, title in (("phone", label("Telephone", "ទូរស័ព្ទ")),
+                           ("pa_reverb", label("Loudspeaker hall", "ឧបករណ៍បំពងសំឡេង")),
+                           ("indoor_warm", label("Room", "ក្នុងបន្ទប់")),
+                           ("", label("Automatic effect", "បែបផែនស្វ័យប្រវត្តិ"))):
+            self.variant.addItem(title, {"fx": key})
+        side.addWidget(self.variant)
         self.save = QPushButton(label("Save line", "រក្សាទុកឃ្លា"))
         self.save.clicked.connect(self.save_line)
         self.render = QPushButton(label("Regenerate && render", "បង្កើតសំឡេង និងវីដេអូឡើងវិញ"))
@@ -224,6 +236,7 @@ class Review(QDialog):
         self.speaker.setText(row.get("speaker", ""))
         self.km.setText(row.get("km") or "")
         self.voice.setCurrentIndex(0)
+        self.variant.setCurrentIndex(0)
         self.note.setText(str(row.get("audio", {}).get("model") or self.default_voice))
         self.seek_line(i)
 
@@ -249,6 +262,7 @@ class Review(QDialog):
             patch["km"] = km
         if self.speaker.text().strip() and self.speaker.text().strip() != row.get("speaker", ""):
             patch["speaker"] = self.speaker.text().strip()
+        patch.update(self.variant.currentData() or {})
 
         if not patch:
             return self.note.setText(tr("done"))
@@ -259,6 +273,7 @@ class Review(QDialog):
             if self.lines.currentRow() == i:
                 self.km.setText(updated.get("km") or "")
                 self.speaker.setText(updated.get("speaker", ""))
+            self.variant.setCurrentIndex(0)
             self.lines.item(i).setText(self.description(updated))
             self.filter(self.search.text())
             self.render.setEnabled(True)

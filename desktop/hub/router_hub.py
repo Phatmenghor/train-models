@@ -714,6 +714,7 @@ class RouterHub(QWidget):
                  if speaker in pair["speakers"]]
         self.cast_note.setText(f"Sounds like {', '.join(alike[:4])}: merge them in Review, or give them "
                                "different presets." if alike else "" if names else say("No characters yet"))
+        self.render_bank()
 
     def _memory(self) -> tuple[str, str]:
         """(project, remembered character) of the speaker shown, empty when there is no film."""
@@ -820,7 +821,6 @@ class RouterHub(QWidget):
 
         clip = paths.JOBS / self.job["id"] / "voice_cast" / f"{self.cast_speaker.currentData()}.wav"
         QDesktopServices.openUrl(QUrl.fromLocalFile(str(clip)))
-        self.render_bank()
 
     # --- actions ----------------------------------------------------------------------------------
     def set_config(self, **changes) -> None:

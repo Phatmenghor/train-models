@@ -19,6 +19,7 @@ import urllib.request
 from pathlib import Path
 
 from shadow import config
+from shadow import quota as quota_log
 
 BASE_URL = "https://generativelanguage.googleapis.com/v1beta"
 # The newest stable Flash model the key offers, else Flash-Lite; SHADOW_GEMINI_MODEL overrides.
@@ -228,6 +229,7 @@ def call(path: str, body: dict | None = None, *, account_id: str | None = None) 
             status, quota = error.code, ""
             if error.code == 429:
                 delay, quota = _limit(error)
+                quota_log.limited(account["key"], model, quota, delay)
                 _record(account["id"], failed=True, cooldown=delay, model=model)
                 problem = describe(429, quota)
                 continue
@@ -236,8 +238,12 @@ def call(path: str, body: dict | None = None, *, account_id: str | None = None) 
                 problem = describe(error.code)
                 continue
             _record(account["id"], failed=True)
+            quota_log.refused(account["key"], model, error.code)
             if error.code < 500:
                 refused = GeminiError(f"Gemini refused the request (HTTP {error.code}){_reason(error, account['key'])}")
+                if error.code == 402:
+                    refused = GeminiError("Gemini refused the request (HTTP 402): Prepay credits depleted — add "
+                                          "funds, use a free-tier key, or finish with the Gemini Web Bridge")
                 refused.status = error.code
                 raise refused from None
             problem = describe(error.code)
@@ -245,10 +251,18 @@ def call(path: str, body: dict | None = None, *, account_id: str | None = None) 
             _record(account["id"], failed=True)
             problem, status = describe(None), None
         else:
+            if model:
+                quota_log.answered(account["key"], model)
             _record(account["id"], tokens=reply.get("usageMetadata", {}).get("totalTokenCount", 0))
             return reply
     waits = [cooling_until(a) - time.time() for a in _load() if a["enabled"] and not a.get("bad_key")]
     raise Unavailable(f"Gemini is unavailable: {problem}", max(0.0, min(waits)) if waits else None, status, quota)
+
+
+def first_key(account_id: str | None = None) -> str:
+    """The key requests go to first; only used to tell its counts apart."""
+    usable = [a for a in _load() if a["enabled"] and (not account_id or a["id"] == account_id)]
+    return min(usable, key=lambda a: (a["priority"], a["requests"]))["key"] if usable else ""
 
 
 def models(account_id: str | None = None) -> list[str]:
@@ -260,6 +274,8 @@ def models(account_id: str | None = None) -> list[str]:
     found = sorted(m["name"].removeprefix("models/") for m in reply.get("models", [])
                    if "generateContent" in m.get("supportedGenerationMethods", []))
     _models_cache[account_id or ""] = (time.time(), found)
+    if key := first_key(account_id):
+        quota_log.remember_models(key, found)
     return found
 
 
@@ -269,6 +285,8 @@ MAX_SILENT_MODELS = 3  # this many without any answer and the problem is not the
 _NOT_TEXT = re.compile(r"embed|tts|audio|live|image|banana|lyria|genie|veo|imagen|omni|decision|robotics|"
                        r"computer-use|transcribe|aqa|customtools|-latest$")
 _TIERS = {"flash-lite": 2, "flash": 3, "pro": 4, "hydrogen": 5, "helium": 6, "neon": 7, "carbon": 8}
+# biggest first: the router walks these down to the small high-quota models
+_CLASS_RANK = {"top": 6, "flagship": 5, "flash": 4, "pro": 3, "lite": 2, "old": 1, "gemma": 0}
 _models_cache: dict[str, tuple[float, list[str]]] = {}
 # why a model is being left alone: for this run (daily quota, billing), until a time (per-minute limit),
 # or for as long as the app runs (the key cannot use it)
@@ -280,16 +298,34 @@ def forget_models() -> None:
     _models_cache.clear()
 
 
-def _score(name: str, newest: float) -> tuple | None:
-    """(generation, tier, stable) of a text model, or None for anything else. A codename without a number
-    (gemini-helium) belongs to the newest generation; an unknown codename counts as a flagship."""
+def _parts(name: str) -> tuple | None:
+    """(version or None, tier, stable) of a plain text Gemini model, or None for anything else."""
     if _NOT_TEXT.search(name) or not name.startswith("gemini-"):
         return None
     found = re.fullmatch(r"gemini-(?:(\d+(?:\.\d+)?)-)?([a-z]+(?:-lite)?)(-preview[\w-]*|-exp[\w-]*|-\d{3})?", name)
     if not found:
         return None
     version, tier, suffix = found.groups()
-    return (float(version) if version else newest), _TIERS.get(tier, _TIERS["neon"]), suffix is None
+    return float(version) if version else None, tier, suffix is None
+
+
+def model_class(name: str) -> str:
+    """top (carbon, neon), flagship (other codenames), flash, pro, lite, old (before generation 3) or gemma."""
+    if name.startswith("gemma-"):
+        return "gemma"
+    version, tier, _ = _parts(name) or (None, "", False)
+    if version is not None and version < 3:
+        return "old"
+    return {"carbon": "top", "neon": "top", "flash": "flash", "pro": "pro", "flash-lite": "lite"}.get(tier, "flagship")
+
+
+def _score(name: str, newest: float) -> tuple | None:
+    """Sort key of a text model. A codename without a number (gemini-helium) is of the newest generation."""
+    if not (parts := _parts(name)):
+        return None
+    version, tier, stable = parts
+    return (_CLASS_RANK[model_class(name)], newest if version is None else version,
+            _TIERS.get(tier, _TIERS["neon"]), stable)
 
 
 def unavailable_reason(model: str) -> str:

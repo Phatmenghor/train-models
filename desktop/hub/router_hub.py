@@ -21,6 +21,7 @@ from desktop import theme
 from desktop.apple_hardware import gpu_sample
 from desktop.khmer import localize, say
 from desktop.hub import icons
+from shadow.quota import badge
 from desktop.hub.node_card import TEXT_SPACE, status_font
 from desktop.hub.preview import Preview
 from desktop.hub.config import HubConfig
@@ -424,6 +425,18 @@ class RouterHub(QWidget):
         for label, widget in (("Mode", self.translator_mode), ("Lines per request", self.batch_size),
                               ("Batches at once", self.workers), ("Progress", self.batch_status)):
             form.addRow(label, widget)
+        self.quota_tier = QComboBox()
+        self.quota_tier.setObjectName("inspector_quota_tier")
+        for value, label in (("auto", "Automatic"), ("free", "Free tier"), ("tier1", "Tier 1 (paid)")):
+            self.quota_tier.addItem(label, value)
+        self._fit(self.quota_tier, 22)
+        self.quota_tier.activated.connect(lambda _: self.set_quota_tier())
+        self.quota_view = QLabel("")
+        self.quota_view.setObjectName("inspector_quota")
+        self.quota_view.setTextFormat(Qt.RichText)
+        self.quota_view.setWordWrap(True)
+        for label, widget in (("Quota tier", self.quota_tier), ("Quota left today (app's estimate)", self.quota_view)):
+            form.addRow(label, widget)
         self.latency_button = self._button("hub_latency", "Check Gemini latency", self.check_latency)
         form.addRow(self.latency_button)
         self.web_box = QWidget()
@@ -635,6 +648,10 @@ class RouterHub(QWidget):
         retry = note.split(" · ", 2)[2] if note.startswith("batch ") and note.count(" · ") > 1 else ""
         text = say(f"{done}/{total} batches cached · {left} lines left" if total else "No transcript yet")
         self.batch_status.setText(text + (f"\n{retry}" if retry else ""))
+        from shadow import quota
+
+        self.quota_tier.setCurrentIndex(max(0, self.quota_tier.findData(quota.chosen_tier())))
+        self.quota_view.setText(self.quota_table(self.quota()))
         web = self.config.translator_mode == "web"
         self.web_box.setVisible(web)
         self.latency_button.setVisible(not web)
@@ -642,6 +659,12 @@ class RouterHub(QWidget):
         for button in (self.copy_button, self.export_button, self.import_button):
             button.setEnabled(stopped and bool(total) and not self.watch)
         self.resume_button.setEnabled(self.can_resume())
+
+    def set_quota_tier(self) -> None:
+        from shadow import quota
+
+        quota.set_tier(self.quota_tier.currentData())
+        self.render_state()
 
     # --- character voices -------------------------------------------------------------------------
     def render_cast(self) -> None:
@@ -777,7 +800,11 @@ class RouterHub(QWidget):
     def open_output(self) -> None:
         from shadow import config as paths
 
-        folder = self.config.output_folder or str(paths.OUTPUTS)
+        folder = self.config.output_folder
+        if not folder:  # the film's own folder when there is one, not the list of every run
+            done = self.last_done
+            found = next(paths.OUTPUTS.glob(f"*-{done['id']}"), None) if done else None
+            folder = str(found or paths.OUTPUTS)
         QDesktopServices.openUrl(QUrl.fromLocalFile(folder))
 
     def clear_logs(self) -> None:
@@ -847,7 +874,43 @@ class RouterHub(QWidget):
     def gemini_ready(self) -> bool:
         return any(account.get("enabled", True) for account in self.accounts)
 
+    def quota(self) -> dict:
+        """The app's estimate of what the first Gemini key has left today."""
+        from shadow import gemini, quota
+
+        try:
+            return quota.summary(gemini.first_key())
+        except Exception:  # no readable key store: show nothing rather than a number
+            return {"total": 0, "status": "", "tier": "free", "active": "", "rows": []}
+
+    def quota_table(self, found: dict) -> str:
+        if not found["rows"]:
+            return say("No models listed yet")
+        cells = []
+        for row in found["rows"]:
+            limit = "∞" if row["limit"] is None else str(row["limit"])
+            left = "∞" if row["percent"] is None else f"{row['percent']}%"
+            name = row["model"].removeprefix("gemini-").removesuffix("-preview")
+            cells.append(f"<tr><td>{name}<br><small>{row['status']} · {row['used']}/{limit}</small></td>"
+                         f"<td align='right'>{left}</td></tr>")
+        total = "∞" if found["total"] is None else f"{found['total']}%"
+        cells.append(f"<tr><td><b>{say('Total')}</b></td><td align='right'><b>{total}</b></td></tr>")
+        return f"<table width='100%' cellspacing='2'>{''.join(cells)}</table>"
+
     def node_states(self) -> dict[str, tuple[str, str]]:
+        states = self._stage_states()
+        state = states["translator"][0]
+        card = self.map.cards["translator"] if hasattr(self, "map") else None
+        if card:
+            card.tone = None
+        if state not in ("running", "error", "missing") and (found := self.quota())["rows"]:
+            text, tone = badge(found)
+            states["translator"] = (state, text)
+            if card:
+                card.tone = tone
+        return states
+
+    def _stage_states(self) -> dict[str, tuple[str, str]]:
         """(state, one short status line) for every node, from what is installed and what the job is doing."""
         version = f"READY · {self.ffmpeg}" if self.ffmpeg else "MISSING"
         states = {"input": ("idle", "NO FILE"), "output": ("idle", "WAITING")}
@@ -1090,6 +1153,10 @@ class RouterHub(QWidget):
             if key == "monitor" and self.timing():
                 rows.append(("Now", " · ".join(self.timing())))
             return rows
+        if key == "translator" and (found := self.quota())["rows"]:
+            rows.append(("Quota left", badge(found)[0].removeprefix("Total: ")))
+            if found["active"]:
+                rows.append(("Last answered", found["active"]))
         cloud = key == "translator"
         accelerated = key == "voice"
         device = device_name(self.hardware) if accelerated else asr_engine()[1] if key == "asr" else "CPU"

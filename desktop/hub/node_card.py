@@ -38,6 +38,7 @@ class NodeCard(QWidget):
         self.phase = 0.0  # breathing glow and sweep, advanced by the map while something runs
         self.fraction: float | None = None  # progress of the running stage, when the pipeline reports it
         self.selected = False
+        self.tone: str | None = None  # a signal colour for the status line, when it differs from the state's
         self.lift = 0.0
         self.setObjectName(f"node_{key}")
         self.setAttribute(Qt.WA_Hover)
@@ -131,10 +132,11 @@ class NodeCard(QWidget):
         painter.setPen(QColor(theme.COLORS["text"]))
         painter.drawText(QRectF(left, box.top() + 6, width, 20), Qt.AlignVCenter | Qt.AlignLeft, self.title)
         painter.setPen(Qt.NoPen)
-        painter.setBrush(colour)
+        line = QColor(theme.signal(self.tone)) if self.tone else colour
+        painter.setBrush(line)
         painter.drawEllipse(QRectF(left, box.top() + 32, 5, 5))
         painter.setFont(status_font())
-        painter.setPen(colour)
+        painter.setPen(line)
         painter.drawText(QRectF(left + 9, box.top() + 25, width, 19), Qt.AlignVCenter | Qt.AlignLeft, self.status)
 
         if running:  # 2px bar along the bottom inside edge: the stage's progress, or a sweep

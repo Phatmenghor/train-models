@@ -621,9 +621,9 @@ LIGHT = {
 }
 # Node and wire colours, chosen for contrast on each background.
 SIGNAL = {
-    "dark": {"cyan": "#38e8ff", "violet": "#9d7bff", "mint": "#38f2b2", "coral": "#ff5e8e", "idle": "#6e85a8",
+    "dark": {"cyan": "#38e8ff", "violet": "#9d7bff", "mint": "#38f2b2", "coral": "#ff5e8e", "amber": "#ffc857", "idle": "#6e85a8",
              "hover": "#5cf2ff", "bg_top": "#080b1a", "bg_middle": "#0f1029", "bg_bottom": "#0a0d1c"},
-    "light": {"cyan": "#007f9e", "violet": "#6a4bd1", "mint": "#00875f", "coral": "#cc2f5e", "idle": "#6c7f9c",
+    "light": {"cyan": "#007f9e", "violet": "#6a4bd1", "mint": "#00875f", "coral": "#cc2f5e", "amber": "#9a6700", "idle": "#6c7f9c",
               "hover": "#007f9e", "bg_top": "#eef3fb", "bg_middle": "#f1effb", "bg_bottom": "#edf2f9"},
 }
 DARK = dict(COLORS)

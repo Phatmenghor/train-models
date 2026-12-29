@@ -293,8 +293,8 @@ def test_text_models_are_ranked_by_generation_then_tier_and_others_are_left_out(
                "gemini-3.8-flash-tts", "gemini-3.1-flash-image", "gemini-omni-flash-preview", "gemini-embedding-001",
                "gemini-flash-latest", "gemini-2.5-computer-use-preview", "gemma-4-31b-it"]
     assert gemini.ranked_models(offered) == [
-        "gemini-4-carbon", "gemini-helium", "gemini-4-hydrogen", "gemini-3.8-flash", "gemini-3.5-flash-lite",
-        "gemini-3.1-pro-preview", "gemini-3.1-flash-lite", "gemini-3-flash-preview", "gemini-2.5-flash"]
+        "gemini-4-carbon", "gemini-helium", "gemini-4-hydrogen", "gemini-3.8-flash", "gemini-3-flash-preview",
+        "gemini-3.1-pro-preview", "gemini-3.5-flash-lite", "gemini-3.1-flash-lite", "gemini-2.5-flash"]
     assert gemini.ranked_models(["gemini-4-flash", "gemini-5-argon"])[0] == "gemini-5-argon"  # a new name sorts itself
     assert gemini.short_pass_models(offered) == ["gemma-4-31b-it"]
 

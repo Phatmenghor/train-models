@@ -340,7 +340,7 @@ def test_an_optional_pass_gets_fifty_seconds(monkeypatch):
         gemini._http("k", "models")
     with pytest.raises(TimeoutError):
         gemini._http("k", "models")
-    assert seen == [50, 90]
+    assert seen == [50, 180]
 
 
 def test_one_reply_carries_speaker_emotion_continuation_and_khmer():

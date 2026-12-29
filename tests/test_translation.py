@@ -375,3 +375,16 @@ def test_after_two_silent_models_the_high_quota_ones_are_asked(monkeypatch):
     models = ["gemini-4-helium", "gemini-4-hydrogen", "gemini-3.8-flash", "gemini-3.6-flash", "gemini-3.5-flash-lite"]
     answer, _ = translation.with_retry(request, models, stop=threading.Event(), report=lambda _: None)
     assert answer == "ok" and asked == ["gemini-4-helium", "gemini-4-hydrogen", "gemini-3.5-flash-lite"]
+
+
+def test_a_line_with_chinese_or_thai_letters_is_asked_again(monkeypatch, tmp_path):
+    monkeypatch.setattr(gemini.config, "DATA", tmp_path)
+    replies = iter(["1|សួស្តី员\n2|เชิญចូល", "1|សួស្តី\n2|เชิญចូល"])
+    monkeypatch.setattr(gemini, "generate", lambda *a, **k: next(replies))
+    lines = [{"id": i, "zh": "你好", "speaker": "S1", "seconds": 2} for i in (1, 2)]
+    assert gemini.translate(lines, model="gemini-x") == {1: "សួស្តី", 2: "ចូល"}
+
+
+def test_a_repeated_answer_after_the_emotion_fields_is_dropped():
+    merged = gemini.merge_compact_translation("1|សួស្តី|neutral|0|សួស្តី", [1])
+    assert merged["matched"][1] == "សួស្តី"

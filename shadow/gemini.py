@@ -538,6 +538,9 @@ def compact(lines: list[dict], *, glossary: dict | None = None, characters: str 
 
 
 _KHMER = re.compile(r"[\u1780-\u17ff]")
+# Chinese or Thai letters inside a Khmer line: the voice would read them out wrongly.
+_FOREIGN = re.compile(r"[\u4e00-\u9fff\u0e00-\u0e7f]+")
+_TRAILING_FIELDS = re.compile(r"\s(?:neutral|angry|excited|warm)\s+[01]\b")
 _ECHOED_CODE = re.compile(r"^(?:SPEAKER_?|[MFS])\d+\s*[:\-]?\s+(?=.*[\u1780-\u17ff])")
 
 
@@ -569,6 +572,8 @@ def merge_compact_translation(reply: str, expected) -> dict:
         rest, separator, last = text.rpartition("|")
         emotion = last.strip().lower() if separator and last.strip().lower() in EMOTIONS else None
         text = " ".join((rest if emotion else text).replace("|", " ").split())
+        if _KHMER.search(text):  # a second copy behind `neutral 0` must not be read out
+            text = _TRAILING_FIELDS.split(text)[0].strip()
         if identifier not in wanted:
             unknown.append(identifier)
         elif identifier in matched:
@@ -637,7 +642,7 @@ def fit(lines: list[dict], *, model: str | None = None) -> dict[int, str]:
                        f"{_field(line['zh'])}|{_field(line['km'])}" for line in lines)
     reply = ask_any(FIT, prompt, model, tries=4, last_resort=True)
     matched = merge_compact_translation(reply, [line["id"] for line in lines])["matched"]
-    return {i: t for i, t in matched.items() if _KHMER.search(t) and not re.search(r"[A-Za-z\u4e00-\u9fff]", t)}
+    return {i: t for i, t in matched.items() if _KHMER.search(t) and not re.search("[A-Za-z]", t) and not _FOREIGN.search(t)}
 
 
 def translate(lines: list[dict], *, target: str = "km", style: str = "cinematic",
@@ -691,4 +696,12 @@ def translate(lines: list[dict], *, target: str = "km", style: str = "cinematic"
     missing = [line for line in lines if line["id"] not in done]
     if missing:
         done |= ask(missing, "These lines were left out. Translate every one.")
+    if target == "km" and (mixed := [line for line in lines if _FOREIGN.search(done.get(line["id"], ""))]):
+        again = ask(mixed, "Some letters were not Khmer. Translate these again in Khmer script only.")
+        for line in mixed:
+            text = again.get(line["id"], "")
+            if text and not _FOREIGN.search(text):
+                done[line["id"]] = text
+            else:  # still mixed: leave the foreign letters unsaid
+                done[line["id"]] = _FOREIGN.sub("", done[line["id"]])
     return done
